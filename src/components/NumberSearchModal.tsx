@@ -123,13 +123,21 @@ export const NumberSearchModal: React.FC<NumberSearchModalProps> = ({
         {/* Modal Header */}
         <div className="px-5 py-4 bg-[#080B14] border-b border-white/10 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <ServiceBrandIcon code={service.code} className="w-9 h-9 rounded-xl shrink-0 flex items-center justify-center" />
+            <ServiceBrandIcon
+              code={service.code}
+              iconUrl={service.iconUrl}
+              className="w-9 h-9 rounded-xl shrink-0 flex items-center justify-center"
+            />
             <div>
               <h3 className="text-sm sm:text-base font-bold text-white flex items-center gap-2">
                 <span>{localizedSvcName}</span>
               </h3>
               <div className="flex items-center gap-2 text-xs text-slate-400 mt-0.5">
-                <CountryFlagSvg iso2={country.iso2} className="w-4 h-3 rounded-[2px]" />
+                <CountryFlagSvg
+                  iso2={country.iso2}
+                  iconUrl={country.iconUrl}
+                  className="w-4 h-3 rounded-[2px]"
+                />
                 <span>{localizedCountryName}</span>
                 <span>·</span>
                 <span className="font-mono text-cyan-400" dir="ltr">{country.dialCode}</span>

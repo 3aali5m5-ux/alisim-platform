@@ -1,16 +1,58 @@
-import React from 'react';
+import React, { useState } from 'react';
+
+const liveCountryIconMap = new Map<string, string>();
+const liveServiceIconMap = new Map<string, string>();
+
+export function registerLiveGrizzlyIcons(payload: {
+  countries?: Array<{ id?: string; iso2?: string; iconUrl?: string }>;
+  services?: Array<{ code?: string; iconUrl?: string }>;
+}): void {
+  if (Array.isArray(payload.countries)) {
+    for (const c of payload.countries) {
+      if (!c?.iconUrl) continue;
+      if (c.iso2) liveCountryIconMap.set(String(c.iso2).toUpperCase(), c.iconUrl);
+      if (c.id) liveCountryIconMap.set(String(c.id).toUpperCase(), c.iconUrl);
+    }
+  }
+  if (Array.isArray(payload.services)) {
+    for (const s of payload.services) {
+      if (!s?.iconUrl || !s?.code) continue;
+      liveServiceIconMap.set(String(s.code).toLowerCase(), s.iconUrl);
+    }
+  }
+}
 
 interface FlagProps {
   iso2: string;
+  iconUrl?: string;
   className?: string;
 }
 
 /**
- * 100% Vector SVG Flags covering every single country in SMS & eSIM catalogs.
- * Zero plain text fallback boxes.
+ * Live GrizzlySMS Country Flag Renderer (with vector SVG fallback).
  */
-export const CountryFlagSvg: React.FC<FlagProps> = ({ iso2, className = 'w-6 h-4 rounded-[3px]' }) => {
+export const CountryFlagSvg: React.FC<FlagProps> = ({
+  iso2,
+  iconUrl,
+  className = 'w-6 h-4 rounded-[3px]',
+}) => {
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const code = (iso2 || '').toUpperCase();
+  const resolvedIconUrl =
+    iconUrl ||
+    (iso2 && iso2.startsWith('http') ? iso2 : liveCountryIconMap.get(code));
+
+  if (resolvedIconUrl && failedUrl !== resolvedIconUrl) {
+    return (
+      <img
+        src={resolvedIconUrl}
+        alt={iso2 || 'country'}
+        loading="lazy"
+        onError={() => setFailedUrl(resolvedIconUrl)}
+        className={`${className} object-cover shrink-0 overflow-hidden`}
+      />
+    );
+  }
 
   switch (code) {
     case 'UN':
@@ -500,15 +542,35 @@ export const CountryFlagSvg: React.FC<FlagProps> = ({ iso2, className = 'w-6 h-4
 
 interface ServiceIconProps {
   code: string;
+  iconUrl?: string;
   className?: string;
 }
 
 /**
- * 100% Vector Brand & Category Icons for ALL 30 services in the catalog.
- * Zero plain text fallback boxes.
+ * Live GrizzlySMS Application Icon Renderer (with vector SVG fallback).
  */
-export const ServiceBrandIcon: React.FC<ServiceIconProps> = ({ code, className = 'w-9 h-9' }) => {
+export const ServiceBrandIcon: React.FC<ServiceIconProps> = ({
+  code,
+  iconUrl,
+  className = 'w-9 h-9',
+}) => {
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const c = (code || '').toLowerCase();
+  const resolvedIconUrl =
+    iconUrl ||
+    (code && code.startsWith('http') ? code : liveServiceIconMap.get(c));
+
+  if (resolvedIconUrl && failedUrl !== resolvedIconUrl) {
+    return (
+      <img
+        src={resolvedIconUrl}
+        alt={code || 'service'}
+        loading="lazy"
+        onError={() => setFailedUrl(resolvedIconUrl)}
+        className={`${className} rounded-xl object-contain shrink-0 overflow-hidden`}
+      />
+    );
+  }
 
   switch (c) {
     case 'wa': // WhatsApp

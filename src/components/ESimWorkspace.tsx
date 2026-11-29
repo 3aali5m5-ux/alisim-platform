@@ -683,6 +683,7 @@ export const ESimWorkspace: React.FC<ESimWorkspaceProps> = ({
                         <div className="flex items-center gap-3 min-w-0">
                           <CountryFlagSvg
                             iso2={plan.iso2}
+                            iconUrl={plan.iconUrl}
                             className="w-10 h-7 rounded-[4px] shadow-xs"
                           />
                           <div className="min-w-0">

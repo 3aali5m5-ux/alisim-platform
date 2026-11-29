@@ -18,7 +18,9 @@ export function getDirForLang(lang: AppLanguage): 'rtl' | 'ltr' {
  * so service/country names always appear strictly in ONE language.
  */
 function stripBilingualParens(raw: string): string {
-  return String(raw || '')
+  const s = String(raw || '').trim();
+  if (!/[\u0600-\u06FF]/.test(s)) return s;
+  return s
     .replace(/\s*\([^)]*[A-Za-z][^)]*\)\s*/g, '')
     .trim();
 }
@@ -32,9 +34,9 @@ export function getLocalizedServiceName(
     return clean || service.nameEn || service.code.toUpperCase();
   }
   if (lang === 'tr') {
-    return (service.nameTr || service.nameEn || service.code).trim();
+    return (service.nameTr || service.nameEn || service.nameAr || service.code).trim();
   }
-  return (service.nameEn || service.nameTr || service.code).trim();
+  return (service.nameEn || service.nameTr || service.nameAr || service.code).trim();
 }
 
 export function getLocalizedCountryName(

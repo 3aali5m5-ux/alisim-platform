@@ -21,7 +21,7 @@ import {
   ActiveSmsOrder,
   AppLanguage,
 } from '../types';
-import { CountryFlagSvg, ServiceBrandIcon } from './BrandVisuals';
+import { CountryFlagSvg, ServiceBrandIcon, registerLiveGrizzlyIcons } from './BrandVisuals';
 import { NumberSearchModal } from './NumberSearchModal';
 import { LiveOtpPanel } from './LiveOtpPanel';
 import {
@@ -107,10 +107,10 @@ export const SmsWorkspace: React.FC<SmsWorkspaceProps> = ({
     initialTierIdx: 0,
   });
 
-  const selectedCountry = useMemo(
-    () => countries.find((c) => c.id === selectedCountryId) || countries[0],
-    [countries, selectedCountryId]
-  );
+  const selectedCountry = useMemo(() => {
+    registerLiveGrizzlyIcons({ countries, services });
+    return countries.find((c) => c.id === selectedCountryId) || countries[0];
+  }, [countries, services, selectedCountryId]);
 
   const filteredCountries = useMemo(() => {
     const q = countrySearch.trim().toLowerCase();
@@ -272,6 +272,7 @@ export const SmsWorkspace: React.FC<SmsWorkspaceProps> = ({
                   {selectedCountry && (
                     <CountryFlagSvg
                       iso2={selectedCountry.iso2}
+                      iconUrl={selectedCountry.iconUrl}
                       className="w-7 h-5 rounded-[3px] shadow-xs shrink-0"
                     />
                   )}
@@ -394,6 +395,7 @@ export const SmsWorkspace: React.FC<SmsWorkspaceProps> = ({
                         </button>
                         <CountryFlagSvg
                           iso2={country.iso2}
+                          iconUrl={country.iconUrl}
                           className="w-6 h-4 rounded-[3px] shadow-xs shrink-0"
                         />
                         <div className="text-start min-w-0">
@@ -529,6 +531,7 @@ export const SmsWorkspace: React.FC<SmsWorkspaceProps> = ({
 
                         <ServiceBrandIcon
                           code={service.code}
+                          iconUrl={service.iconUrl}
                           className="w-9 h-9 rounded-xl shrink-0 shadow-xs"
                         />
 

@@ -10,6 +10,7 @@ export interface GrizzlyCountry {
   nameTr?: string;
   iso2: string;
   dialCode: string;
+  iconUrl?: string;
   region: 'arab' | 'europe' | 'asia' | 'americas';
 }
 
@@ -29,6 +30,7 @@ export interface GrizzlyServiceItem {
   nameAr: string;
   nameEn: string;
   nameTr?: string;
+  iconUrl?: string;
   category: 'social' | 'messaging' | 'finance' | 'shopping' | 'tech' | 'other';
   count: number;
   baseCostRub: number;

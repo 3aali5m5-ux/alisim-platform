@@ -726,102 +726,29 @@ function persistOrdersAndPayments() {
 }
 
 // ============================================================================
-// 2. OFFICIAL GRIZZLYSMS COUNTRIES & SERVICES TABLES
+// 2. LIVE GRIZZLYSMS COUNTRIES, SERVICES & ICONS LOADER (100% Live API, Zero Hardcoded Lists)
 // ============================================================================
 
-const GRIZZLY_COUNTRIES = [
-  { id: 'any', nameAr: 'اختيار تلقائي ذكي', nameEn: 'Auto-Select (Best Country)', nameTr: 'Otomatik Seçim (En İyi Ülke)', iso2: 'un', dialCode: '+00', region: 'arab' },
-  { id: '16', nameAr: 'المملكة المتحدة', nameEn: 'United Kingdom', nameTr: 'Birleşik Krallık', iso2: 'gb', dialCode: '+44', region: 'europe' },
-  { id: '187', nameAr: 'الولايات المتحدة', nameEn: 'United States', nameTr: 'Amerika Birleşik Devletleri', iso2: 'us', dialCode: '+1', region: 'americas' },
-  { id: '12', nameAr: 'الولايات المتحدة الافتراضية', nameEn: 'USA Virtual', nameTr: 'ABD Sanal', iso2: 'us', dialCode: '+1', region: 'americas' },
-  { id: '62', nameAr: 'تركيا', nameEn: 'Turkey', nameTr: 'Türkiye', iso2: 'tr', dialCode: '+90', region: 'asia' },
-  { id: '95', nameAr: 'الإمارات العربية المتحدة', nameEn: 'United Arab Emirates', nameTr: 'Birleşik Arap Emirlikleri', iso2: 'ae', dialCode: '+971', region: 'arab' },
-  { id: '53', nameAr: 'المملكة العربية السعودية', nameEn: 'Saudi Arabia', nameTr: 'Suudi Arabistan', iso2: 'sa', dialCode: '+966', region: 'arab' },
-  { id: '110', nameAr: 'سوريا', nameEn: 'Syria', nameTr: 'Suriye', iso2: 'sy', dialCode: '+963', region: 'arab' },
-  { id: '21', nameAr: 'مصر', nameEn: 'Egypt', nameTr: 'Mısır', iso2: 'eg', dialCode: '+20', region: 'arab' },
-  { id: '153', nameAr: 'لبنان', nameEn: 'Lebanon', nameTr: 'Lübnan', iso2: 'lb', dialCode: '+961', region: 'arab' },
-  { id: '116', nameAr: 'الأردن', nameEn: 'Jordan', nameTr: 'Ürdün', iso2: 'jo', dialCode: '+962', region: 'arab' },
-  { id: '47', nameAr: 'العراق', nameEn: 'Iraq', nameTr: 'Irak', iso2: 'iq', dialCode: '+964', region: 'arab' },
-  { id: '37', nameAr: 'المغرب', nameEn: 'Morocco', nameTr: 'Fas', iso2: 'ma', dialCode: '+212', region: 'arab' },
-  { id: '58', nameAr: 'الجزائر', nameEn: 'Algeria', nameTr: 'Cezayir', iso2: 'dz', dialCode: '+213', region: 'arab' },
-  { id: '30', nameAr: 'اليمن', nameEn: 'Yemen', nameTr: 'Yemen', iso2: 'ye', dialCode: '+967', region: 'arab' },
-  { id: '43', nameAr: 'ألمانيا', nameEn: 'Germany', nameTr: 'Almanya', iso2: 'de', dialCode: '+49', region: 'europe' },
-  { id: '78', nameAr: 'فرنسا', nameEn: 'France', nameTr: 'Fransa', iso2: 'fr', dialCode: '+33', region: 'europe' },
-  { id: '48', nameAr: 'هولندا', nameEn: 'Netherlands', nameTr: 'Hollanda', iso2: 'nl', dialCode: '+31', region: 'europe' },
-  { id: '56', nameAr: 'إسبانيا', nameEn: 'Spain', nameTr: 'İspanya', iso2: 'es', dialCode: '+34', region: 'europe' },
-  { id: '46', nameAr: 'السويد', nameEn: 'Sweden', nameTr: 'İsveç', iso2: 'se', dialCode: '+46', region: 'europe' },
-  { id: '0', nameAr: 'روسيا', nameEn: 'Russia', nameTr: 'Rusya', iso2: 'ru', dialCode: '+7', region: 'europe' },
-  { id: '2', nameAr: 'كازاخستان', nameEn: 'Kazakhstan', nameTr: 'Kazakistan', iso2: 'kz', dialCode: '+7', region: 'asia' },
-  { id: '6', nameAr: 'إندونيسيا', nameEn: 'Indonesia', nameTr: 'Endonezya', iso2: 'id', dialCode: '+62', region: 'asia' },
-  { id: '7', nameAr: 'ماليزيا', nameEn: 'Malaysia', nameTr: 'Malezya', iso2: 'my', dialCode: '+60', region: 'asia' },
-  { id: '4', nameAr: 'الفلبين', nameEn: 'Philippines', nameTr: 'Filipinler', iso2: 'ph', dialCode: '+63', region: 'asia' },
-  { id: '52', nameAr: 'تايلاند', nameEn: 'Thailand', nameTr: 'Tayland', iso2: 'th', dialCode: '+66', region: 'asia' },
-  { id: '10', nameAr: 'فيتنام', nameEn: 'Vietnam', nameTr: 'Vietnam', iso2: 'vn', dialCode: '+84', region: 'asia' },
-  { id: '22', nameAr: 'الهند', nameEn: 'India', nameTr: 'Hindistan', iso2: 'in', dialCode: '+91', region: 'asia' },
-  { id: '73', nameAr: 'البرازيل', nameEn: 'Brazil', nameTr: 'Brezilya', iso2: 'br', dialCode: '+55', region: 'americas' },
-  { id: '36', nameAr: 'كندا', nameEn: 'Canada', nameTr: 'Kanada', iso2: 'ca', dialCode: '+1', region: 'americas' },
-  { id: '33', nameAr: 'كولومبيا', nameEn: 'Colombia', nameTr: 'Kolombiya', iso2: 'co', dialCode: '+57', region: 'americas' },
-  { id: '54', nameAr: 'المكسيك', nameEn: 'Mexico', nameTr: 'Meksika', iso2: 'mx', dialCode: '+52', region: 'americas' },
-];
+interface LiveGrizzlyCountryItem {
+  id: string;
+  nameAr: string;
+  nameEn: string;
+  nameTr: string;
+  iso2: string;
+  dialCode: string;
+  iconUrl?: string;
+  region: 'arab' | 'europe' | 'asia' | 'americas';
+}
 
-const GRIZZLY_SERVICES_META: Record<
-  string,
-  { nameAr: string; nameEn: string; nameTr: string; category: string; defaultRub: number; defaultCount: number }
-> = {
-  wa: { nameAr: 'واتساب', nameEn: 'WhatsApp', nameTr: 'WhatsApp', category: 'messaging', defaultRub: 32, defaultCount: 1842 },
-  tg: { nameAr: 'تيليجرام', nameEn: 'Telegram', nameTr: 'Telegram', category: 'messaging', defaultRub: 28, defaultCount: 3410 },
-  go: { nameAr: 'جوجل / يوتيوب / جيميل', nameEn: 'Google / YouTube / Gmail', nameTr: 'Google / YouTube / Gmail', category: 'tech', defaultRub: 14, defaultCount: 5920 },
-  fb: { nameAr: 'فيسبوك', nameEn: 'Facebook', nameTr: 'Facebook', category: 'social', defaultRub: 12, defaultCount: 4120 },
-  ig: { nameAr: 'إنستغرام وثريدز', nameEn: 'Instagram & Threads', nameTr: 'Instagram & Threads', category: 'social', defaultRub: 11, defaultCount: 3890 },
-  lf: { nameAr: 'تيك توك', nameEn: 'TikTok', nameTr: 'TikTok', category: 'social', defaultRub: 15, defaultCount: 2740 },
-  dr: { nameAr: 'أوبن إيه آي / شات جي بي تي', nameEn: 'OpenAI / ChatGPT', nameTr: 'OpenAI / ChatGPT', category: 'tech', defaultRub: 19, defaultCount: 1520 },
-  wx: { nameAr: 'آبل آي دي', nameEn: 'Apple ID', nameTr: 'Apple ID', category: 'tech', defaultRub: 18, defaultCount: 980 },
-  tw: { nameAr: 'تويتر / إكس', nameEn: 'Twitter / X', nameTr: 'Twitter / X', category: 'social', defaultRub: 13, defaultCount: 2610 },
-  fu: { nameAr: 'سناب شات', nameEn: 'Snapchat', nameTr: 'Snapchat', category: 'social', defaultRub: 16, defaultCount: 1490 },
-  ds: { nameAr: 'ديسكورد', nameEn: 'Discord', nameTr: 'Discord', category: 'messaging', defaultRub: 12, defaultCount: 2350 },
-  mm: { nameAr: 'مايكروسوفت وهوتميل', nameEn: 'Microsoft & Hotmail', nameTr: 'Microsoft & Hotmail', category: 'tech', defaultRub: 13, defaultCount: 3110 },
-  ts: { nameAr: 'باي بال', nameEn: 'PayPal', nameTr: 'PayPal', category: 'finance', defaultRub: 24, defaultCount: 870 },
-  re: { nameAr: 'كوين بيس', nameEn: 'Coinbase', nameTr: 'Coinbase', category: 'finance', defaultRub: 35, defaultCount: 640 },
-  ij: { nameAr: 'ريفولوت', nameEn: 'Revolut', nameTr: 'Revolut', category: 'finance', defaultRub: 38, defaultCount: 520 },
-  am: { nameAr: 'أمازون', nameEn: 'Amazon', nameTr: 'Amazon', category: 'shopping', defaultRub: 15, defaultCount: 1920 },
-  hx: { nameAr: 'علي إكسبريس', nameEn: 'AliExpress', nameTr: 'AliExpress', category: 'shopping', defaultRub: 12, defaultCount: 2410 },
-  vi: { nameAr: 'فايبر', nameEn: 'Viber', nameTr: 'Viber', category: 'messaging', defaultRub: 14, defaultCount: 1280 },
-  gr_sg: { nameAr: 'سيغنال', nameEn: 'Signal', nameTr: 'Signal', category: 'messaging', defaultRub: 18, defaultCount: 890 },
-  im: { nameAr: 'إيمو', nameEn: 'Imo', nameTr: 'Imo', category: 'messaging', defaultRub: 14, defaultCount: 1650 },
-  wb: { nameAr: 'وي شات', nameEn: 'WeChat', nameTr: 'WeChat', category: 'messaging', defaultRub: 42, defaultCount: 430 },
-  nf: { nameAr: 'نتفليكس', nameEn: 'Netflix', nameTr: 'Netflix', category: 'tech', defaultRub: 16, defaultCount: 1340 },
-  mt: { nameAr: 'ستيم', nameEn: 'Steam', nameTr: 'Steam', category: 'tech', defaultRub: 14, defaultCount: 2150 },
-  oi: { nameAr: 'تيندر', nameEn: 'Tinder', nameTr: 'Tinder', category: 'social', defaultRub: 19, defaultCount: 1120 },
-  ub: { nameAr: 'أوبر', nameEn: 'Uber', nameTr: 'Uber', category: 'shopping', defaultRub: 17, defaultCount: 1540 },
-  ls: { nameAr: 'كريم', nameEn: 'Careem', nameTr: 'Careem', category: 'shopping', defaultRub: 16, defaultCount: 980 },
-  tn: { nameAr: 'لينكد إن', nameEn: 'LinkedIn', nameTr: 'LinkedIn', category: 'social', defaultRub: 15, defaultCount: 1740 },
-  gf: { nameAr: 'جوجل فويس', nameEn: 'Google Voice', nameTr: 'Google Voice', category: 'tech', defaultRub: 36, defaultCount: 610 },
-  yl: { nameAr: 'يلا لودو ويلا شات', nameEn: 'Yalla', nameTr: 'Yalla', category: 'social', defaultRub: 18, defaultCount: 920 },
-  ot: { nameAr: 'أي خدمة أخرى', nameEn: 'Any Other Service', nameTr: 'Diğer Hizmetler', category: 'other', defaultRub: 14, defaultCount: 4500 },
-};
-
-const COUNTRY_PRICE_MULTIPLIER: Record<string, number> = {
-  any: 0.75,
-  '16': 1.1,
-  '187': 1.45,
-  '12': 1.15,
-  '62': 0.95,
-  '95': 1.65,
-  '53': 1.6,
-  '110': 1.35,
-  '21': 0.85,
-  '43': 1.5,
-  '73': 0.9,
-  '6': 0.65,
-  '52': 0.75,
-  '78': 1.4,
-  '48': 1.3,
-  '153': 1.35,
-  '116': 1.4,
-  '22': 0.7,
-};
-
-// Production Mode: zero hardcoded fallback eSIM plans (100% live upstream + Supabase catalog)
+interface LiveGrizzlyServiceMeta {
+  code: string;
+  nameAr: string;
+  nameEn: string;
+  nameTr: string;
+  iconUrl?: string;
+  category: 'social' | 'messaging' | 'finance' | 'shopping' | 'tech' | 'other';
+  rank: number;
+}
 
 // ============================================================================
 // 3. OFFICIAL GRIZZLYSMS HTTP CLIENT & HELPERS
@@ -893,17 +820,66 @@ function maskKey(key: string): string {
 // 4. API ENDPOINTS (MULTI-TIER SMS + LIVE ESIM + PAYMENTS + INTERACTIVE CONSOLE)
 // ============================================================================
 
-let cachedDynamicCountries: { timestamp: number; list: typeof GRIZZLY_COUNTRIES } | null = null;
+let cachedDynamicCountries: { timestamp: number; list: LiveGrizzlyCountryItem[] } | null = null;
+let cachedDynamicServices: { timestamp: number; map: Map<string, LiveGrizzlyServiceMeta> } | null = null;
 
-async function fetchDynamicCountries() {
-  if (cachedDynamicCountries && Date.now() - cachedDynamicCountries.timestamp < 10 * 60_000) {
+async function fetchDynamicCountries(): Promise<LiveGrizzlyCountryItem[]> {
+  if (cachedDynamicCountries && cachedDynamicCountries.list.length > 0 && Date.now() - cachedDynamicCountries.timestamp < 10 * 60_000) {
     return cachedDynamicCountries.list;
   }
 
-  const baseById = new Map(GRIZZLY_COUNTRIES.map((c) => [c.id, c]));
-  const merged = [...GRIZZLY_COUNTRIES];
+  const list: LiveGrizzlyCountryItem[] = [];
+  const seenIds = new Set<string>();
 
-  if (serverConfig.grizzlyApiKey.trim()) {
+  try {
+    const resp = await fetch(
+      'https://grizzlysms.com/api/country?per-page=500&fields=external_id,name,phone_code,popular,sort,sort_list,status,slug,icon_id,name_intl',
+      { signal: AbortSignal.timeout(8000) }
+    );
+    if (resp.ok) {
+      const rawList = await resp.json();
+      if (Array.isArray(rawList)) {
+        const active = rawList
+          .filter((c: any) => c && Number(c.status ?? 1) === 1 && c.external_id !== null && c.external_id !== undefined && String(c.external_id) !== '')
+          .sort((a: any, b: any) => {
+            const popA = Number(a.popular || 0);
+            const popB = Number(b.popular || 0);
+            if (popA !== popB) return popB - popA;
+            const sortA = a.sort !== null && a.sort !== undefined ? Number(a.sort) : 999999;
+            const sortB = b.sort !== null && b.sort !== undefined ? Number(b.sort) : 999999;
+            if (sortA !== sortB) return sortA - sortB;
+            return String(a.name || '').localeCompare(String(b.name || ''));
+          });
+
+        for (const c of active) {
+          const id = String(c.external_id).trim();
+          if (!id || seenIds.has(id)) continue;
+          seenIds.add(id);
+          const nameEn = String(c.name_intl?.en || c.name || `Country #${id}`).trim();
+          const nameAr = String(c.name_intl?.ar || nameEn).trim();
+          const nameTr = String(c.name_intl?.tr || nameEn).trim();
+          const dial = c.phone_code ? `+${String(c.phone_code).replace(/^\+/, '')}` : '';
+          const iconUrl = c.icon_id
+            ? `https://grizzlysms.com/api/storage/image/${c.icon_id}_fit-crop_w-64_h-64.webp`
+            : undefined;
+          list.push({
+            id,
+            nameAr,
+            nameEn,
+            nameTr,
+            iso2: String(c.slug || id).toLowerCase(),
+            dialCode: dial,
+            iconUrl,
+            region: 'europe',
+          });
+        }
+      }
+    }
+  } catch {
+    // Fallback to handler_api getCountries if public catalog endpoint times out
+  }
+
+  if (list.length === 0 && serverConfig.grizzlyApiKey.trim()) {
     try {
       const raw = await callGrizzlyApi({ action: 'getCountries' });
       const parsed = JSON.parse(raw);
@@ -912,36 +888,106 @@ async function fetchDynamicCountries() {
           ? parsed.map((item: any) => [String(item?.id ?? ''), item])
           : Object.entries(parsed);
         for (const [k, val] of entries) {
-          const id = String((val as any)?.id ?? k);
-          if (!id || baseById.has(id)) continue;
+          const id = String((val as any)?.id ?? k).trim();
+          if (!id || seenIds.has(id)) continue;
+          seenIds.add(id);
           const v = val as any;
           const eng = String(v?.eng || v?.name || v?.title || `Country #${id}`).trim();
-          const iso2 = String(v?.iso || v?.iso2 || v?.code || 'un')
-            .toLowerCase()
-            .slice(0, 2);
-          const dial = v?.phone_code
-            ? `+${String(v.phone_code).replace(/^\+/, '')}`
-            : '+00';
-          const dynamicItem = {
+          const dial = v?.phone_code ? `+${String(v.phone_code).replace(/^\+/, '')}` : '';
+          list.push({
             id,
             nameAr: eng,
             nameEn: eng,
             nameTr: eng,
-            iso2: iso2.length === 2 ? iso2 : 'un',
+            iso2: String(v?.iso || v?.iso2 || id).toLowerCase(),
             dialCode: dial,
-            region: 'europe' as const,
-          };
-          baseById.set(id, dynamicItem);
-          merged.push(dynamicItem);
+            region: 'europe',
+          });
         }
       }
-    } catch {
-      // Keep base countries if upstream getCountries is unreachable
-    }
+    } catch {}
   }
 
-  cachedDynamicCountries = { timestamp: Date.now(), list: merged };
-  return merged;
+  if (list.length > 0) {
+    cachedDynamicCountries = { timestamp: Date.now(), list };
+  }
+  return list;
+}
+
+async function fetchLiveGrizzlyServicesMap(): Promise<Map<string, LiveGrizzlyServiceMeta>> {
+  if (cachedDynamicServices && cachedDynamicServices.map.size > 0 && Date.now() - cachedDynamicServices.timestamp < 10 * 60_000) {
+    return cachedDynamicServices.map;
+  }
+
+  const map = new Map<string, LiveGrizzlyServiceMeta>();
+
+  try {
+    const resp = await fetch(
+      'https://grizzlysms.com/api/service?per-page=5000&fields=external_id,name,icon,category',
+      { signal: AbortSignal.timeout(8500) }
+    );
+    if (resp.ok) {
+      const rawList = await resp.json();
+      if (Array.isArray(rawList)) {
+        rawList.forEach((s: any, idx: number) => {
+          const code = String(s?.external_id || '').trim();
+          if (!code || map.has(code)) return;
+          const name = String(s?.name || code.toUpperCase()).trim();
+          const catCode = String(s?.category?.code || '');
+          const category: LiveGrizzlyServiceMeta['category'] =
+            catCode === 'messengers'
+              ? 'messaging'
+              : catCode === 'social_media' || catCode === 'dating'
+              ? 'social'
+              : catCode === 'payment_systems'
+              ? 'finance'
+              : catCode === 'marketplaces' || catCode === 'shops' || catCode === 'food' || catCode === 'taxi'
+              ? 'shopping'
+              : catCode === 'ecosystems' || catCode === 'games'
+              ? 'tech'
+              : 'other';
+          const iconUrl = s?.icon
+            ? `https://grizzlysms.com/api/storage/image/${s.icon}_fit-default_w-92_h-92.webp`
+            : undefined;
+          map.set(code, {
+            code,
+            nameAr: name,
+            nameEn: name,
+            nameTr: name,
+            iconUrl,
+            category,
+            rank: idx,
+          });
+        });
+      }
+    }
+  } catch {}
+
+  if (serverConfig.grizzlyApiKey.trim()) {
+    try {
+      const raw = await callGrizzlyApi({ action: 'getServicesList' });
+      const parsed = JSON.parse(raw);
+      const list = Array.isArray(parsed?.services) ? parsed.services : Array.isArray(parsed) ? parsed : [];
+      list.forEach((s: any, idx: number) => {
+        const code = String(s?.code || s?.external_id || '').trim();
+        if (!code || map.has(code)) return;
+        const name = String(s?.name || code.toUpperCase()).trim();
+        map.set(code, {
+          code,
+          nameAr: name,
+          nameEn: name,
+          nameTr: name,
+          category: 'other',
+          rank: 100000 + idx,
+        });
+      });
+    } catch {}
+  }
+
+  if (map.size > 0) {
+    cachedDynamicServices = { timestamp: Date.now(), map };
+  }
+  return map;
 }
 
 app.get('/api/grizzly/sms/countries', async (_req, res) => {
@@ -1136,20 +1182,23 @@ app.get('/api/grizzly/sms/catalog', async (req, res) => {
   }
 
   const markupFactor = 1 + serverConfig.smsMarkupPercent / 100;
+  const liveServicesMap = await fetchLiveGrizzlyServicesMap();
 
-  // Include ONLY services actually present in the live upstream response (known apps first, then all others)
-  const knownLiveCodes = Object.keys(GRIZZLY_SERVICES_META).filter((c) => Boolean(livePricesObj![c]));
-  const extraLiveCodes = Object.keys(livePricesObj).filter((c) => !GRIZZLY_SERVICES_META[c]);
-  const allServiceCodes = [...knownLiveCodes, ...extraLiveCodes];
+  const allServiceCodes = Object.keys(livePricesObj).sort((a, b) => {
+    const rankA = liveServicesMap.get(a)?.rank ?? 999999;
+    const rankB = liveServicesMap.get(b)?.rank ?? 999999;
+    return rankA - rankB;
+  });
 
   const services = allServiceCodes.map((code) => {
-    const meta = GRIZZLY_SERVICES_META[code] || {
-      nameAr: `خدمة ${code.toUpperCase()}`,
-      nameEn: `Service ${code.toUpperCase()}`,
-      nameTr: `Servis ${code.toUpperCase()}`,
-      category: 'other',
-      defaultRub: 0,
-      defaultCount: 0,
+    const meta = liveServicesMap.get(code) || {
+      code,
+      nameAr: code.toUpperCase(),
+      nameEn: code.toUpperCase(),
+      nameTr: code.toUpperCase(),
+      iconUrl: undefined,
+      category: 'other' as const,
+      rank: 999999,
     };
     const liveItem = livePricesObj![code];
     const baseCostRub = liveItem.cost;
@@ -1197,6 +1246,7 @@ app.get('/api/grizzly/sms/catalog', async (req, res) => {
       nameAr: meta.nameAr,
       nameEn: meta.nameEn,
       nameTr: meta.nameTr,
+      iconUrl: meta.iconUrl,
       category: meta.category,
       count,
       baseCostRub: lowestTier.baseCostRub,
@@ -1247,14 +1297,30 @@ app.post('/api/grizzly/sms/buy', async (req, res) => {
     phoneException,
   } = req.body;
 
-  const country = GRIZZLY_COUNTRIES.find((c) => c.id === String(countryId)) || GRIZZLY_COUNTRIES[1];
-  const serviceMeta = GRIZZLY_SERVICES_META[String(serviceCode)] || GRIZZLY_SERVICES_META.wa;
+  const [liveCountries, liveServicesMap] = await Promise.all([
+    fetchDynamicCountries(),
+    fetchLiveGrizzlyServicesMap(),
+  ]);
+  const country = liveCountries.find((c) => c.id === String(countryId)) || liveCountries[0] || {
+    id: String(countryId || '16'),
+    nameAr: String(countryId || '16'),
+    nameEn: String(countryId || '16'),
+    nameTr: String(countryId || '16'),
+    iso2: 'un',
+    dialCode: '',
+    region: 'europe' as const,
+  };
+  const serviceMeta = liveServicesMap.get(String(serviceCode)) || {
+    code: String(serviceCode),
+    nameAr: String(serviceCode).toUpperCase(),
+    nameEn: String(serviceCode).toUpperCase(),
+    nameTr: String(serviceCode).toUpperCase(),
+    category: 'other' as const,
+    rank: 999999,
+  };
 
-  const multiplier = COUNTRY_PRICE_MULTIPLIER[country.id] || 1.0;
   const markupFactor = 1 + serverConfig.smsMarkupPercent / 100;
-  const baseCostRub = selectedTierPriceRub
-    ? Number(selectedTierPriceRub)
-    : Number((serviceMeta.defaultRub * multiplier).toFixed(2));
+  const baseCostRub = Number(selectedTierPriceRub || 0);
   const baseCostUsd = baseCostRub * serverConfig.rubToUsdRate;
   let finalPriceUsd = selectedTierPriceUsd
     ? Number(Number(selectedTierPriceUsd).toFixed(2))
@@ -1564,6 +1630,7 @@ app.post('/api/grizzly/sms/sync-active', async (_req, res) => {
         ? parsed.data
         : [];
 
+      const liveServicesMap = await fetchLiveGrizzlyServicesMap();
       let importedCount = 0;
       for (const item of list) {
         const actId = String(item.activationId || item.id || '');
@@ -1571,7 +1638,7 @@ app.post('/api/grizzly/sms/sync-active', async (_req, res) => {
         const exists = activeSmsOrders.some((o) => o.activationId === actId);
         if (!exists) {
           const srvCode = String(item.serviceCode || item.service || 'ot');
-          const srvMeta = GRIZZLY_SERVICES_META[srvCode] || { nameAr: srvCode };
+          const srvMeta = liveServicesMap.get(srvCode) || { nameAr: srvCode.toUpperCase() };
           activeSmsOrders.unshift({
             id: `SMS-${actId.slice(-5)}`,
             activationId: actId,
