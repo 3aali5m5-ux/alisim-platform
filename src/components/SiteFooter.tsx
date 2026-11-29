@@ -21,7 +21,7 @@ interface SiteFooterProps {
 
 export const SiteFooter: React.FC<SiteFooterProps> = ({
   platformName,
-  platformLogoUrl = '/pwa-192x192.png',
+  platformLogoUrl = './pwa-192x192.png',
   lang = 'ar',
   onNavigate,
   onOpenGuides,
@@ -52,7 +52,7 @@ export const SiteFooter: React.FC<SiteFooterProps> = ({
           <div className="md:col-span-5 space-y-2.5">
             <div className="flex items-center gap-3">
               <img
-                src={platformLogoUrl || '/pwa-192x192.png'}
+                src={platformLogoUrl || './pwa-192x192.png'}
                 alt={platformName || 'alisim'}
                 className="w-11 h-11 rounded-xl object-cover border border-cyan-400/35 shadow-md shrink-0"
               />

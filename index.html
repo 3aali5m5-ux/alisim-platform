@@ -23,7 +23,7 @@
       property="og:description"
       content="فعّل تطبيقاتك فوراً بأرقام SMS موثوقة لأكثر من 200 دولة واحصل على باقات eSIM عالمية بشحن سريع وآمن."
     />
-    <meta property="og:image" content="/pwa-512x512.png" />
+    <meta property="og:image" content="./pwa-512x512.png" />
     <meta property="og:image:width" content="512" />
     <meta property="og:image:height" content="512" />
     <meta property="og:locale" content="ar_SY" />
@@ -37,7 +37,7 @@
       name="twitter:description"
       content="فعّل تطبيقاتك فوراً بأرقام SMS موثوقة لأكثر من 200 دولة واحصل على باقات eSIM عالمية بشحن سريع وآمن."
     />
-    <meta name="twitter:image" content="/pwa-512x512.png" />
+    <meta name="twitter:image" content="./pwa-512x512.png" />
 
     <!-- PWA & Mobile App Meta -->
     <meta name="theme-color" content="#06080E" />
@@ -49,6 +49,14 @@
     <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
     <link rel="icon" type="image/png" sizes="64x64" href="./favicon.png" />
     <link rel="icon" type="image/png" sizes="192x192" href="./pwa-192x192.png" />
+    <script>
+      window.__deferredPwaPrompt = null;
+      window.addEventListener('beforeinstallprompt', function (e) {
+        e.preventDefault();
+        window.__deferredPwaPrompt = e;
+        window.dispatchEvent(new Event('pwa-prompt-ready'));
+      });
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link

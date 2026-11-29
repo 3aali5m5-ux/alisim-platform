@@ -235,11 +235,13 @@ export default function App() {
     document.documentElement.dir = getDirForLang(lang);
   }, [lang]);
 
-  // Sync Admin-controlled Site Name, App Name, Favicon & Dynamic PWA Manifest
+  // Sync Admin-controlled Site Name, App Name & Favicon (keep static ./manifest.webmanifest intact for native PWA installability)
   useEffect(() => {
     const siteName = (cmsConfig.platformName || 'alisim').trim();
-    const shortName = (cmsConfig.appShortName || siteName).trim();
-    const rawLogo = (cmsConfig.siteLogoUrl || '/pwa-192x192.png').trim() || '/pwa-192x192.png';
+    const rawConfiguredLogo = (cmsConfig.siteLogoUrl || './pwa-192x192.png').trim() || './pwa-192x192.png';
+    const rawLogo = rawConfiguredLogo.startsWith('/pwa-')
+      ? `.${rawConfiguredLogo}`
+      : rawConfiguredLogo;
 
     document.title = `${siteName} — أرقام افتراضية فورية وشرائح eSIM عالمية`;
 
@@ -253,9 +255,9 @@ export default function App() {
       el.content = value;
     };
     const resolvedSeoLogo =
-      rawLogo.startsWith('http://') || rawLogo.startsWith('https://') || rawLogo.startsWith('/')
+      rawLogo.startsWith('http://') || rawLogo.startsWith('https://') || rawLogo.startsWith('./')
         ? rawLogo
-        : '/pwa-512x512.png';
+        : './pwa-512x512.png';
     setMetaTag('property', 'og:site_name', siteName);
     setMetaTag('property', 'og:title', `${siteName} — أرقام افتراضية فورية وشرائح eSIM عالمية`);
     setMetaTag('name', 'twitter:title', `${siteName} — أرقام افتراضية فورية وشرائح eSIM عالمية`);
@@ -272,49 +274,16 @@ export default function App() {
       }
     }
 
-    const updateIconLink = (selector: string, rel: string) => {
-      let el = document.querySelector<HTMLLinkElement>(selector);
-      if (!el) {
-        el = document.createElement('link');
-        el.rel = rel;
-        document.head.appendChild(el);
-      }
-      el.href = rawLogo;
-    };
-    updateIconLink('link[rel="icon"]', 'icon');
-    updateIconLink('link[rel="apple-touch-icon"]', 'apple-touch-icon');
-
-    const resolvedIconSrc =
-      rawLogo.startsWith('data:') || rawLogo.startsWith('http://') || rawLogo.startsWith('https://')
-        ? rawLogo
-        : `${window.location.origin}${rawLogo.startsWith('/') ? rawLogo : `/${rawLogo}`}`;
-
-    const manifestPayload = {
-      name: siteName,
-      short_name: shortName,
-      start_url: `${window.location.origin}/`,
-      display: 'standalone',
-      background_color: '#06080E',
-      theme_color: '#06080E',
-      icons: [
-        { src: resolvedIconSrc, sizes: '192x192', type: 'image/png', purpose: 'any maskable' },
-        { src: resolvedIconSrc, sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
-      ],
-    };
-
-    const blob = new Blob([JSON.stringify(manifestPayload)], { type: 'application/manifest+json' });
-    const manifestUrl = URL.createObjectURL(blob);
+    // Ensure manifest link always points to real ./manifest.webmanifest (never a blob: URL, which breaks Chrome/Android WebAPK installation)
     let manifestLink = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
     if (!manifestLink) {
       manifestLink = document.createElement('link');
       manifestLink.rel = 'manifest';
       document.head.appendChild(manifestLink);
     }
-    manifestLink.href = manifestUrl;
-
-    return () => {
-      URL.revokeObjectURL(manifestUrl);
-    };
+    if (manifestLink.getAttribute('href') !== './manifest.webmanifest') {
+      manifestLink.setAttribute('href', './manifest.webmanifest');
+    }
   }, [cmsConfig.platformName, cmsConfig.appShortName, cmsConfig.siteLogoUrl]);
 
   // Ensure non-staff never stays on Admin/Moderator section
@@ -1744,7 +1713,8 @@ export default function App() {
   const hasWhatsappLink = Boolean(cmsConfig.supportWhatsapp && cmsConfig.supportWhatsapp.trim());
   const translatedAnnouncement = useAutoTranslate(cmsConfig.announcementText, lang);
   const translatedMaintenanceMessage = useAutoTranslate(cmsConfig.maintenanceMessage, lang);
-  const resolvedLogoUrl = (cmsConfig.siteLogoUrl || '/pwa-192x192.png').trim() || '/pwa-192x192.png';
+  const rawResolvedLogo = (cmsConfig.siteLogoUrl || './pwa-192x192.png').trim() || './pwa-192x192.png';
+  const resolvedLogoUrl = rawResolvedLogo.startsWith('/pwa-') ? `.${rawResolvedLogo}` : rawResolvedLogo;
   const resolvedAppShortName = (cmsConfig.appShortName || cmsConfig.platformName || 'alisim').trim();
 
   return (

@@ -224,7 +224,7 @@ export const DEFAULT_HERO_SLIDES: HeroSlideItem[] = [
 export const DEFAULT_CMS_CONFIG: SiteCmsConfig = {
   platformName: 'alisim',
   appShortName: 'alisim',
-  siteLogoUrl: '/pwa-192x192.png',
+  siteLogoUrl: './pwa-192x192.png',
   heroWelcomeTitle: 'تفعيل الأرقام العالمية وشرائح eSIM الفورية',
   heroWelcomeSubtitle:
     'أرقام افتراضية لأكثر من 200 دولة وباقات eSIM فورية مع تحديث آلي لأسعار الصرف وبوابات شحن تلقائية.',

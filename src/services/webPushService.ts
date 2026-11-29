@@ -108,7 +108,7 @@ export async function dispatchSystemPushNotification(options: {
 }): Promise<void> {
   if (typeof window === 'undefined' || !isWebPushEnabledLocally()) return;
 
-  const icon = options.icon || '/pwa-192x192.png';
+  const icon = options.icon || './pwa-192x192.png';
   const tag = options.tag || `alisim-${Date.now()}`;
 
   try {
@@ -118,9 +118,9 @@ export async function dispatchSystemPushNotification(options: {
         await reg.showNotification(options.title, {
           body: options.body,
           icon,
-          badge: '/pwa-192x192.png',
+          badge: './pwa-192x192.png',
           tag,
-          data: { url: options.url || '/' },
+          data: { url: options.url || './' },
         });
         return;
       }
@@ -131,7 +131,7 @@ export async function dispatchSystemPushNotification(options: {
           body: options.body,
           icon,
           tag,
-          url: options.url || '/',
+          url: options.url || './',
         });
         return;
       }

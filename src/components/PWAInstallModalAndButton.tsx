@@ -76,7 +76,7 @@ const PWA_COPY: Record<
 export const PWAInstallModalAndButton: React.FC<PWAInstallModalAndButtonProps> = ({
   lang = 'ar',
   platformName = 'alisim',
-  platformLogoUrl = '/pwa-192x192.png',
+  platformLogoUrl = './pwa-192x192.png',
 }) => {
   const c = PWA_COPY[lang];
   const displayBrand = platformName?.trim() || 'alisim';
@@ -95,11 +95,19 @@ export const PWAInstallModalAndButton: React.FC<PWAInstallModalAndButtonProps> =
 
   const handleInstallClick = async () => {
     if (isInstallable) {
-      await install();
+      const accepted = await install();
+      if (!accepted) {
+        // User dismissed native prompt; do not force modal
+      }
     } else {
       setShowGuideModal(true);
     }
   };
+
+  const resolvedLogoSrc =
+    platformLogoUrl && platformLogoUrl.startsWith('/pwa-')
+      ? `.${platformLogoUrl}`
+      : platformLogoUrl || './pwa-192x192.png';
 
   return (
     <>
@@ -119,7 +127,7 @@ export const PWAInstallModalAndButton: React.FC<PWAInstallModalAndButtonProps> =
             <div className="flex items-center justify-between pb-4 border-b border-white/10">
               <div className="flex items-center gap-3">
                 <img
-                  src={platformLogoUrl || '/pwa-192x192.png'}
+                  src={resolvedLogoSrc}
                   alt={displayBrand}
                   className="w-11 h-11 rounded-xl object-cover border border-cyan-400/50 shadow-md shrink-0"
                 />

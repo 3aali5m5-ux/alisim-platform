@@ -1,17 +1,25 @@
-const CACHE_NAME = 'alisms-pwa-v3';
+const CACHE_NAME = 'alisms-pwa-v4';
 const ASSETS_TO_CACHE = [
-  '/',
-  '/index.html',
-  '/manifest.webmanifest',
-  '/icon.svg',
-  '/pwa-192x192.png',
-  '/pwa-512x512.png',
-  '/apple-touch-icon.png',
+  './',
+  './index.html',
+  './manifest.webmanifest',
+  './icon.svg',
+  './pwa-192x192.png',
+  './pwa-512x512.png',
+  './pwa-maskable-512x512.png',
+  './apple-touch-icon.png',
+  './favicon.png',
 ];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS_TO_CACHE))
+    caches.open(CACHE_NAME).then((cache) =>
+      Promise.allSettled(
+        ASSETS_TO_CACHE.map((assetUrl) =>
+          cache.add(new Request(assetUrl, { cache: 'reload' }))
+        )
+      )
+    )
   );
   self.skipWaiting();
 });
@@ -31,11 +39,17 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
-  if (url.pathname.startsWith('/api/') || event.request.method !== 'GET') {
+  if (
+    url.pathname.includes('/api/') ||
+    url.hostname.includes('supabase.co') ||
+    event.request.method !== 'GET'
+  ) {
     return;
   }
   event.respondWith(
-    fetch(event.request).catch(() => caches.match(event.request))
+    fetch(event.request).catch(() =>
+      caches.match(event.request).then((cached) => cached || caches.match('./index.html'))
+    )
   );
 });
 
@@ -44,10 +58,10 @@ self.addEventListener('push', (event) => {
   let payload = {
     title: 'alisim',
     body: 'لديك إشعار جديد',
-    icon: '/pwa-192x192.png',
-    badge: '/pwa-192x192.png',
+    icon: './pwa-192x192.png',
+    badge: './pwa-192x192.png',
     tag: 'alisim-push',
-    url: '/',
+    url: './',
   };
   try {
     if (event.data) {
@@ -67,7 +81,7 @@ self.addEventListener('push', (event) => {
       badge: payload.badge,
       tag: payload.tag,
       vibrate: [140, 60, 140],
-      data: { url: payload.url || '/' },
+      data: { url: payload.url || './' },
     })
   );
 });
@@ -78,16 +92,16 @@ self.addEventListener('message', (event) => {
   if (data && data.type === 'SHOW_PUSH_NOTIFICATION') {
     const title = String(data.title || 'alisim');
     const body = String(data.body || '');
-    const icon = String(data.icon || '/pwa-192x192.png');
+    const icon = String(data.icon || './pwa-192x192.png');
     const tag = String(data.tag || `alisim-${Date.now()}`);
     event.waitUntil(
       self.registration.showNotification(title, {
         body,
         icon,
-        badge: '/pwa-192x192.png',
+        badge: './pwa-192x192.png',
         tag,
         vibrate: [120, 50, 120],
-        data: { url: data.url || '/' },
+        data: { url: data.url || './' },
       })
     );
   }
@@ -96,7 +110,7 @@ self.addEventListener('message', (event) => {
 // Focus or open app when user taps a push notification
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl = (event.notification.data && event.notification.data.url) || '/';
+  const targetUrl = (event.notification.data && event.notification.data.url) || './';
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
       for (const client of clientList) {

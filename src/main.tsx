@@ -29,10 +29,14 @@ if (typeof window !== 'undefined') {
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    const baseUrl = import.meta.env.BASE_URL || '/';
-    navigator.serviceWorker.register(`${baseUrl}sw.js`).catch(() => {
-      // Ignore service worker registration errors in sandboxed iframes
-    });
+    navigator.serviceWorker
+      .register('./sw.js', { scope: './' })
+      .then((reg) => {
+        reg.update().catch(() => {});
+      })
+      .catch(() => {
+        // Ignore service worker registration errors in sandboxed iframes
+      });
   });
 }
 
