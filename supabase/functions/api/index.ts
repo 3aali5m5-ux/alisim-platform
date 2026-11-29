@@ -381,7 +381,7 @@ async function getAppSettings(supabase: any) {
     esimMarkupPercent: Number(data?.esim_markup_percent ?? 22),
     usdToSypRate: Number(data?.usd_to_syp_rate ?? 14800),
     usdToTryRate: Number(data?.usd_to_try_rate ?? 35.8),
-    rubToUsdRate: Number(data?.rub_to_usd_rate ?? 0.0108),
+    rubToUsdRate: 1,
     syriatelMerchantCode: String(data?.syriatel_merchant_code || ""),
     syriatelMerchantName: String(data?.syriatel_merchant_name || ""),
     shamcashWalletAddress: String(data?.shamcash_wallet_address || ""),
@@ -803,7 +803,7 @@ Deno.serve(async (req: Request) => {
       const fav = (favRes.data || [])[0] || null;
       const balanceUsd =
         syncStatus.balanceRub !== null
-          ? Number((syncStatus.balanceRub * cfg.rubToUsdRate).toFixed(2))
+          ? Number(syncStatus.balanceRub.toFixed(2))
           : null;
 
       const dynamicCountries = await fetchDynamicCountries();
@@ -942,12 +942,28 @@ Deno.serve(async (req: Request) => {
         });
       }
 
-      const liveServicesMap = await fetchLiveGrizzlyServicesMap();
-      const allCodes = Object.keys(livePricesObj).sort((a, b) => {
-        const rankA = liveServicesMap.get(a)?.rank ?? 999999;
-        const rankB = liveServicesMap.get(b)?.rank ?? 999999;
-        return rankA - rankB;
-      });
+      const [liveServicesMap, { data: pricingRowsData }] = await Promise.all([
+        fetchLiveGrizzlyServicesMap(),
+        supabase.from("pricing_overrides").select("*"),
+      ]);
+      const pricingRows = Array.isArray(pricingRowsData) ? pricingRowsData : [];
+      const countryRule = pricingRows.find(
+        (r: any) => r.target_type === "country" && String(r.target_code) === String(countryId)
+      );
+      const resellerFactor = 1 - resellerPct / 100;
+
+      const allCodes = Object.keys(livePricesObj)
+        .filter((code) => {
+          const svcRule = pricingRows.find(
+            (r: any) => r.target_type === "service" && String(r.target_code).toLowerCase() === code.toLowerCase()
+          );
+          return !svcRule?.is_hidden && !countryRule?.is_hidden;
+        })
+        .sort((a, b) => {
+          const rankA = liveServicesMap.get(a)?.rank ?? 999999;
+          const rankB = liveServicesMap.get(b)?.rank ?? 999999;
+          return rankA - rankB;
+        });
 
       const services = allCodes.map((code) => {
         const meta = liveServicesMap.get(code) || {
@@ -959,17 +975,31 @@ Deno.serve(async (req: Request) => {
           category: "other" as const,
           rank: 999999,
         };
+        const svcRule = pricingRows.find(
+          (r: any) => r.target_type === "service" && String(r.target_code).toLowerCase() === code.toLowerCase()
+        );
         const liveItem = livePricesObj![code];
-        const calcTier = (rub: number, providerId: string, labelAr: string, deliveryRate: number, tierCount: number) => {
-          const bUsd = Number((rub * cfg.rubToUsdRate).toFixed(3));
-          const fUsd = Number(Math.max(0.12, bUsd * markupFactor).toFixed(2));
+        const calcTier = (rawCostUsd: number, providerId: string, labelAr: string, deliveryRate: number, tierCount: number) => {
+          const bUsd = Number(rawCostUsd.toFixed(4));
+          let rawFinalUsd = bUsd * (1 + cfg.smsMarkupPercent / 100);
+          if (svcRule && svcRule.fixed_price_usd != null && Number(svcRule.fixed_price_usd) > 0) {
+            rawFinalUsd = Number(svcRule.fixed_price_usd);
+          } else if (svcRule && svcRule.custom_markup_percent != null) {
+            rawFinalUsd = bUsd * (1 + Number(svcRule.custom_markup_percent) / 100);
+          } else if (countryRule && countryRule.fixed_price_usd != null && Number(countryRule.fixed_price_usd) > 0) {
+            rawFinalUsd = Number(countryRule.fixed_price_usd);
+          } else if (countryRule && countryRule.custom_markup_percent != null) {
+            rawFinalUsd = bUsd * (1 + Number(countryRule.custom_markup_percent) / 100);
+          }
+          rawFinalUsd = rawFinalUsd * resellerFactor;
+          const fUsd = Number(Math.max(0.01, rawFinalUsd).toFixed(rawFinalUsd > 0 && rawFinalUsd < 0.1 ? 3 : 2));
           const fSyp = Math.ceil((fUsd * cfg.usdToSypRate) / 100) * 100;
           return {
             providerId,
             providerLabelAr: labelAr,
             deliveryRate,
             count: Math.max(1, tierCount),
-            baseCostRub: Number(rub.toFixed(2)),
+            baseCostRub: bUsd,
             baseCostUsd: bUsd,
             finalPriceUsd: fUsd,
             finalPriceSyp: fSyp,
@@ -1064,15 +1094,15 @@ Deno.serve(async (req: Request) => {
         rank: 999999,
       };
       const baseCostRub = Number(selectedTierPriceRub || 0);
-      const baseCostUsd = baseCostRub * cfg.rubToUsdRate;
+      const baseCostUsd = baseCostRub;
       const markupFactor = 1 + cfg.smsMarkupPercent / 100;
-      let finalPriceUsd = selectedTierPriceUsd
-        ? Number(Number(selectedTierPriceUsd).toFixed(2))
-        : Number(Math.max(0.12, baseCostUsd * markupFactor).toFixed(2));
+      const rawPriceUsd = selectedTierPriceUsd
+        ? Number(selectedTierPriceUsd)
+        : Math.max(0.01, baseCostUsd * markupFactor);
+      let finalPriceUsd = Number(rawPriceUsd.toFixed(rawPriceUsd > 0 && rawPriceUsd < 0.1 ? 3 : 2));
       if (buyer.role === "RESELLER" && buyer.reseller_discount_percent && !selectedTierPriceUsd) {
-        finalPriceUsd = Number(
-          Math.max(baseCostUsd * 1.03, finalPriceUsd * (1 - Number(buyer.reseller_discount_percent) / 100)).toFixed(2)
-        );
+        const disc = Math.max(baseCostUsd * 1.03, finalPriceUsd * (1 - Number(buyer.reseller_discount_percent) / 100));
+        finalPriceUsd = Number(disc.toFixed(disc > 0 && disc < 0.1 ? 3 : 2));
       }
       const finalPriceSyp = Math.ceil((finalPriceUsd * cfg.usdToSypRate) / 100) * 100;
 
@@ -1093,7 +1123,7 @@ Deno.serve(async (req: Request) => {
         country: country.id === "any" ? "any" : String(country.id),
       };
       if (maxPrice) apiParams.maxPrice = String(maxPrice);
-      else if (selectedTierPriceRub) apiParams.maxPrice = String(Math.ceil(Number(selectedTierPriceRub) * 1.05));
+      else if (selectedTierPriceRub) apiParams.maxPrice = String(Number((Number(selectedTierPriceRub) * 1.05).toFixed(4)));
       if (minPrice) apiParams.minPrice = String(minPrice);
       if (providerIds) apiParams.providerIds = String(providerIds);
       if (exceptProviderIds) apiParams.exceptProviderIds = String(exceptProviderIds);
@@ -2439,7 +2469,7 @@ Deno.serve(async (req: Request) => {
           esim_markup_percent: Number(body?.esimMarkupPercent ?? 22),
           usd_to_syp_rate: Number(body?.usdToSypRate ?? 14800),
           usd_to_try_rate: Number(body?.usdToTryRate ?? 35.8),
-          rub_to_usd_rate: Number(body?.rubToUsdRate ?? 0.0108),
+          rub_to_usd_rate: 1,
           syriatel_merchant_code: String(body?.syriatelMerchantCode || ""),
           syriatel_merchant_name: String(body?.syriatelMerchantName || ""),
           shamcash_wallet_address: String(body?.shamcashWalletAddress || ""),
@@ -2461,7 +2491,7 @@ Deno.serve(async (req: Request) => {
           supabaseStatusMessage: "متصل بقاعدة بيانات Supabase السحابية مباشرة ✓",
           isLiveMode: syncStatus.isLive,
           providerBalanceRub: syncStatus.balanceRub,
-          providerBalanceUsd: syncStatus.balanceRub !== null ? Number((syncStatus.balanceRub * cfg.rubToUsdRate).toFixed(2)) : null,
+          providerBalanceUsd: syncStatus.balanceRub !== null ? Number(syncStatus.balanceRub.toFixed(2)) : null,
           smsMarkupPercent: cfg.smsMarkupPercent,
           esimMarkupPercent: cfg.esimMarkupPercent,
           usdToSypRate: cfg.usdToSypRate,

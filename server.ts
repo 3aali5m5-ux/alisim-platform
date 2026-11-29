@@ -7,7 +7,7 @@ import dotenv from 'dotenv';
 import path from 'path';
 import fs from 'fs';
 
-dotenv.config();
+dotenv.config({ override: true });
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -44,7 +44,7 @@ const serverConfig: ServerConfig = {
   esimMarkupPercent: 20,
   usdToSypRate: Number(process.env.USD_TO_SYP_RATE) || 14800,
   usdToTryRate: Number(process.env.USD_TO_TRY_RATE) || 50.5,
-  rubToUsdRate: Number(process.env.RUB_TO_USD_RATE) || 0.0108,
+  rubToUsdRate: 1,
   syriatelMerchantCode: process.env.SYRIATEL_MERCHANT_CODE || '',
   syriatelMerchantName: '',
   shamcashWalletAddress: process.env.SHAMCASH_WALLET_ADDRESS || '',
@@ -997,14 +997,15 @@ app.get('/api/grizzly/sms/countries', async (_req, res) => {
 
 app.get('/api/bootstrap', async (req, res) => {
   const authUser = getAuthUserFromRequest(req);
-  const [syncStatus, dynamicCountries, dbSnap] = await Promise.all([
+  const [ , syncStatus, dynamicCountries, dbSnap] = await Promise.all([
+    checkSupabaseHealth(),
     syncProviderBalance(),
     fetchDynamicCountries(),
     loadLiveSnapshotFromSupabase(authUser),
   ]);
   const balanceUsd =
     syncStatus.balanceRub !== null
-      ? Number((syncStatus.balanceRub * serverConfig.rubToUsdRate).toFixed(2))
+      ? Number(syncStatus.balanceRub.toFixed(2))
       : null;
 
   const liveWalletUsd = authUser ? dbSnap.walletUsd : 0;
@@ -1081,21 +1082,24 @@ app.get('/api/grizzly/sms/catalog', async (req, res) => {
       services: cat.services.map((svc) => {
         const discountedTiers = Array.isArray(svc.priceTiers)
           ? svc.priceTiers.map((tier: any) => {
-              const fUsd = Number(Math.max(0.08, tier.finalPriceUsd * factor).toFixed(2));
+              const rawDisc = tier.finalPriceUsd * factor;
+              const fUsd = Number(Math.max(0.01, rawDisc).toFixed(rawDisc > 0 && rawDisc < 0.1 ? 3 : 2));
               return {
                 ...tier,
                 finalPriceUsd: fUsd,
-                finalPriceSyp: Math.ceil((fUsd * serverConfig.usdToSypRate) / 500) * 500,
+                finalPriceSyp: Math.ceil((fUsd * serverConfig.usdToSypRate) / 100) * 100,
               };
             })
           : svc.priceTiers;
         const lowest = discountedTiers?.[0];
+        const rawSvcDisc = svc.finalPriceUsd * factor;
+        const fallbackUsd = Number(Math.max(0.01, rawSvcDisc).toFixed(rawSvcDisc > 0 && rawSvcDisc < 0.1 ? 3 : 2));
         return {
           ...svc,
-          finalPriceUsd: lowest ? lowest.finalPriceUsd : Number(Math.max(0.08, svc.finalPriceUsd * factor).toFixed(2)),
+          finalPriceUsd: lowest ? lowest.finalPriceUsd : fallbackUsd,
           finalPriceSyp: lowest
             ? lowest.finalPriceSyp
-            : Math.ceil((Math.max(0.08, svc.finalPriceUsd * factor) * serverConfig.usdToSypRate) / 500) * 500,
+            : Math.ceil((fallbackUsd * serverConfig.usdToSypRate) / 100) * 100,
           priceTiers: discountedTiers,
         };
       }),
@@ -1181,14 +1185,37 @@ app.get('/api/grizzly/sms/catalog', async (req, res) => {
     });
   }
 
+  const [liveServicesMap, settingsRows, pricingRows] = await Promise.all([
+    fetchLiveGrizzlyServicesMap(),
+    supabaseSelect<any>('app_settings', '?id=eq.global_config&limit=1'),
+    supabaseSelect<any>('pricing_overrides', '?select=*'),
+  ]);
+  const appRow = settingsRows[0] || null;
+  if (appRow) {
+    if (Number.isFinite(Number(appRow.sms_markup_percent))) {
+      serverConfig.smsMarkupPercent = Number(appRow.sms_markup_percent);
+    }
+    if (Number.isFinite(Number(appRow.usd_to_syp_rate)) && Number(appRow.usd_to_syp_rate) > 100) {
+      serverConfig.usdToSypRate = Number(appRow.usd_to_syp_rate);
+    }
+  }
+  const countryRule = pricingRows.find(
+    (r: any) => r.target_type === 'country' && String(r.target_code) === String(countryId)
+  );
   const markupFactor = 1 + serverConfig.smsMarkupPercent / 100;
-  const liveServicesMap = await fetchLiveGrizzlyServicesMap();
 
-  const allServiceCodes = Object.keys(livePricesObj).sort((a, b) => {
-    const rankA = liveServicesMap.get(a)?.rank ?? 999999;
-    const rankB = liveServicesMap.get(b)?.rank ?? 999999;
-    return rankA - rankB;
-  });
+  const allServiceCodes = Object.keys(livePricesObj)
+    .filter((code) => {
+      const svcRule = pricingRows.find(
+        (r: any) => r.target_type === 'service' && String(r.target_code).toLowerCase() === code.toLowerCase()
+      );
+      return !svcRule?.is_hidden && !countryRule?.is_hidden;
+    })
+    .sort((a, b) => {
+      const rankA = liveServicesMap.get(a)?.rank ?? 999999;
+      const rankB = liveServicesMap.get(b)?.rank ?? 999999;
+      return rankA - rankB;
+    });
 
   const services = allServiceCodes.map((code) => {
     const meta = liveServicesMap.get(code) || {
@@ -1200,20 +1227,33 @@ app.get('/api/grizzly/sms/catalog', async (req, res) => {
       category: 'other' as const,
       rank: 999999,
     };
+    const svcRule = pricingRows.find(
+      (r: any) => r.target_type === 'service' && String(r.target_code).toLowerCase() === code.toLowerCase()
+    );
     const liveItem = livePricesObj![code];
-    const baseCostRub = liveItem.cost;
+    const baseCostUsdOrigin = liveItem.cost;
     const count = liveItem.count;
 
-    const calcTier = (rub: number, providerId: string, labelAr: string, deliveryRate: number, tierCount: number) => {
-      const bUsd = Number((rub * serverConfig.rubToUsdRate).toFixed(3));
-      const fUsd = Number(Math.max(0.12, bUsd * markupFactor).toFixed(2));
+    const calcTier = (rawCostUsd: number, providerId: string, labelAr: string, deliveryRate: number, tierCount: number) => {
+      const bUsd = Number(rawCostUsd.toFixed(4));
+      let rawFinalUsd = bUsd * markupFactor;
+      if (svcRule && svcRule.fixed_price_usd != null && Number(svcRule.fixed_price_usd) > 0) {
+        rawFinalUsd = Number(svcRule.fixed_price_usd);
+      } else if (svcRule && svcRule.custom_markup_percent != null) {
+        rawFinalUsd = bUsd * (1 + Number(svcRule.custom_markup_percent) / 100);
+      } else if (countryRule && countryRule.fixed_price_usd != null && Number(countryRule.fixed_price_usd) > 0) {
+        rawFinalUsd = Number(countryRule.fixed_price_usd);
+      } else if (countryRule && countryRule.custom_markup_percent != null) {
+        rawFinalUsd = bUsd * (1 + Number(countryRule.custom_markup_percent) / 100);
+      }
+      const fUsd = Number(Math.max(0.01, rawFinalUsd).toFixed(rawFinalUsd > 0 && rawFinalUsd < 0.1 ? 3 : 2));
       const fSyp = Math.ceil((fUsd * serverConfig.usdToSypRate) / 100) * 100;
       return {
         providerId,
         providerLabelAr: labelAr,
         deliveryRate,
         count: Math.max(1, tierCount),
-        baseCostRub: Number(rub.toFixed(2)),
+        baseCostRub: bUsd,
         baseCostUsd: bUsd,
         finalPriceUsd: fUsd,
         finalPriceSyp: fSyp,
@@ -1235,7 +1275,7 @@ app.get('/api/grizzly/sms/catalog', async (req, res) => {
       });
     } else {
       // Single authentic upstream price tier — never fabricate fake tiers
-      priceTiers = [calcTier(baseCostRub, 'direct', 'التسعيرة المباشرة الحية', 92, count)];
+      priceTiers = [calcTier(baseCostUsdOrigin, 'direct', 'التسعيرة المباشرة الحية', 92, count)];
     }
 
     const lowestTier = priceTiers[0];
@@ -1321,14 +1361,14 @@ app.post('/api/grizzly/sms/buy', async (req, res) => {
 
   const markupFactor = 1 + serverConfig.smsMarkupPercent / 100;
   const baseCostRub = Number(selectedTierPriceRub || 0);
-  const baseCostUsd = baseCostRub * serverConfig.rubToUsdRate;
-  let finalPriceUsd = selectedTierPriceUsd
-    ? Number(Number(selectedTierPriceUsd).toFixed(2))
-    : Number(Math.max(0.12, baseCostUsd * markupFactor).toFixed(2));
+  const baseCostUsd = baseCostRub;
+  const rawPriceUsd = selectedTierPriceUsd
+    ? Number(selectedTierPriceUsd)
+    : Math.max(0.01, baseCostUsd * markupFactor);
+  let finalPriceUsd = Number(rawPriceUsd.toFixed(rawPriceUsd > 0 && rawPriceUsd < 0.1 ? 3 : 2));
   if (buyer.role === 'RESELLER' && buyer.resellerDiscountPercent && !selectedTierPriceUsd) {
-    finalPriceUsd = Number(
-      Math.max(baseCostUsd * 1.03, finalPriceUsd * (1 - buyer.resellerDiscountPercent / 100)).toFixed(2)
-    );
+    const disc = Math.max(baseCostUsd * 1.03, finalPriceUsd * (1 - buyer.resellerDiscountPercent / 100));
+    finalPriceUsd = Number(disc.toFixed(disc > 0 && disc < 0.1 ? 3 : 2));
   }
   const finalPriceSyp = Math.ceil((finalPriceUsd * serverConfig.usdToSypRate) / 100) * 100;
 
@@ -1368,7 +1408,7 @@ app.post('/api/grizzly/sms/buy', async (req, res) => {
       if (maxPrice) {
         apiParams.maxPrice = String(maxPrice);
       } else if (selectedTierPriceRub) {
-        apiParams.maxPrice = String(Math.ceil(Number(selectedTierPriceRub) * 1.05));
+        apiParams.maxPrice = String(Number((Number(selectedTierPriceRub) * 1.05).toFixed(4)));
       }
       if (minPrice) apiParams.minPrice = String(minPrice);
       if (providerIds) apiParams.providerIds = String(providerIds);
@@ -4243,10 +4283,6 @@ async function fetchSyriaTodayLiveRates() {
   if (fetchedTry) {
     serverConfig.usdToTryRate = fetchedTry;
   }
-  if (fetchedRubToUsd) {
-    serverConfig.rubToUsdRate = fetchedRubToUsd;
-    pricesCache.clear();
-  }
 
   lastSyriaTodaySync = {
     source: sourceLabel,
@@ -5964,7 +6000,7 @@ app.post('/api/admin/settings', requireAdmin, async (req, res) => {
   const syncStatus = await syncProviderBalance();
   const balanceUsd =
     syncStatus.balanceRub !== null
-      ? Number((syncStatus.balanceRub * serverConfig.rubToUsdRate).toFixed(2))
+      ? Number(syncStatus.balanceRub.toFixed(2))
       : null;
 
   res.json({

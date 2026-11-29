@@ -72,12 +72,8 @@ export const NumberSearchModal: React.FC<NumberSearchModalProps> = ({
     }, 1000);
 
     const timer = setTimeout(async () => {
-      if (initialTierIndex === 0 && tiers.length > 1) {
-        setPhase('SCARCITY_PROMPT');
-      } else {
-        await executePurchase(tiers[initialTierIndex] || tiers[0]);
-      }
-    }, 1800);
+      await executePurchase(tiers[initialTierIndex] || tiers[0]);
+    }, 150);
 
     return () => {
       clearInterval(interval);
@@ -91,14 +87,15 @@ export const NumberSearchModal: React.FC<NumberSearchModalProps> = ({
       `جاري حجز رقم من (${tierToUse.providerLabelAr}) بسعر ${formatPrice(tierToUse.finalPriceUsd)}...`
     );
 
+    const baseUsd = Number(tierToUse.baseCostUsd || tierToUse.baseCostRub || 0);
     const result = await onConfirmPurchaseWithTier({
       countryId: country.id,
       serviceCode: service.code,
       useV2: true,
       selectedTierPriceUsd: tierToUse.finalPriceUsd,
-      selectedTierPriceRub: tierToUse.baseCostRub,
-      maxPrice: String(Math.ceil(tierToUse.baseCostRub * 1.05)),
-      providerIds: tierToUse.providerId,
+      selectedTierPriceRub: baseUsd,
+      maxPrice: baseUsd > 0 ? String(Number((baseUsd * 1.05).toFixed(4))) : undefined,
+      providerIds: tierToUse.providerId !== 'direct' ? tierToUse.providerId : undefined,
     });
 
     if (result.success) {
@@ -263,7 +260,7 @@ export const NumberSearchModal: React.FC<NumberSearchModalProps> = ({
                           {formatPrice(tier.finalPriceUsd)}
                         </div>
                         <div className="text-[10px] font-mono text-slate-500">
-                          maxPrice: {tier.baseCostRub} RUB
+                          Grizzly: ${Number(tier.baseCostUsd || tier.baseCostRub || 0).toFixed(3).replace(/0$/, '')}
                         </div>
                       </div>
                     </button>

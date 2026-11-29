@@ -92,17 +92,19 @@ export function formatCurrencyAmount(
   rates: ExchangeRatesConfig
 ): string {
   const safeUsd = Number.isFinite(amountUsd) ? amountUsd : 0;
+  const formatUsdDecimals = (val: number) =>
+    val > 0 && val < 0.1 ? val.toFixed(3).replace(/0$/, '') : val.toFixed(2);
   switch (currency) {
     case 'USD':
-      return `$${safeUsd.toFixed(2)}`;
+      return `$${formatUsdDecimals(safeUsd)}`;
     case 'USDT':
-      return `${(safeUsd * (rates.usdToUsdtRate || 1)).toFixed(2)} USDT`;
+      return `${formatUsdDecimals(safeUsd * (rates.usdToUsdtRate || 1))} USDT`;
     case 'TRY':
       return `${(safeUsd * (rates.usdToTryRate || 34.5)).toFixed(2)} ₺`;
     case 'SYP':
       return `${Math.round(safeUsd * (rates.usdToSypRate || 14800)).toLocaleString('en-US')} ل.س`;
     default:
-      return `$${safeUsd.toFixed(2)}`;
+      return `$${formatUsdDecimals(safeUsd)}`;
   }
 }
 
@@ -166,8 +168,8 @@ export function calculateEffectiveSmsPriceUsd(params: {
     hasCustomOverride = true;
   }
 
-  const finalUsd = Number(Math.max(0.05, price).toFixed(2));
-  const netProfitUsd = Number(Math.max(0, finalUsd - baseCostUsd).toFixed(2));
+  const finalUsd = Number(Math.max(0.01, price).toFixed(price > 0 && price < 0.1 ? 3 : 2));
+  const netProfitUsd = Number(Math.max(0, finalUsd - baseCostUsd).toFixed(3));
 
   return { finalUsd, netProfitUsd, hasCustomOverride };
 }
