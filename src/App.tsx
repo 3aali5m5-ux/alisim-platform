@@ -801,6 +801,14 @@ export default function App() {
 
   // Silently restore active HttpOnly persistent login session on page reload / browser reopen
   useEffect(() => {
+    const host = typeof window !== 'undefined' ? window.location.hostname : '';
+    const isStaticHost =
+      host.endsWith('.github.io') ||
+      host.endsWith('.pages.dev') ||
+      host.endsWith('.netlify.app') ||
+      host.endsWith('.vercel.app');
+    if (isStaticHost) return;
+
     let cancelled = false;
     (async () => {
       try {
@@ -819,7 +827,6 @@ export default function App() {
           setWalletUsd(restoredUser.balanceUsd);
         }
         fetch('/api/notifications', {
-          credentials: 'include',
           headers: restoredToken ? { Authorization: `Bearer ${restoredToken}` } : undefined,
         })
           .then((r) => (r.ok ? r.json() : null))
@@ -975,9 +982,15 @@ export default function App() {
 
   const handleLogout = async () => {
     setProfileMenuOpen(false);
+    const host = typeof window !== 'undefined' ? window.location.hostname : '';
+    const isStaticHost =
+      host.endsWith('.github.io') ||
+      host.endsWith('.pages.dev') ||
+      host.endsWith('.netlify.app') ||
+      host.endsWith('.vercel.app');
     fetch('/api/auth/logout', {
       method: 'POST',
-      credentials: 'include',
+      credentials: isStaticHost ? 'omit' : 'include',
       headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
     }).catch(() => {});
     setAuthToken(null);

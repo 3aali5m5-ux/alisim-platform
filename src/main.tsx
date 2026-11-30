@@ -18,14 +18,15 @@ if (typeof window !== 'undefined') {
   const originalFetch = window.fetch.bind(window);
   const wrappedFetch: typeof window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
     if (typeof input === 'string' && input.startsWith('/api/')) {
-      const targetUrl = isStaticPagesHost
-        ? `${SUPABASE_EDGE_API_BASE}${input.slice(4)}`
-        : input;
+      if (isStaticPagesHost) {
+        const edgeUrl = `${SUPABASE_EDGE_API_BASE}${input.slice(4)}`;
+        return originalFetch(edgeUrl, init);
+      }
       const mergedHeaders = new Headers(init?.headers || undefined);
       if (!mergedHeaders.has('X-Requested-With')) {
         mergedHeaders.set('X-Requested-With', 'alisim');
       }
-      return originalFetch(targetUrl, {
+      return originalFetch(input, {
         ...init,
         credentials: init?.credentials || 'include',
         headers: mergedHeaders,
