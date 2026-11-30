@@ -1108,16 +1108,17 @@ Deno.serve(async (req: Request) => {
       const paymentGateways = gatewayRows.map((g: any) => {
         const code = String(g.code || "").toLowerCase();
         const isAuto = code === "binance" || code === "usdt_trc20" || code === "usdt_bep20";
-        if (code === "binance" && g.account_address) binancePayId = String(g.account_address);
-        if (code === "usdt_trc20" && g.account_address) binanceUsdtTrc20 = String(g.account_address);
-        if (code === "usdt_bep20" && g.account_address) binanceUsdtBep20 = String(g.account_address);
-        if (code === "shamcash" && g.account_address) {
-          shamcashWalletAddress = String(g.account_address);
-          shamcashAccountHolder = String(g.account_holder || "");
+        const addr = String(g.account_address || "").trim();
+        if (code === "binance") binancePayId = addr;
+        if (code === "usdt_trc20") binanceUsdtTrc20 = addr;
+        if (code === "usdt_bep20") binanceUsdtBep20 = addr;
+        if (code === "shamcash") {
+          shamcashWalletAddress = addr;
+          if (g.account_holder !== undefined) shamcashAccountHolder = String(g.account_holder || "");
         }
-        if (code === "syriatel" && g.account_address) {
-          syriatelMerchantCode = String(g.account_address);
-          syriatelMerchantName = String(g.account_holder || "");
+        if (code === "syriatel") {
+          syriatelMerchantCode = addr;
+          if (g.account_holder !== undefined) syriatelMerchantName = String(g.account_holder || "");
         }
         return {
           id: String(g.id),
@@ -3405,6 +3406,10 @@ Deno.serve(async (req: Request) => {
       await supabase.from("payment_invoices").update({ status: "CANCELLED" }).eq("user_id", ownerKey).eq("gateway_code", gateway).eq("status", "PENDING");
 
       const { data: gwRow } = await supabase.from("payment_gateways").select("*").eq("code", gateway).maybeSingle();
+      const recipientAddress = String(gwRow?.account_address || "").trim();
+      if (!recipientAddress) {
+        return jsonResponse({ error: "عنوان محفظة الاستلام غير مضبوط لهذه البوابة في لوحة الإدارة." }, 400);
+      }
       const cents = (Math.floor(Math.random() * 98) + 1) / 100;
       const exactAmountUsd = Number((Number(baseAmountUsd.toFixed(2)) + cents).toFixed(2));
       const now = Date.now();
@@ -3419,7 +3424,7 @@ Deno.serve(async (req: Request) => {
         requestedAmountUsd: Number(baseAmountUsd.toFixed(2)),
         exactAmountUsd,
         currency: "USDT",
-        recipientAddress: String(gwRow?.account_address || ""),
+        recipientAddress,
         recipientLabelAr: gateway === "binance" ? "معرّف Binance Pay ID" : `عنوان محفظة ${gateway.toUpperCase()}`,
         networkLabel: gateway === "binance" ? "Binance Pay (صفر عمولة)" : gateway === "usdt_trc20" ? "TRON (TRC20)" : "BNB Smart Chain (BEP20)",
         status: "PENDING",
@@ -4042,24 +4047,192 @@ Deno.serve(async (req: Request) => {
     }
 
     if (method === "POST" && path === "/api/admin/settings") {
+      const adminUser = await getAuthUser(req, supabase);
+      if (!adminUser || adminUser.role !== "ADMIN") {
+        return jsonResponse({ error: "صلاحيات المدير العام مطلوبة." }, 403);
+      }
+
+      if (typeof body?.binanceUsdtTrc20 === "string") {
+        const cleanTrc20 = body.binanceUsdtTrc20.trim();
+        if (cleanTrc20 && !/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(cleanTrc20)) {
+          return jsonResponse({ error: "عنوان محفظة USDT TRC20 غير صالح (يجب أن يبدأ بحرف T ويتكون من 34 محرفاً)." }, 400);
+        }
+      }
+      if (typeof body?.binanceUsdtBep20 === "string") {
+        const cleanBep20 = body.binanceUsdtBep20.trim();
+        if (cleanBep20 && !/^0x[a-fA-F0-9]{40}$/.test(cleanBep20)) {
+          return jsonResponse({ error: "عنوان محفظة USDT BEP20 غير صالح (يجب أن يبدأ بـ 0x ويتكون من 42 محرفاً سداسياً)." }, 400);
+        }
+      }
+
+      const prevCfg = await getAppSettings(supabase);
+      const nowIso = new Date().toISOString();
+
       await supabase.from("app_settings").upsert(
         {
           id: "global_config",
-          sms_markup_percent: Number(body?.smsMarkupPercent ?? 25),
-          esim_markup_percent: Number(body?.esimMarkupPercent ?? 22),
-          usd_to_syp_rate: Number(body?.usdToSypRate ?? 14800),
-          usd_to_try_rate: Number(body?.usdToTryRate ?? 35.8),
-          rub_to_usd_rate: 1,
-          syriatel_merchant_code: String(body?.syriatelMerchantCode || ""),
-          syriatel_merchant_name: String(body?.syriatelMerchantName || ""),
-          shamcash_wallet_address: String(body?.shamcashWalletAddress || ""),
-          shamcash_account_holder: String(body?.shamcashAccountHolder || ""),
-          updated_at: new Date().toISOString(),
+          sms_markup_percent:
+            typeof body?.smsMarkupPercent === "number" && body.smsMarkupPercent >= 0
+              ? body.smsMarkupPercent
+              : prevCfg.smsMarkupPercent,
+          esim_markup_percent:
+            typeof body?.esimMarkupPercent === "number" && body.esimMarkupPercent >= 0
+              ? body.esimMarkupPercent
+              : prevCfg.esimMarkupPercent,
+          usd_to_syp_rate:
+            typeof body?.usdToSypRate === "number" && body.usdToSypRate > 0
+              ? body.usdToSypRate
+              : prevCfg.usdToSypRate,
+          usd_to_try_rate:
+            typeof body?.usdToTryRate === "number" && body.usdToTryRate > 0
+              ? body.usdToTryRate
+              : prevCfg.usdToTryRate,
+          rub_to_usd_rate:
+            typeof body?.rubToUsdRate === "number" && body.rubToUsdRate > 0
+              ? body.rubToUsdRate
+              : prevCfg.rubToUsdRate,
+          syriatel_merchant_code:
+            typeof body?.syriatelMerchantCode === "string"
+              ? body.syriatelMerchantCode.trim()
+              : prevCfg.syriatelMerchantCode,
+          syriatel_merchant_name:
+            typeof body?.syriatelMerchantName === "string"
+              ? body.syriatelMerchantName.trim()
+              : prevCfg.syriatelMerchantName,
+          shamcash_wallet_address:
+            typeof body?.shamcashWalletAddress === "string"
+              ? body.shamcashWalletAddress.trim()
+              : prevCfg.shamcashWalletAddress,
+          shamcash_account_holder:
+            typeof body?.shamcashAccountHolder === "string"
+              ? body.shamcashAccountHolder.trim()
+              : prevCfg.shamcashAccountHolder,
+          updated_at: nowIso,
         },
         { onConflict: "id" }
       );
-      const cfg = await getAppSettings(supabase);
-      const syncStatus = await getProviderBalance();
+
+      const persistGwAddr = async (
+        code: string,
+        addr: string,
+        qr: string,
+        holder?: string,
+        fallbackMeta?: { id: string; nameAr: string; minTopUp: number; currency: string; instructionsAr: string; defaultHolder: string }
+      ) => {
+        const { data: existing } = await supabase
+          .from("payment_gateways")
+          .select("id")
+          .eq("code", code)
+          .limit(1);
+        if (existing && existing.length > 0) {
+          const patchPayload: Record<string, unknown> = {
+            account_address: addr,
+            qr_code_text: qr,
+            updated_at: nowIso,
+          };
+          if (holder !== undefined) patchPayload.account_holder = holder;
+          await supabase.from("payment_gateways").update(patchPayload).eq("code", code);
+        } else if (fallbackMeta) {
+          await supabase.from("payment_gateways").upsert(
+            {
+              id: fallbackMeta.id,
+              code,
+              name_ar: fallbackMeta.nameAr,
+              account_address: addr,
+              account_holder: holder ?? fallbackMeta.defaultHolder,
+              qr_code_text: qr,
+              min_topup_amount: fallbackMeta.minTopUp,
+              currency: fallbackMeta.currency,
+              is_enabled: true,
+              instructions_ar: fallbackMeta.instructionsAr,
+              updated_at: nowIso,
+            },
+            { onConflict: "id" }
+          );
+        }
+      };
+
+      const gwPromises: Promise<unknown>[] = [];
+      if (typeof body?.binancePayId === "string") {
+        const addr = body.binancePayId.trim();
+        gwPromises.push(
+          persistGwAddr("binance", addr, addr ? `BINANCEPAY:${addr}` : "", undefined, {
+            id: "gw-binance",
+            nameAr: "باينانس باي (Binance Pay)",
+            minTopUp: 2,
+            currency: "USDT",
+            instructionsAr: "أرسل USDT عبر Binance Pay ID بدون عمولة ثم ضع رقم الطلب (Order ID).",
+            defaultHolder: "AliSMS Official Pay",
+          })
+        );
+      }
+      if (typeof body?.binanceUsdtTrc20 === "string") {
+        const addr = body.binanceUsdtTrc20.trim();
+        gwPromises.push(
+          persistGwAddr("usdt_trc20", addr, addr, undefined, {
+            id: "gw-usdt-trc20",
+            nameAr: "شبكة ترون (USDT TRC20)",
+            minTopUp: 5,
+            currency: "USDT",
+            instructionsAr: "أرسل USDT على شبكة TRC20 حصراً ثم أدخل رمز المعاملة (TxID).",
+            defaultHolder: "USDT Treasury TRC20",
+          })
+        );
+      }
+      if (typeof body?.binanceUsdtBep20 === "string") {
+        const addr = body.binanceUsdtBep20.trim();
+        gwPromises.push(
+          persistGwAddr("usdt_bep20", addr, addr, undefined, {
+            id: "gw-usdt-bep20",
+            nameAr: "USDT (شبكة BEP20 — تحقق تلقائي فوري)",
+            minTopUp: 1,
+            currency: "USDT",
+            instructionsAr: "أدخل المبلغ لتوليد فاتورة مؤقتة بمبلغ دقيق على شبكة BSC (BEP20)، حوّل المبلغ تماماً ثم الصق رمز المعاملة (TxHash) للتحقق المباشر التلقائي.",
+            defaultHolder: "BNB Smart Chain (BEP20)",
+          })
+        );
+      }
+      if (typeof body?.shamcashWalletAddress === "string" || typeof body?.shamcashAccountHolder === "string") {
+        const addr =
+          typeof body?.shamcashWalletAddress === "string"
+            ? body.shamcashWalletAddress.trim()
+            : prevCfg.shamcashWalletAddress;
+        gwPromises.push(
+          persistGwAddr(
+            "shamcash",
+            addr,
+            addr,
+            typeof body?.shamcashAccountHolder === "string" ? body.shamcashAccountHolder.trim() : undefined
+          )
+        );
+      }
+      if (typeof body?.syriatelMerchantCode === "string" || typeof body?.syriatelMerchantName === "string") {
+        const addr =
+          typeof body?.syriatelMerchantCode === "string"
+            ? body.syriatelMerchantCode.trim()
+            : prevCfg.syriatelMerchantCode;
+        gwPromises.push(
+          persistGwAddr(
+            "syriatel",
+            addr,
+            addr,
+            typeof body?.syriatelMerchantName === "string" ? body.syriatelMerchantName.trim() : undefined
+          )
+        );
+      }
+      if (gwPromises.length > 0) {
+        await Promise.all(gwPromises);
+      }
+
+      const [cfg, gwAllRes, syncStatus] = await Promise.all([
+        getAppSettings(supabase),
+        supabase.from("payment_gateways").select("code,account_address"),
+        getProviderBalance(),
+      ]);
+      const gwAddrMap = new Map<string, string>();
+      for (const r of gwAllRes.data || []) {
+        gwAddrMap.set(String(r.code || "").toLowerCase(), String(r.account_address || "").trim());
+      }
       return jsonResponse({
         settings: {
           hasApiKey: Boolean(Deno.env.get("GRIZZLY_API_KEY")),
@@ -4077,33 +4250,51 @@ Deno.serve(async (req: Request) => {
           usdToSypRate: cfg.usdToSypRate,
           usdToTryRate: cfg.usdToTryRate,
           rubToUsdRate: cfg.rubToUsdRate,
-          syriatelMerchantCode: cfg.syriatelMerchantCode,
+          syriatelMerchantCode: gwAddrMap.get("syriatel") ?? cfg.syriatelMerchantCode,
           syriatelMerchantName: cfg.syriatelMerchantName,
-          shamcashWalletAddress: cfg.shamcashWalletAddress,
+          shamcashWalletAddress: gwAddrMap.get("shamcash") ?? cfg.shamcashWalletAddress,
           shamcashAccountHolder: cfg.shamcashAccountHolder,
+          binancePayId: gwAddrMap.get("binance") ?? "",
+          binanceUsdtTrc20: gwAddrMap.get("usdt_trc20") ?? "",
+          binanceUsdtBep20: gwAddrMap.get("usdt_bep20") ?? "",
         },
       });
     }
 
     if (method === "POST" && path === "/api/supabase/sync") {
+      const adminUser = await getAuthUser(req, supabase);
+      if (!adminUser || adminUser.role !== "ADMIN") {
+        return jsonResponse({ ok: false, syncedTables: 0, message: "صلاحيات المدير العام مطلوبة." }, 403);
+      }
       let syncedTables = 0;
       if (body?.cmsConfig) {
         await supabase.from("app_settings").upsert({ id: "global_config", cms_payload: body.cmsConfig }, { onConflict: "id" });
         syncedTables++;
       }
       if (Array.isArray(body?.paymentGateways) && body.paymentGateways.length > 0) {
-        const gwPayload = body.paymentGateways.map((g: any) => ({
-          id: g.id,
-          code: g.code,
-          name_ar: g.nameAr,
-          account_address: g.accountAddress,
-          account_holder: g.accountHolder || "",
-          qr_code_text: g.qrCodeText || g.accountAddress,
-          min_topup_amount: Number(g.minTopUpAmount) || 1,
-          currency: g.currency || "USD",
-          is_enabled: Boolean(g.isEnabled),
-          instructions_ar: g.instructionsAr || "",
-        }));
+        const nowIso = new Date().toISOString();
+        const gwPayload = body.paymentGateways.map((g: any) => {
+          const cleanAddr = String(g.accountAddress || "").trim();
+          const code = String(g.code || "").toLowerCase();
+          return {
+            id: g.id,
+            code: g.code,
+            name_ar: g.nameAr,
+            account_address: cleanAddr,
+            account_holder: String(g.accountHolder || ""),
+            qr_code_text:
+              code === "binance"
+                ? cleanAddr
+                  ? `BINANCEPAY:${cleanAddr}`
+                  : ""
+                : String(g.qrCodeText || "").trim() || cleanAddr,
+            min_topup_amount: Number(g.minTopUpAmount) || 1,
+            currency: g.currency || "USD",
+            is_enabled: Boolean(g.isEnabled),
+            instructions_ar: g.instructionsAr || "",
+            updated_at: nowIso,
+          };
+        });
         await supabase.from("payment_gateways").upsert(gwPayload, { onConflict: "id" });
         syncedTables++;
       }

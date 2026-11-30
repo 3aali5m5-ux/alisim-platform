@@ -1681,35 +1681,41 @@ export default function App() {
     }
   };
 
-  const handleSaveAdminSettings = async (payload: Record<string, unknown>) => {
-    const res = await fetch('/api/admin/settings', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-      },
-      body: JSON.stringify(payload),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      setSettings((prev) => ({
-        ...prev,
-        ...data.settings,
-        usdToTryRate:
-          payload.usdToTryRate !== undefined
-            ? Number(payload.usdToTryRate)
-            : prev.usdToTryRate || 34.5,
-        usdToUsdtRate:
-          payload.usdToUsdtRate !== undefined
-            ? Number(payload.usdToUsdtRate)
-            : prev.usdToUsdtRate || 1.0,
-      }));
-      await fetchBootstrap();
-      await fetchSmsCatalog(selectedCountryId);
-      await fetchESimCatalog(esimCountryFilter, esimValidityFilter);
-    } else {
+  const handleSaveAdminSettings = async (payload: Record<string, unknown>): Promise<boolean> => {
+    try {
+      const res = await fetch('/api/admin/settings', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setSettings((prev) => ({
+          ...prev,
+          ...data.settings,
+          usdToTryRate:
+            payload.usdToTryRate !== undefined
+              ? Number(payload.usdToTryRate)
+              : prev.usdToTryRate || 34.5,
+          usdToUsdtRate:
+            payload.usdToUsdtRate !== undefined
+              ? Number(payload.usdToUsdtRate)
+              : prev.usdToUsdtRate || 1.0,
+        }));
+        await fetchBootstrap();
+        await fetchSmsCatalog(selectedCountryId);
+        await fetchESimCatalog(esimCountryFilter, esimValidityFilter);
+        return true;
+      }
       const err = await res.json().catch(() => ({}));
-      showToast('error', err.error || 'يرجى تسجيل الدخول بحساب المدير لحفظ الإعدادات.');
+      showToast('error', err.error || 'تعذر حفظ الإعدادات. يرجى التحقق من القيم وصلاحيات المدير.');
+      return false;
+    } catch {
+      showToast('error', 'تعذر الاتصال بالخادم لحفظ الإعدادات.');
+      return false;
     }
   };
 

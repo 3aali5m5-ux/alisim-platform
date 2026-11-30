@@ -577,26 +577,31 @@ async function loadLiveSnapshotFromSupabase(authUser: AuthRecord | null) {
     }
   }
 
-  // Hydrate payment gateways from Supabase (zero hardcoded fallback!)
+  // Hydrate payment gateways from Supabase (DB overrides .env defaults!)
   const paymentGateways = gatewayRows.map((g: any) => {
     const code = String(g.code || '').toLowerCase();
     const isAuto = code === 'binance' || code === 'usdt_trc20' || code === 'usdt_bep20';
-    if (code === 'binance' && g.account_address && !process.env.BINANCE_PAY_ID) {
-      serverConfig.binancePayId = String(g.account_address);
+    const dbAddr = String(g.account_address || '').trim();
+    if (code === 'binance') {
+      serverConfig.binancePayId = dbAddr;
     }
-    if (code === 'usdt_trc20' && g.account_address && !process.env.USDT_TRC20_ADDRESS) {
-      serverConfig.binanceUsdtTrc20 = String(g.account_address);
+    if (code === 'usdt_trc20') {
+      serverConfig.binanceUsdtTrc20 = dbAddr;
     }
-    if (code === 'usdt_bep20' && g.account_address && !process.env.USDT_BEP20_ADDRESS) {
-      serverConfig.binanceUsdtBep20 = String(g.account_address);
+    if (code === 'usdt_bep20') {
+      serverConfig.binanceUsdtBep20 = dbAddr;
     }
-    if (code === 'shamcash' && g.account_address) {
-      serverConfig.shamcashWalletAddress = String(g.account_address);
-      serverConfig.shamcashAccountHolder = String(g.account_holder || '');
+    if (code === 'shamcash') {
+      serverConfig.shamcashWalletAddress = dbAddr;
+      if (g.account_holder !== undefined) {
+        serverConfig.shamcashAccountHolder = String(g.account_holder || '');
+      }
     }
-    if (code === 'syriatel' && g.account_address) {
-      serverConfig.syriatelMerchantCode = String(g.account_address);
-      serverConfig.syriatelMerchantName = String(g.account_holder || '');
+    if (code === 'syriatel') {
+      serverConfig.syriatelMerchantCode = dbAddr;
+      if (g.account_holder !== undefined) {
+        serverConfig.syriatelMerchantName = String(g.account_holder || '');
+      }
     }
     return {
       id: String(g.id),
@@ -6525,8 +6530,23 @@ app.post('/api/payments/invoice/create', async (req, res) => {
     }
   }
 
-  const exactAmountUsd = allocateUniqueExactAmount(gateway, baseAmountUsd);
+  const gwRows = await supabaseSelect<any>(
+    'payment_gateways',
+    `?code=eq.${encodeURIComponent(gateway)}&limit=1`
+  );
+  const dbAddress = String(gwRows[0]?.account_address || '').trim();
   const recipient = getInvoiceRecipientMeta(gateway);
+  const effectiveRecipientAddress = gwRows.length > 0 ? dbAddress : recipient.address.trim();
+  if (!effectiveRecipientAddress) {
+    return res.status(400).json({
+      error: 'عنوان محفظة الاستلام غير مضبوط لهذه البوابة في لوحة الإدارة.',
+    });
+  }
+  if (gateway === 'binance') serverConfig.binancePayId = effectiveRecipientAddress;
+  if (gateway === 'usdt_trc20') serverConfig.binanceUsdtTrc20 = effectiveRecipientAddress;
+  if (gateway === 'usdt_bep20') serverConfig.binanceUsdtBep20 = effectiveRecipientAddress;
+
+  const exactAmountUsd = allocateUniqueExactAmount(gateway, baseAmountUsd);
   const now = Date.now();
 
   const invoice: ServerPaymentInvoice = {
@@ -6538,7 +6558,7 @@ app.post('/api/payments/invoice/create', async (req, res) => {
     requestedAmountUsd: Number(baseAmountUsd.toFixed(2)),
     exactAmountUsd,
     currency: 'USDT',
-    recipientAddress: recipient.address,
+    recipientAddress: effectiveRecipientAddress,
     recipientLabelAr: recipient.labelAr,
     networkLabel: recipient.networkLabel,
     status: 'PENDING',
@@ -7675,18 +7695,40 @@ app.post('/api/supabase/sync', requireAdmin, async (req, res) => {
 
     // 4. payment_gateways
     if (Array.isArray(body.paymentGateways) && body.paymentGateways.length > 0) {
-      const gwPayload = body.paymentGateways.map((g: any) => ({
-        id: g.id,
-        code: g.code,
-        name_ar: g.nameAr,
-        account_address: g.accountAddress,
-        account_holder: g.accountHolder || '',
-        qr_code_text: g.qrCodeText || g.accountAddress,
-        min_topup_amount: Number(g.minTopUpAmount) || 1,
-        currency: g.currency || 'USD',
-        is_enabled: Boolean(g.isEnabled),
-        instructions_ar: g.instructionsAr || '',
-      }));
+      const nowIso = new Date().toISOString();
+      const gwPayload = body.paymentGateways.map((g: any) => {
+        const cleanAddr = String(g.accountAddress || '').trim();
+        const code = String(g.code || '').toLowerCase();
+        if (code === 'binance') serverConfig.binancePayId = cleanAddr;
+        if (code === 'usdt_trc20') serverConfig.binanceUsdtTrc20 = cleanAddr;
+        if (code === 'usdt_bep20') serverConfig.binanceUsdtBep20 = cleanAddr;
+        if (code === 'shamcash') {
+          serverConfig.shamcashWalletAddress = cleanAddr;
+          serverConfig.shamcashAccountHolder = String(g.accountHolder || '').trim();
+        }
+        if (code === 'syriatel') {
+          serverConfig.syriatelMerchantCode = cleanAddr;
+          serverConfig.syriatelMerchantName = String(g.accountHolder || '').trim();
+        }
+        return {
+          id: g.id,
+          code: g.code,
+          name_ar: g.nameAr,
+          account_address: cleanAddr,
+          account_holder: String(g.accountHolder || ''),
+          qr_code_text:
+            code === 'binance'
+              ? cleanAddr
+                ? `BINANCEPAY:${cleanAddr}`
+                : ''
+              : String(g.qrCodeText || '').trim() || cleanAddr,
+          min_topup_amount: Number(g.minTopUpAmount) || 1,
+          currency: g.currency || 'USD',
+          is_enabled: Boolean(g.isEnabled),
+          instructions_ar: g.instructionsAr || '',
+          updated_at: nowIso,
+        };
+      });
       const rGw = await fetch(`${cfg.url}/rest/v1/payment_gateways`, {
         method: 'POST',
         headers,
@@ -7811,14 +7853,26 @@ app.post('/api/admin/settings', requireAdmin, async (req, res) => {
   if (typeof shamcashAccountHolder === 'string') {
     serverConfig.shamcashAccountHolder = shamcashAccountHolder.trim();
   }
-  if (typeof binancePayId === 'string' && binancePayId.trim()) {
+  if (typeof binanceUsdtTrc20 === 'string') {
+    const clean = binanceUsdtTrc20.trim();
+    if (clean && !/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(clean)) {
+      return res.status(400).json({
+        error: 'عنوان محفظة USDT TRC20 غير صالح (يجب أن يبدأ بحرف T ويتكون من 34 محرفاً).',
+      });
+    }
+    serverConfig.binanceUsdtTrc20 = clean;
+  }
+  if (typeof binanceUsdtBep20 === 'string') {
+    const clean = binanceUsdtBep20.trim();
+    if (clean && !/^0x[a-fA-F0-9]{40}$/.test(clean)) {
+      return res.status(400).json({
+        error: 'عنوان محفظة USDT BEP20 غير صالح (يجب أن يبدأ بـ 0x ويتكون من 42 محرفاً سداسياً).',
+      });
+    }
+    serverConfig.binanceUsdtBep20 = clean;
+  }
+  if (typeof binancePayId === 'string') {
     serverConfig.binancePayId = binancePayId.trim();
-  }
-  if (typeof binanceUsdtTrc20 === 'string' && binanceUsdtTrc20.trim()) {
-    serverConfig.binanceUsdtTrc20 = binanceUsdtTrc20.trim();
-  }
-  if (typeof binanceUsdtBep20 === 'string' && binanceUsdtBep20.trim()) {
-    serverConfig.binanceUsdtBep20 = binanceUsdtBep20.trim();
   }
   if (
     typeof lowProviderBalanceThresholdUsd === 'number' &&
@@ -7829,6 +7883,7 @@ app.post('/api/admin/settings', requireAdmin, async (req, res) => {
     serverConfig.lowProviderBalanceThresholdUsd = Number(lowProviderBalanceThresholdUsd.toFixed(2));
   }
 
+  const nowIso = new Date().toISOString();
   await supabaseUpsert(
     'app_settings',
     [
@@ -7843,11 +7898,126 @@ app.post('/api/admin/settings', requireAdmin, async (req, res) => {
         syriatel_merchant_name: serverConfig.syriatelMerchantName,
         shamcash_wallet_address: serverConfig.shamcashWalletAddress,
         shamcash_account_holder: serverConfig.shamcashAccountHolder,
-        updated_at: new Date().toISOString(),
+        updated_at: nowIso,
       },
     ],
     'id'
   );
+
+  // Persist receiving wallet/gateway addresses directly into Supabase payment_gateways
+  const persistGatewayAddress = async (
+    code: string,
+    address: string,
+    qrCodeText: string,
+    holder?: string,
+    fallbackMeta?: { id: string; nameAr: string; minTopUp: number; currency: string; instructionsAr: string; defaultHolder: string }
+  ) => {
+    const existingRows = await supabaseSelect<any>(
+      'payment_gateways',
+      `?code=eq.${encodeURIComponent(code)}&select=id,code`
+    );
+    if (existingRows.length > 0) {
+      const patchPayload: Record<string, any> = {
+        account_address: address,
+        qr_code_text: qrCodeText,
+        updated_at: nowIso,
+      };
+      if (holder !== undefined) {
+        patchPayload.account_holder = holder;
+      }
+      await supabasePatch('payment_gateways', `code=eq.${encodeURIComponent(code)}`, patchPayload);
+    } else if (fallbackMeta) {
+      await supabaseUpsert(
+        'payment_gateways',
+        [
+          {
+            id: fallbackMeta.id,
+            code,
+            name_ar: fallbackMeta.nameAr,
+            account_address: address,
+            account_holder: holder ?? fallbackMeta.defaultHolder,
+            qr_code_text: qrCodeText,
+            min_topup_amount: fallbackMeta.minTopUp,
+            currency: fallbackMeta.currency,
+            is_enabled: true,
+            instructions_ar: fallbackMeta.instructionsAr,
+            updated_at: nowIso,
+          },
+        ],
+        'id'
+      );
+    }
+  };
+
+  const gwUpdates: Promise<void>[] = [];
+  if (typeof binancePayId === 'string') {
+    const addr = serverConfig.binancePayId;
+    gwUpdates.push(
+      persistGatewayAddress(
+        'binance',
+        addr,
+        addr ? `BINANCEPAY:${addr}` : '',
+        undefined,
+        {
+          id: 'gw-binance',
+          nameAr: 'باينانس باي (Binance Pay)',
+          minTopUp: 2,
+          currency: 'USDT',
+          instructionsAr: 'أرسل USDT عبر Binance Pay ID بدون عمولة ثم ضع رقم الطلب (Order ID).',
+          defaultHolder: 'AliSMS Official Pay',
+        }
+      )
+    );
+  }
+  if (typeof binanceUsdtTrc20 === 'string') {
+    const addr = serverConfig.binanceUsdtTrc20;
+    gwUpdates.push(
+      persistGatewayAddress('usdt_trc20', addr, addr, undefined, {
+        id: 'gw-usdt-trc20',
+        nameAr: 'شبكة ترون (USDT TRC20)',
+        minTopUp: 5,
+        currency: 'USDT',
+        instructionsAr: 'أرسل USDT على شبكة TRC20 حصراً ثم أدخل رمز المعاملة (TxID).',
+        defaultHolder: 'USDT Treasury TRC20',
+      })
+    );
+  }
+  if (typeof binanceUsdtBep20 === 'string') {
+    const addr = serverConfig.binanceUsdtBep20;
+    gwUpdates.push(
+      persistGatewayAddress('usdt_bep20', addr, addr, undefined, {
+        id: 'gw-usdt-bep20',
+        nameAr: 'USDT (شبكة BEP20 — تحقق تلقائي فوري)',
+        minTopUp: 1,
+        currency: 'USDT',
+        instructionsAr: 'أدخل المبلغ لتوليد فاتورة مؤقتة بمبلغ دقيق على شبكة BSC (BEP20)، حوّل المبلغ تماماً ثم الصق رمز المعاملة (TxHash) للتحقق المباشر التلقائي.',
+        defaultHolder: 'BNB Smart Chain (BEP20)',
+      })
+    );
+  }
+  if (typeof shamcashWalletAddress === 'string' || typeof shamcashAccountHolder === 'string') {
+    gwUpdates.push(
+      persistGatewayAddress(
+        'shamcash',
+        serverConfig.shamcashWalletAddress,
+        serverConfig.shamcashWalletAddress,
+        typeof shamcashAccountHolder === 'string' ? serverConfig.shamcashAccountHolder : undefined
+      )
+    );
+  }
+  if (typeof syriatelMerchantCode === 'string' || typeof syriatelMerchantName === 'string') {
+    gwUpdates.push(
+      persistGatewayAddress(
+        'syriatel',
+        serverConfig.syriatelMerchantCode,
+        serverConfig.syriatelMerchantCode,
+        typeof syriatelMerchantName === 'string' ? serverConfig.syriatelMerchantName : undefined
+      )
+    );
+  }
+  if (gwUpdates.length > 0) {
+    await Promise.all(gwUpdates);
+  }
 
   appendStaffAuditLog(
     (req as any).authUser,

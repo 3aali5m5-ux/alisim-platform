@@ -96,7 +96,7 @@ interface AdminWorkspaceProps {
   authToken: string;
   userRole?: 'ADMIN' | 'MODERATOR';
   settings: PlatformSettings & { apiStatusError?: string | null };
-  onSaveSettings: (payload: Record<string, unknown>) => Promise<void>;
+  onSaveSettings: (payload: Record<string, unknown>) => Promise<boolean | void>;
   onSyncSyriaTodayRates: () => Promise<{ ok: boolean; message: string; usdToSypRate?: number; usdToTryRate?: number }>;
   countries: GrizzlyCountry[];
   services: GrizzlyServiceItem[];
@@ -320,12 +320,13 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [usdtTrc20Input, setUsdtTrc20Input] = useState(settings.binanceUsdtTrc20 || '');
   const [usdtBep20Input, setUsdtBep20Input] = useState(settings.binanceUsdtBep20 || '');
   const [savingAutoPayAddrs, setSavingAutoPayAddrs] = useState(false);
+  const [savingGatewaysDb, setSavingGatewaysDb] = useState(false);
   const [syncingSyriaToday, setSyncingSyriaToday] = useState(false);
 
   useEffect(() => {
-    if (settings.binancePayId) setBinancePayIdInput(settings.binancePayId);
-    if (settings.binanceUsdtTrc20) setUsdtTrc20Input(settings.binanceUsdtTrc20);
-    if (settings.binanceUsdtBep20) setUsdtBep20Input(settings.binanceUsdtBep20);
+    setBinancePayIdInput(settings.binancePayId ?? '');
+    setUsdtTrc20Input(settings.binanceUsdtTrc20 ?? '');
+    setUsdtBep20Input(settings.binanceUsdtBep20 ?? '');
   }, [settings.binancePayId, settings.binanceUsdtTrc20, settings.binanceUsdtBep20]);
 
   // Gift Cards / Vouchers state (Super Admin only)
@@ -1215,7 +1216,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const handleSaveGlobalPricingOrApi = async () => {
     setSavingSettings(true);
     try {
-      await onSaveSettings({
+      const ok = await onSaveSettings({
         grizzlyApiKey: apiKeyInput.trim() || undefined,
         syriaTodayApiKey: syriaTodayKeyInput.trim() || undefined,
         smsMarkupPercent: Number(smsMarkup),
@@ -1226,9 +1227,11 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
         rubToUsdRate: Number(rubToUsd),
         lowProviderBalanceThresholdUsd: Number(lowBalanceThreshold) || 10,
       });
-      setApiKeyInput('');
-      setSyriaTodayKeyInput('');
-      showSavedFeedback('تم حفظ الإعدادات وتحديث الأسعار ومفاتيح الربط بنجاح!');
+      if (ok !== false) {
+        setApiKeyInput('');
+        setSyriaTodayKeyInput('');
+        showSavedFeedback('تم حفظ الإعدادات وتحديث الأسعار ومفاتيح الربط بنجاح!');
+      }
     } finally {
       setSavingSettings(false);
     }
@@ -1238,19 +1241,33 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     const cleanPayId = binancePayIdInput.trim();
     const cleanTrc20 = usdtTrc20Input.trim();
     const cleanBep20 = usdtBep20Input.trim();
-    if (!cleanPayId || !cleanTrc20 || !cleanBep20) return;
+
+    if (cleanTrc20 && !/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(cleanTrc20)) {
+      showSavedFeedback('عنوان محفظة TRC20 غير صالح (يجب أن يبدأ بحرف T ويتكون من 34 محرفاً).');
+      return;
+    }
+    if (cleanBep20 && !/^0x[a-fA-F0-9]{40}$/.test(cleanBep20)) {
+      showSavedFeedback('عنوان محفظة BEP20 غير صالح (يجب أن يبدأ بـ 0x ويتكون من 42 محرفاً سداسياً).');
+      return;
+    }
 
     setSavingAutoPayAddrs(true);
     try {
-      await onSaveSettings({
+      const ok = await onSaveSettings({
         binancePayId: cleanPayId,
         binanceUsdtTrc20: cleanTrc20,
         binanceUsdtBep20: cleanBep20,
       });
+      if (ok === false) return;
+
       onUpdatePaymentGateways(
         paymentGateways.map((g) => {
           if (g.code === 'binance') {
-            return { ...g, accountAddress: cleanPayId, qrCodeText: `BINANCEPAY:${cleanPayId}` };
+            return {
+              ...g,
+              accountAddress: cleanPayId,
+              qrCodeText: cleanPayId ? `BINANCEPAY:${cleanPayId}` : '',
+            };
           }
           if (g.code === 'usdt_trc20') {
             return { ...g, accountAddress: cleanTrc20, qrCodeText: cleanTrc20 };
@@ -1261,9 +1278,51 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
           return g;
         })
       );
-      showSavedFeedback('تم تحديث عناوين الاستلام التلقائي (Binance Pay و TRC20 و BEP20) بنجاح!');
+      showSavedFeedback('تم حفظ ومزامنة عناوين المحافظ في قاعدة البيانات بنجاح!');
     } finally {
       setSavingAutoPayAddrs(false);
+    }
+  };
+
+  const handleSaveGatewaysToDatabase = async () => {
+    const trcGw = paymentGateways.find((g) => g.code.toLowerCase() === 'usdt_trc20');
+    const bepGw = paymentGateways.find((g) => g.code.toLowerCase() === 'usdt_bep20');
+    const binGw = paymentGateways.find((g) => g.code.toLowerCase() === 'binance');
+    const shamGw = paymentGateways.find((g) => g.code.toLowerCase() === 'shamcash');
+    const syrGw = paymentGateways.find((g) => g.code.toLowerCase() === 'syriatel');
+
+    const trcAddr = String(trcGw?.accountAddress || '').trim();
+    const bepAddr = String(bepGw?.accountAddress || '').trim();
+    if (trcAddr && !/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(trcAddr)) {
+      showSavedFeedback('عنوان محفظة TRC20 غير صالح (يجب أن يبدأ بحرف T ويتكون من 34 محرفاً).');
+      return;
+    }
+    if (bepAddr && !/^0x[a-fA-F0-9]{40}$/.test(bepAddr)) {
+      showSavedFeedback('عنوان محفظة BEP20 غير صالح (يجب أن يبدأ بـ 0x ويتكون من 42 محرفاً سداسياً).');
+      return;
+    }
+
+    setSavingGatewaysDb(true);
+    try {
+      await onTriggerFullSupabaseSync();
+      const payload: Record<string, unknown> = {};
+      if (binGw) payload.binancePayId = String(binGw.accountAddress || '').trim();
+      if (trcGw) payload.binanceUsdtTrc20 = trcAddr;
+      if (bepGw) payload.binanceUsdtBep20 = bepAddr;
+      if (shamGw) {
+        payload.shamcashWalletAddress = String(shamGw.accountAddress || '').trim();
+        payload.shamcashAccountHolder = String(shamGw.accountHolder || '').trim();
+      }
+      if (syrGw) {
+        payload.syriatelMerchantCode = String(syrGw.accountAddress || '').trim();
+        payload.syriatelMerchantName = String(syrGw.accountHolder || '').trim();
+      }
+      if (Object.keys(payload).length > 0) {
+        await onSaveSettings(payload);
+      }
+      showSavedFeedback('تم حفظ جميع تعديلات بوابات الدفع وعناوين المحافظ في قاعدة البيانات بنجاح!');
+    } finally {
+      setSavingGatewaysDb(false);
     }
   };
 
@@ -3491,13 +3550,32 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                           <input
                             type="text"
                             value={gw.accountAddress}
-                            onChange={(e) =>
+                            placeholder={
+                              gw.code === 'usdt_trc20'
+                                ? 'أدخل عنوان محفظة TRC20 الخاص بك (يبدأ بـ T...)'
+                                : gw.code === 'usdt_bep20'
+                                ? 'أدخل عنوان محفظة BEP20 الخاص بك (يبدأ بـ 0x...)'
+                                : 'عنوان / معرّف الاستلام'
+                            }
+                            onChange={(e) => {
+                              const nextVal = e.target.value;
                               onUpdatePaymentGateways(
                                 paymentGateways.map((g) =>
-                                  g.id === gw.id ? { ...g, accountAddress: e.target.value } : g
+                                  g.id === gw.id
+                                    ? {
+                                        ...g,
+                                        accountAddress: nextVal,
+                                        qrCodeText:
+                                          g.code === 'binance'
+                                            ? nextVal.trim()
+                                              ? `BINANCEPAY:${nextVal.trim()}`
+                                              : ''
+                                            : nextVal.trim(),
+                                      }
+                                    : g
                                 )
-                              )
-                            }
+                              );
+                            }}
                             className="w-full px-2.5 py-1.5 text-xs font-mono rounded-lg bg-[#0B0F1A] border border-white/10 text-cyan-300"
                             dir="ltr"
                           />
@@ -3757,6 +3835,20 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                         </div>
                       );
                     })}
+                  </div>
+
+                  <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-400">
+                      بعد تعديل أي عنوان محفظة أو تعليمات أعلاه، اضغط الزر لحفظ التغييرات نهائياً في قاعدة البيانات:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleSaveGatewaysToDatabase}
+                      disabled={savingGatewaysDb}
+                      className="px-4 py-2 rounded-xl bg-gradient-to-l from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-slate-950 text-xs font-black cursor-pointer disabled:opacity-50"
+                    >
+                      {savingGatewaysDb ? 'جاري الحفظ...' : 'حفظ ومزامنة بوابات الدفع في قاعدة البيانات'}
+                    </button>
                   </div>
                 </div>
               )}
