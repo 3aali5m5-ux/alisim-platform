@@ -683,15 +683,75 @@ function getKycForUser(kycMap: Record<string, any>, userId: string): {
   };
 }
 
-async function loadUserNotifications(supabase: any, userId: string): Promise<any[]> {
+function sanitizeGatewayMediaUrl(raw: unknown, maxLen = 2_200_000): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const val = raw.trim();
+  if (!val || val.length > maxLen) return undefined;
+  if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(val)) return val;
+  if (isSafeHttpUrl(val)) return val;
+  return undefined;
+}
+
+function matchesBroadcastAudience(audience: string, role?: string): boolean {
+  const r = String(role || "USER").toUpperCase();
+  if (audience === "ALL") return true;
+  if (audience === "STAFF") return r === "ADMIN" || r === "MODERATOR";
+  if (audience === "RESELLERS") return r === "RESELLER";
+  return r === "USER";
+}
+
+async function loadGlobalBroadcasts(supabase: any): Promise<any[]> {
+  const rows = await getKvValue<any[]>(supabase, "global_broadcast_notifications", []);
+  return Array.isArray(rows) ? rows.slice(0, 40) : [];
+}
+
+async function saveGlobalBroadcasts(supabase: any, list: any[]) {
+  await setKvValue(supabase, "global_broadcast_notifications", list.slice(0, 40));
+}
+
+async function loadUserBroadcastState(supabase: any, userId: string): Promise<{ readIds: string[]; clearedBefore: number }> {
+  const st = await getKvValue<any>(supabase, `user_broadcast_state::${userId}`, { readIds: [], clearedBefore: 0 });
+  return {
+    readIds: Array.isArray(st?.readIds) ? st.readIds.slice(-120) : [],
+    clearedBefore: Number(st?.clearedBefore || 0),
+  };
+}
+
+async function saveUserBroadcastState(supabase: any, userId: string, state: { readIds: string[]; clearedBefore: number }) {
+  await setKvValue(supabase, `user_broadcast_state::${userId}`, {
+    readIds: Array.from(new Set(state.readIds)).slice(-120),
+    clearedBefore: Number(state.clearedBefore || 0),
+  });
+}
+
+async function loadUserNotifications(supabase: any, userId: string, userRole?: string): Promise<any[]> {
   if (!userId) return [];
-  const rows = await getKvValue<any[]>(supabase, `user_notifications::${userId}`, []);
-  return Array.isArray(rows) ? rows : [];
+  const [personalRows, broadcasts, bState] = await Promise.all([
+    getKvValue<any[]>(supabase, `user_notifications::${userId}`, []),
+    loadGlobalBroadcasts(supabase),
+    loadUserBroadcastState(supabase, userId),
+  ]);
+  const personal = Array.isArray(personalRows) ? personalRows : [];
+  const readSet = new Set(bState.readIds);
+  const broadcastItems = broadcasts
+    .filter((b: any) => Number(b.createdAt || 0) > bState.clearedBefore && matchesBroadcastAudience(String(b.audience || "ALL"), userRole))
+    .map((b: any) => ({
+      id: String(b.id),
+      category: String(b.category || "announcement"),
+      titleAr: String(b.titleAr || ""),
+      bodyAr: String(b.bodyAr || ""),
+      createdAt: Number(b.createdAt || Date.now()),
+      isRead: readSet.has(String(b.id)),
+    }));
+  return [...personal, ...broadcastItems]
+    .sort((a: any, b: any) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
+    .slice(0, 80);
 }
 
 async function saveUserNotifications(supabase: any, userId: string, list: any[]) {
   if (!userId) return;
-  await setKvValue(supabase, `user_notifications::${userId}`, list.slice(0, 80));
+  const personalOnly = list.filter((n: any) => !String(n?.id || "").startsWith("bcast-")).slice(0, 80);
+  await setKvValue(supabase, `user_notifications::${userId}`, personalOnly);
 }
 
 async function pushAccountNotificationToDb(
@@ -702,7 +762,7 @@ async function pushAccountNotificationToDb(
   bodyAr: string
 ) {
   if (!userId) return null;
-  const current = await loadUserNotifications(supabase, userId);
+  const current = await getKvValue<any[]>(supabase, `user_notifications::${userId}`, []);
   const item = {
     id: `ntf-${Date.now().toString(36)}-${randomHex(2)}`,
     category: category || "system",
@@ -711,7 +771,7 @@ async function pushAccountNotificationToDb(
     createdAt: Date.now(),
     isRead: false,
   };
-  await saveUserNotifications(supabase, userId, [item, ...current].slice(0, 80));
+  await saveUserNotifications(supabase, userId, [item, ...(Array.isArray(current) ? current : [])].slice(0, 80));
   return item;
 }
 
@@ -1071,6 +1131,7 @@ Deno.serve(async (req: Request) => {
         kycMap,
         userNotifications,
         shamcashSecretVal,
+        gatewayMetaMap,
       ] = await Promise.all([
         getAppSettings(supabase),
         getProviderBalance(),
@@ -1092,11 +1153,13 @@ Deno.serve(async (req: Request) => {
           ? supabase.from("auth_users").select("*").order("last_active_at", { ascending: false })
           : Promise.resolve({ data: [] }),
         loadKycMap(supabase),
-        authUser ? loadUserNotifications(supabase, String(authUser.id)) : Promise.resolve([]),
+        authUser ? loadUserNotifications(supabase, String(authUser.id), String(authUser.role || "USER")) : Promise.resolve([]),
         getEffectiveShamCashWebhookSecret(supabase),
+        getKvValue<Record<string, any>>(supabase, "payment_gateways_meta", {}),
       ]);
 
       const gatewayRows = gwRes.data || [];
+      const gwMetaObj = gatewayMetaMap && typeof gatewayMetaMap === "object" ? gatewayMetaMap : {};
       let binancePayId = "";
       let binanceUsdtTrc20 = "";
       let binanceUsdtBep20 = "";
@@ -1108,6 +1171,7 @@ Deno.serve(async (req: Request) => {
       const paymentGateways = gatewayRows.map((g: any) => {
         const code = String(g.code || "").toLowerCase();
         const isAuto = code === "binance" || code === "usdt_trc20" || code === "usdt_bep20";
+        const meta = gwMetaObj[String(g.id)] || gwMetaObj[code] || {};
         const addr = String(g.account_address || "").trim();
         if (code === "binance") binancePayId = addr;
         if (code === "usdt_trc20") binanceUsdtTrc20 = addr;
@@ -1127,12 +1191,22 @@ Deno.serve(async (req: Request) => {
           accountAddress: String(g.account_address || ""),
           accountHolder: String(g.account_holder || ""),
           qrCodeText: String(g.qr_code_text || g.account_address || ""),
+          iconUrl: meta.iconUrl,
+          qrImageUrl: meta.qrImageUrl,
           minTopUpAmount: Number(g.min_topup_amount || 1),
           currency: (g.currency || "USD") as "USD" | "USDT" | "SYP" | "TRY",
           isEnabled: g.is_enabled !== false,
-          isAutomated: isAuto,
-          allowReceiptUpload: !isAuto,
-          requireReceiptUpload: !isAuto,
+          isAutomated: typeof meta.isAutomated === "boolean" ? meta.isAutomated : isAuto,
+          showInstantBadge: typeof meta.showInstantBadge === "boolean" ? meta.showInstantBadge : isAuto,
+          showVerificationBadge:
+            typeof meta.showVerificationBadge === "boolean"
+              ? meta.showVerificationBadge
+              : code === "shamcash",
+          allowReceiptUpload:
+            typeof meta.allowReceiptUpload === "boolean" ? meta.allowReceiptUpload : !isAuto,
+          requireReceiptUpload:
+            typeof meta.requireReceiptUpload === "boolean" ? meta.requireReceiptUpload : !isAuto,
+          customFields: Array.isArray(meta.customFields) ? meta.customFields : undefined,
           instructionsAr: String(g.instructions_ar || ""),
         };
       });
@@ -2550,7 +2624,7 @@ Deno.serve(async (req: Request) => {
     if (method === "GET" && path === "/api/notifications") {
       const user = await getAuthUser(req, supabase);
       if (!user) return jsonResponse({ error: "يرجى تسجيل الدخول أولاً." }, 401);
-      const list = await loadUserNotifications(supabase, String(user.id));
+      const list = await loadUserNotifications(supabase, String(user.id), String(user.role || "USER"));
       return jsonResponse({ notifications: list });
     }
 
@@ -2568,19 +2642,117 @@ Deno.serve(async (req: Request) => {
     if (method === "PATCH" && path === "/api/notifications/read") {
       const user = await getAuthUser(req, supabase);
       if (!user) return jsonResponse({ error: "يرجى تسجيل الدخول أولاً." }, 401);
-      const list = await loadUserNotifications(supabase, String(user.id));
+      const [personalRows, broadcasts, bState] = await Promise.all([
+        getKvValue<any[]>(supabase, `user_notifications::${user.id}`, []),
+        loadGlobalBroadcasts(supabase),
+        loadUserBroadcastState(supabase, String(user.id)),
+      ]);
       const markAll = Boolean(body?.all);
       const targetId = String(body?.id || "").trim();
-      const updated = list.map((n: any) => (markAll || (targetId && n.id === targetId) ? { ...n, isRead: true } : n));
-      await saveUserNotifications(supabase, String(user.id), updated);
-      return jsonResponse({ notifications: updated });
+      const updatedPersonal = (Array.isArray(personalRows) ? personalRows : []).map((n: any) =>
+        markAll || (targetId && n.id === targetId) ? { ...n, isRead: true } : n
+      );
+      const nextReadIds = new Set(bState.readIds);
+      if (markAll) {
+        for (const b of broadcasts) nextReadIds.add(String(b.id));
+      } else if (targetId.startsWith("bcast-")) {
+        nextReadIds.add(targetId);
+      }
+      await Promise.all([
+        saveUserNotifications(supabase, String(user.id), updatedPersonal),
+        saveUserBroadcastState(supabase, String(user.id), {
+          readIds: Array.from(nextReadIds),
+          clearedBefore: bState.clearedBefore,
+        }),
+      ]);
+      const merged = await loadUserNotifications(supabase, String(user.id), String(user.role || "USER"));
+      return jsonResponse({ notifications: merged });
     }
 
     if (method === "DELETE" && path === "/api/notifications") {
       const user = await getAuthUser(req, supabase);
       if (!user) return jsonResponse({ error: "يرجى تسجيل الدخول أولاً." }, 401);
-      await saveUserNotifications(supabase, String(user.id), []);
+      await Promise.all([
+        saveUserNotifications(supabase, String(user.id), []),
+        saveUserBroadcastState(supabase, String(user.id), { readIds: [], clearedBefore: Date.now() }),
+      ]);
       return jsonResponse({ ok: true, notifications: [] });
+    }
+
+    // Admin Broadcast Push Notifications (Super Admin Only)
+    if (method === "GET" && path === "/api/admin/notifications/broadcasts") {
+      const admin = await getAuthUser(req, supabase);
+      if (!admin || admin.role !== "ADMIN") return jsonResponse({ error: "صلاحيات المدير العام مطلوبة." }, 403);
+      const [broadcasts, usersRes, walletsRes] = await Promise.all([
+        loadGlobalBroadcasts(supabase),
+        supabase.from("auth_users").select("id,role"),
+        supabase.from("user_wallets").select("user_id,role"),
+      ]);
+      const subscriberMap = new Map<string, string>();
+      for (const u of usersRes.data || []) subscriberMap.set(String(u.id), String(u.role || "USER").toUpperCase());
+      for (const w of walletsRes.data || []) {
+        const uid = String(w.user_id);
+        if (!subscriberMap.has(uid)) subscriberMap.set(uid, String(w.role || "USER").toUpperCase());
+      }
+      const counts = {
+        ALL: subscriberMap.size,
+        USERS: Array.from(subscriberMap.values()).filter((r) => r === "USER").length,
+        RESELLERS: Array.from(subscriberMap.values()).filter((r) => r === "RESELLER").length,
+        STAFF: Array.from(subscriberMap.values()).filter((r) => r === "ADMIN" || r === "MODERATOR").length,
+      };
+      return jsonResponse({ broadcasts, counts, pushEnabledCount: 0 });
+    }
+
+    if (method === "POST" && path === "/api/admin/notifications/broadcast") {
+      const admin = await getAuthUser(req, supabase);
+      if (!admin || admin.role !== "ADMIN") return jsonResponse({ error: "صلاحيات المدير العام مطلوبة." }, 403);
+      const titleAr = String(body?.titleAr || "").trim().slice(0, 140);
+      const bodyAr = String(body?.bodyAr || "").trim().slice(0, 500);
+      const rawCat = String(body?.category || "announcement").trim();
+      const category = ["announcement", "system", "wallet", "order"].includes(rawCat) ? rawCat : "announcement";
+      const rawAud = String(body?.audience || "ALL").trim().toUpperCase();
+      const audience = ["ALL", "USERS", "RESELLERS", "STAFF"].includes(rawAud) ? rawAud : "ALL";
+      if (titleAr.length < 2 || bodyAr.length < 2) {
+        return jsonResponse({ error: "يرجى إدخال عنوان ونص واضحين للإشعار الدفعي." }, 400);
+      }
+      const [existing, usersRes, walletsRes] = await Promise.all([
+        loadGlobalBroadcasts(supabase),
+        supabase.from("auth_users").select("id,role"),
+        supabase.from("user_wallets").select("user_id,role"),
+      ]);
+      const subscriberMap = new Map<string, string>();
+      for (const u of usersRes.data || []) subscriberMap.set(String(u.id), String(u.role || "USER").toUpperCase());
+      for (const w of walletsRes.data || []) {
+        const uid = String(w.user_id);
+        if (!subscriberMap.has(uid)) subscriberMap.set(uid, String(w.role || "USER").toUpperCase());
+      }
+      let recipientsCount = 0;
+      for (const role of subscriberMap.values()) {
+        if (matchesBroadcastAudience(audience, role)) recipientsCount++;
+      }
+      const record = {
+        id: `bcast-${Date.now().toString(36)}-${randomHex(3)}`,
+        titleAr,
+        bodyAr,
+        category,
+        audience,
+        recipientsCount,
+        sentByName: String(admin.name_ar || admin.email || "المدير العام"),
+        createdAt: Date.now(),
+      };
+      await saveGlobalBroadcasts(supabase, [record, ...existing]);
+      await insertActivityLog(
+        supabase,
+        "ADMIN_UPDATE",
+        `إشعار دفعي للمشتركين: ${titleAr}`,
+        `الفئة المستهدفة: ${audience} · عدد المستلمين: ${recipientsCount}`,
+        0,
+        0
+      );
+      return jsonResponse(
+        { ok: true, broadcast: record, recipientsCount, message: `تم إرسال الإشعار الدفعي بنجاح إلى ${recipientsCount} مشترك!` },
+        201
+      );
     }
 
     // KYC Verification Routes (Required before ShamCash top-ups)
@@ -4273,11 +4445,34 @@ Deno.serve(async (req: Request) => {
       }
       if (Array.isArray(body?.paymentGateways) && body.paymentGateways.length > 0) {
         const nowIso = new Date().toISOString();
+        const metaMap: Record<string, any> = {};
+        const incomingIds = new Set<string>();
         const gwPayload = body.paymentGateways.map((g: any) => {
+          const cleanId = String(g.id || "").trim();
           const cleanAddr = String(g.accountAddress || "").trim();
           const code = String(g.code || "").toLowerCase();
+          incomingIds.add(cleanId);
+          const safeFields = Array.isArray(g.customFields)
+            ? g.customFields.slice(0, 15).map((f: any) => ({
+                id: String(f?.id || `cf-${Date.now()}`),
+                labelAr: String(f?.labelAr || "").trim().slice(0, 80),
+                placeholder: typeof f?.placeholder === "string" ? f.placeholder.trim().slice(0, 100) : undefined,
+                type: ["text", "number", "tel"].includes(String(f?.type)) ? String(f.type) : "text",
+                required: Boolean(f?.required),
+              }))
+            : undefined;
+          metaMap[cleanId] = {
+            showInstantBadge: typeof g.showInstantBadge === "boolean" ? g.showInstantBadge : undefined,
+            showVerificationBadge: typeof g.showVerificationBadge === "boolean" ? g.showVerificationBadge : undefined,
+            isAutomated: typeof g.isAutomated === "boolean" ? g.isAutomated : undefined,
+            allowReceiptUpload: typeof g.allowReceiptUpload === "boolean" ? g.allowReceiptUpload : undefined,
+            requireReceiptUpload: typeof g.requireReceiptUpload === "boolean" ? g.requireReceiptUpload : undefined,
+            iconUrl: sanitizeGatewayMediaUrl(g.iconUrl, 900_000),
+            qrImageUrl: sanitizeGatewayMediaUrl(g.qrImageUrl, 2_200_000),
+            customFields: safeFields,
+          };
           return {
-            id: g.id,
+            id: cleanId,
             code: g.code,
             name_ar: g.nameAr,
             account_address: cleanAddr,
@@ -4295,7 +4490,15 @@ Deno.serve(async (req: Request) => {
             updated_at: nowIso,
           };
         });
+        const { data: existingRows } = await supabase.from("payment_gateways").select("id");
         await supabase.from("payment_gateways").upsert(gwPayload, { onConflict: "id" });
+        await setKvValue(supabase, "payment_gateways_meta", metaMap);
+        for (const row of existingRows || []) {
+          const oldId = String(row.id);
+          if (!incomingIds.has(oldId)) {
+            await supabase.from("payment_gateways").delete().eq("id", oldId);
+          }
+        }
         syncedTables++;
       }
       if (Array.isArray(body?.pricingOverrides) && body.pricingOverrides.length > 0) {

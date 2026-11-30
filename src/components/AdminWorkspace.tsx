@@ -54,6 +54,8 @@ import {
   Store,
   Award,
   Power,
+  BellRing,
+  Zap,
 } from 'lucide-react';
 import {
   PlatformSettings,
@@ -87,6 +89,7 @@ import {
   UserRiskProfile,
   KycVerificationRecord,
   ShamCashTransferLogItem,
+  BroadcastNotificationRecord,
 } from '../types';
 import { SupabaseSqlHubModal } from './SupabaseSqlHubModal';
 import { AdminPagination } from './AdminPagination';
@@ -126,7 +129,7 @@ interface AdminWorkspaceProps {
   activityLogs: ActivityLogEntry[];
   supabaseConfig: SupabaseConfigState;
   onUpdateSupabaseConfig: (cfg: SupabaseConfigState) => void;
-  onTriggerFullSupabaseSync: () => Promise<void>;
+  onTriggerFullSupabaseSync: (gatewaysOverride?: PaymentGatewayConfig[]) => Promise<void>;
   syncingSupabase: boolean;
   onExportBackup: () => void;
   onImportBackup: (data: FullPlatformBackupPayload) => void;
@@ -135,6 +138,7 @@ interface AdminWorkspaceProps {
 type AdminSectionId =
   | 'analytics'
   | 'support'
+  | 'broadcast'
   | 'users'
   | 'resellers'
   | 'security'
@@ -367,6 +371,8 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [newGwQrImageUrl, setNewGwQrImageUrl] = useState('');
   const [newGwAllowReceipt, setNewGwAllowReceipt] = useState(true);
   const [newGwRequireReceipt, setNewGwRequireReceipt] = useState(true);
+  const [newGwShowInstantBadge, setNewGwShowInstantBadge] = useState(false);
+  const [newGwShowVerificationBadge, setNewGwShowVerificationBadge] = useState(false);
   const [newGwFields, setNewGwFields] = useState<PaymentGatewayCustomField[]>([]);
   const [draftFieldLabel, setDraftFieldLabel] = useState('');
   const [draftFieldPlaceholder, setDraftFieldPlaceholder] = useState('');
@@ -375,6 +381,21 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [editingGwFieldLabel, setEditingGwFieldLabel] = useState<Record<string, string>>({});
   const [editingGwFieldRequired, setEditingGwFieldRequired] = useState<Record<string, boolean>>({});
   const [expandedGwId, setExpandedGwId] = useState<string | null>(null);
+
+  // Admin Broadcast Push Notifications state
+  const [broadcastHistory, setBroadcastHistory] = useState<BroadcastNotificationRecord[]>([]);
+  const [broadcastCounts, setBroadcastCounts] = useState<{
+    ALL: number;
+    USERS: number;
+    RESELLERS: number;
+    STAFF: number;
+  }>({ ALL: 0, USERS: 0, RESELLERS: 0, STAFF: 0 });
+  const [loadingBroadcasts, setLoadingBroadcasts] = useState(false);
+  const [sendingBroadcast, setSendingBroadcast] = useState(false);
+  const [broadcastTitle, setBroadcastTitle] = useState('');
+  const [broadcastBody, setBroadcastBody] = useState('');
+  const [broadcastCategory, setBroadcastCategory] = useState<'announcement' | 'system' | 'wallet' | 'order'>('announcement');
+  const [broadcastAudience, setBroadcastAudience] = useState<'ALL' | 'USERS' | 'RESELLERS' | 'STAFF'>('ALL');
 
   // CMS & eSIM inventory state
   const [newPlanCountryAr, setNewPlanCountryAr] = useState('تركيا (Turkey Fast)');
@@ -820,11 +841,74 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isSuperAdmin, authToken]);
 
+  const fetchBroadcastsData = async () => {
+    if (!isSuperAdmin || !authToken) return;
+    setLoadingBroadcasts(true);
+    try {
+      const res = await fetch('/api/admin/notifications/broadcasts', {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setBroadcastHistory(Array.isArray(data.broadcasts) ? data.broadcasts : []);
+        if (data.counts) setBroadcastCounts(data.counts);
+      }
+    } catch {
+      // ignore transient error
+    } finally {
+      setLoadingBroadcasts(false);
+    }
+  };
+
+  const handleSendBroadcastNotification = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isSuperAdmin || !authToken) return;
+    const titleAr = broadcastTitle.trim();
+    const bodyAr = broadcastBody.trim();
+    if (titleAr.length < 2 || bodyAr.length < 2) {
+      showSavedFeedback('يرجى إدخال عنوان ونص واضحين للإشعار الدفعي.');
+      return;
+    }
+    setSendingBroadcast(true);
+    try {
+      const res = await fetch('/api/admin/notifications/broadcast', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          titleAr,
+          bodyAr,
+          category: broadcastCategory,
+          audience: broadcastAudience,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showSavedFeedback(data.error || 'تعذر إرسال الإشعار الدفعي حالياً.');
+        return;
+      }
+      setBroadcastTitle('');
+      setBroadcastBody('');
+      if (data.broadcast) {
+        setBroadcastHistory((prev) => [data.broadcast, ...prev]);
+      }
+      showSavedFeedback(data.message || 'تم إرسال الإشعار الدفعي لجميع المشتركين بنجاح!');
+    } catch {
+      showSavedFeedback('تعذر الاتصال بالخادم لإرسال الإشعار الدفعي.');
+    } finally {
+      setSendingBroadcast(false);
+    }
+  };
+
   useEffect(() => {
     if (activeSection === 'kyc') {
       fetchKycRecords();
     } else if (activeSection === 'payments' && isSuperAdmin) {
       fetchShamCashTransfers();
+    } else if (activeSection === 'broadcast' && isSuperAdmin) {
+      fetchBroadcastsData();
     } else if (activeSection === 'vouchers' && isSuperAdmin) {
       fetchVouchersList();
     } else if (activeSection === 'audit' && isSuperAdmin) {
@@ -1533,7 +1617,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     setDraftFieldPlaceholder('');
   };
 
-  const handleAddGateway = () => {
+  const handleAddGateway = async () => {
     if (!isSuperAdmin || !newGwName.trim() || !newGwAddress.trim()) return;
     const gw: PaymentGatewayConfig = {
       id: `gw-${Date.now()}`,
@@ -1548,6 +1632,8 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       currency: newGwCurrency,
       isEnabled: true,
       isAutomated: false,
+      showInstantBadge: newGwShowInstantBadge,
+      showVerificationBadge: newGwShowVerificationBadge,
       allowReceiptUpload: newGwAllowReceipt,
       requireReceiptUpload: newGwRequireReceipt,
       customFields: newGwFields,
@@ -1555,15 +1641,19 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
         newGwInstructions.trim() ||
         `قم بالتحويل إلى ${newGwAddress.trim()} ثم أدخل رقم الإشعار وارفع صورة التحويل.`,
     };
-    onUpdatePaymentGateways([...paymentGateways, gw]);
+    const nextGateways = [...paymentGateways, gw];
+    onUpdatePaymentGateways(nextGateways);
     setNewGwName('');
     setNewGwAddress('');
     setNewGwHolder('');
     setNewGwInstructions('');
     setNewGwIconUrl('');
     setNewGwQrImageUrl('');
+    setNewGwShowInstantBadge(false);
+    setNewGwShowVerificationBadge(false);
     setNewGwFields([]);
-    showSavedFeedback('تمت إضافة طريقة الشحن الجديدة مع الأيقونة والـ QR والخانات المطلوبة بنجاح!');
+    await onTriggerFullSupabaseSync(nextGateways);
+    showSavedFeedback('تمت إضافة وحفظ طريقة الشحن الجديدة مع الشارات والـ QR في قاعدة البيانات بنجاح!');
   };
 
   const handleAddCustomPlan = () => {
@@ -1706,6 +1796,12 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       icon: Headphones,
       badge: openSupportCount > 0 ? openSupportCount : undefined,
       moderatorAllowed: true,
+    },
+    {
+      id: 'broadcast',
+      label: 'الإشعارات الدفعية',
+      icon: Megaphone,
+      moderatorAllowed: false,
     },
     {
       id: 'users',
@@ -3373,7 +3469,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                       className="w-full px-3 py-2 text-xs rounded-xl bg-[#0B0F1A] border border-white/10 text-white"
                     />
 
-                    {/* Receipt Upload Toggles */}
+                    {/* Receipt Upload & Badge Toggles */}
                     <div className="flex flex-wrap items-center gap-4 text-xs font-bold text-slate-300">
                       <label className="flex items-center gap-1.5 cursor-pointer">
                         <input
@@ -3391,6 +3487,22 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                           onChange={(e) => setNewGwRequireReceipt(e.target.checked)}
                         />
                         <span>إلزام العميل برفع إشعار الدفع</span>
+                      </label>
+                      <label className="flex items-center gap-1.5 cursor-pointer text-emerald-300">
+                        <input
+                          type="checkbox"
+                          checked={newGwShowInstantBadge}
+                          onChange={(e) => setNewGwShowInstantBadge(e.target.checked)}
+                        />
+                        <span>إظهار شارة "تلقائي فوري"</span>
+                      </label>
+                      <label className="flex items-center gap-1.5 cursor-pointer text-amber-300">
+                        <input
+                          type="checkbox"
+                          checked={newGwShowVerificationBadge}
+                          onChange={(e) => setNewGwShowVerificationBadge(e.target.checked)}
+                        />
+                        <span>إظهار شارة "يحتاج تحقق"</span>
                       </label>
                     </div>
 
@@ -3508,7 +3620,62 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                               </div>
                             </div>
 
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {(() => {
+                                const hasInstant =
+                                  gw.showInstantBadge ??
+                                  (gw.code === 'binance' ||
+                                    gw.code === 'usdt_trc20' ||
+                                    gw.code === 'usdt_bep20');
+                                const hasVerify =
+                                  gw.showVerificationBadge ?? gw.code === 'shamcash';
+                                return (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onUpdatePaymentGateways(
+                                          paymentGateways.map((g) =>
+                                            g.id === gw.id
+                                              ? { ...g, showInstantBadge: !hasInstant }
+                                              : g
+                                          )
+                                        )
+                                      }
+                                      className={`px-2 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1 cursor-pointer border transition-colors ${
+                                        hasInstant
+                                          ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-300'
+                                          : 'bg-white/5 border-white/10 text-slate-400 hover:text-white'
+                                      }`}
+                                      title="تفعيل أو إخفاء شارة تلقائي فوري"
+                                    >
+                                      <Zap className="w-3 h-3" />
+                                      <span>تلقائي فوري {hasInstant ? '✓' : ''}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onUpdatePaymentGateways(
+                                          paymentGateways.map((g) =>
+                                            g.id === gw.id
+                                              ? { ...g, showVerificationBadge: !hasVerify }
+                                              : g
+                                          )
+                                        )
+                                      }
+                                      className={`px-2 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1 cursor-pointer border transition-colors ${
+                                        hasVerify
+                                          ? 'bg-amber-500/20 border-amber-400/45 text-amber-300'
+                                          : 'bg-white/5 border-white/10 text-slate-400 hover:text-white'
+                                      }`}
+                                      title="تفعيل أو إخفاء شارة يحتاج تحقق"
+                                    >
+                                      <ShieldCheck className="w-3 h-3" />
+                                      <span>يحتاج تحقق {hasVerify ? '✓' : ''}</span>
+                                    </button>
+                                  </>
+                                );
+                              })()}
                               <button
                                 type="button"
                                 onClick={() => setExpandedGwId(isExpanded ? null : gw.id)}
@@ -4972,7 +5139,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
                     <button
                       type="button"
-                      onClick={onTriggerFullSupabaseSync}
+                      onClick={() => void onTriggerFullSupabaseSync()}
                       disabled={syncingSupabase}
                       className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                     >
@@ -6248,6 +6415,197 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                       onPageChange={setFraudPage}
                       itemLabel="حدث أمني"
                     />
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* BROADCAST PUSH NOTIFICATIONS TO ALL SUBSCRIBERS (Super Admin Only) */}
+          {activeSection === 'broadcast' && isSuperAdmin && (
+            <div className="space-y-4">
+              <div className="cyber-glass rounded-2xl p-4 sm:p-5 space-y-4 border border-cyan-500/30">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-600 to-cyan-500 text-white flex items-center justify-center shrink-0">
+                      <BellRing className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h3 className="text-sm sm:text-base font-black text-white">
+                        إرسال إشعار دفعي (Push) إلى جميع المشتركين
+                      </h3>
+                      <p className="text-[11px] text-slate-400">
+                        يصل الإشعار فوراً إلى جرس الإشعارات داخل حساب كل مشترك + شريط إشعارات المتصفح والهاتف بشعار المنصة.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={fetchBroadcastsData}
+                    disabled={loadingBroadcasts}
+                    className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-xs font-bold text-cyan-300 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loadingBroadcasts ? 'animate-spin' : ''}`} />
+                    <span>تحديث الإحصائيات</span>
+                  </button>
+                </div>
+
+                {/* Target Audience Cards */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {[
+                    { id: 'ALL' as const, label: 'جميع المشتركين', count: broadcastCounts.ALL },
+                    { id: 'USERS' as const, label: 'الأعضاء فقط', count: broadcastCounts.USERS },
+                    { id: 'RESELLERS' as const, label: 'البائعون والموزعون', count: broadcastCounts.RESELLERS },
+                    { id: 'STAFF' as const, label: 'الإدارة والمشرفون', count: broadcastCounts.STAFF },
+                  ].map((aud) => (
+                    <button
+                      key={aud.id}
+                      type="button"
+                      onClick={() => setBroadcastAudience(aud.id)}
+                      className={`p-3 rounded-xl border text-start transition-all cursor-pointer ${
+                        broadcastAudience === aud.id
+                          ? 'bg-indigo-600/25 border-cyan-400 text-white shadow-md'
+                          : 'bg-[#070A12] border-white/10 text-slate-300 hover:border-white/25'
+                      }`}
+                    >
+                      <div className="text-[11px] font-extrabold">{aud.label}</div>
+                      <div className="text-lg font-black font-mono text-cyan-300 mt-0.5">
+                        {aud.count}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+
+                <form onSubmit={handleSendBroadcastNotification} className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="sm:col-span-2">
+                      <label className="text-xs font-bold text-slate-300 block mb-1">
+                        عنوان الإشعار *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={140}
+                        value={broadcastTitle}
+                        onChange={(e) => setBroadcastTitle(e.target.value)}
+                        placeholder="مثال: عرض خاص لفترة محدودة أو تحديث جديد في المنصة"
+                        className="w-full px-3.5 py-2.5 text-xs sm:text-sm rounded-xl bg-[#070A12] border border-white/15 text-white focus:outline-none focus:border-cyan-400"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-bold text-slate-300 block mb-1">
+                        تصنيف الإشعار
+                      </label>
+                      <select
+                        value={broadcastCategory}
+                        onChange={(e) =>
+                          setBroadcastCategory(
+                            e.target.value as 'announcement' | 'system' | 'wallet' | 'order'
+                          )
+                        }
+                        className="w-full px-3 py-2.5 text-xs rounded-xl bg-[#070A12] border border-white/15 text-white focus:outline-none focus:border-cyan-400"
+                      >
+                        <option value="announcement">إعلان وعروض (Megaphone)</option>
+                        <option value="system">تنبيه نظام مهم</option>
+                        <option value="wallet">تنبيه محفظة وشحن</option>
+                        <option value="order">تنبيه خدمات وطلبات</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-bold text-slate-300 block mb-1">
+                      نص الإشعار للمشتركين *
+                    </label>
+                    <textarea
+                      rows={3}
+                      required
+                      maxLength={500}
+                      value={broadcastBody}
+                      onChange={(e) => setBroadcastBody(e.target.value)}
+                      placeholder="اكتب رسالة واضحة ومختصرة ستظهر للمشتركين في جرس الإشعارات وعلى شاشة الهاتف..."
+                      className="w-full px-3.5 py-2.5 text-xs sm:text-sm rounded-xl bg-[#070A12] border border-white/15 text-white focus:outline-none focus:border-cyan-400"
+                    />
+                  </div>
+
+                  {/* Live Push Preview */}
+                  {(broadcastTitle.trim() || broadcastBody.trim()) && (
+                    <div className="p-3 rounded-xl bg-[#070A12] border border-cyan-500/30 flex items-start gap-3">
+                      <img
+                        src={cmsConfig.siteLogoUrl || './pwa-192x192.png'}
+                        alt={cmsConfig.platformName}
+                        className="w-10 h-10 rounded-xl object-contain bg-white/5 p-1 border border-white/10 shrink-0"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[10px] font-bold text-cyan-400">
+                          معاينة الإشعار الدفعي ({cmsConfig.platformName}) · الآن
+                        </div>
+                        <div className="text-xs font-black text-white mt-0.5 truncate">
+                          {broadcastTitle.trim() || 'عنوان الإشعار'}
+                        </div>
+                        <div className="text-[11px] text-slate-300 mt-0.5 leading-relaxed">
+                          {broadcastBody.trim() || 'نص الإشعار سيظهر هنا...'}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={sendingBroadcast || !broadcastTitle.trim() || !broadcastBody.trim()}
+                    className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-gradient-to-l from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white text-xs sm:text-sm font-black flex items-center justify-center gap-2 shadow-lg cursor-pointer disabled:opacity-50 btn-solid-white"
+                  >
+                    <Send className="w-4 h-4" />
+                    <span>
+                      {sendingBroadcast
+                        ? 'جاري الإرسال...'
+                        : `إرسال الإشعار الدفعي الآن (${broadcastCounts[broadcastAudience]} مشترك)`}
+                    </span>
+                  </button>
+                </form>
+              </div>
+
+              {/* Sent Broadcasts History */}
+              <div className="cyber-glass rounded-2xl p-4 space-y-3">
+                <h4 className="text-xs sm:text-sm font-black text-white flex items-center gap-2">
+                  <Megaphone className="w-4 h-4 text-cyan-400" />
+                  <span>سجل الإشعارات الدفعية المرسلة ({broadcastHistory.length})</span>
+                </h4>
+                {broadcastHistory.length === 0 ? (
+                  <p className="py-8 text-center text-xs text-slate-400">
+                    لم يتم إرسال أي إشعارات دفعية جماعية بعد.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {broadcastHistory.map((item) => (
+                      <div
+                        key={item.id}
+                        className="p-3 rounded-xl bg-[#070A12] border border-white/10 flex flex-wrap items-start justify-between gap-2"
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-xs font-black text-white">{item.titleAr}</span>
+                            <span className="px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 text-[10px] font-bold">
+                              {item.audience === 'ALL'
+                                ? 'جميع المشتركين'
+                                : item.audience === 'USERS'
+                                ? 'الأعضاء'
+                                : item.audience === 'RESELLERS'
+                                ? 'البائعون'
+                                : 'الإدارة'}
+                            </span>
+                            <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-mono font-bold">
+                              {item.recipientsCount} مستلم
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-300 leading-relaxed">{item.bodyAr}</p>
+                        </div>
+                        <div className="text-[10px] font-mono text-slate-500 shrink-0 text-end">
+                          <div>{new Date(item.createdAt).toLocaleTimeString('ar-SY')}</div>
+                          <div>{new Date(item.createdAt).toLocaleDateString('ar-SY')}</div>
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>

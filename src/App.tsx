@@ -624,7 +624,7 @@ export default function App() {
   }, []);
 
   const handleSyncWithSupabase = useCallback(
-    async (silentAuto = false) => {
+    async (silentAuto = false, gatewaysOverride?: PaymentGatewayConfig[]) => {
       if (!authToken) {
         if (!silentAuto) {
           showToast('error', 'يرجى تسجيل الدخول بحساب المدير العام لتنفيذ المزامنة السحابية.');
@@ -640,7 +640,7 @@ export default function App() {
             cmsConfig,
             settings,
             pricingOverrides,
-            paymentGateways,
+            paymentGateways: gatewaysOverride ?? paymentGateways,
             topUpRequests,
             managedUsers,
             lpaInventory,
@@ -857,6 +857,73 @@ export default function App() {
   useEffect(() => {
     fetchESimCatalog(esimCountryFilter, esimValidityFilter);
   }, [esimCountryFilter, esimValidityFilter, fetchESimCatalog]);
+
+  // Background polling for account & Admin broadcast push notifications (strictly while signed in)
+  const seenServerNotifIdsRef = useRef<Set<string>>(new Set());
+  const notifPollingInitializedRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (!authToken) {
+      seenServerNotifIdsRef.current.clear();
+      notifPollingInitializedRef.current = false;
+      return;
+    }
+
+    let cancelled = false;
+    const syncAccountNotifications = async (allowAlert: boolean) => {
+      try {
+        const res = await fetch('/api/notifications', {
+          headers: { Authorization: `Bearer ${authToken}` },
+        });
+        if (!res.ok || cancelled) return;
+        const data = await res.json().catch(() => null);
+        if (!data || !Array.isArray(data.notifications) || cancelled) return;
+        const list = data.notifications as PlatformNotification[];
+
+        if (!notifPollingInitializedRef.current) {
+          list.forEach((n) => seenServerNotifIdsRef.current.add(n.id));
+          notifPollingInitializedRef.current = true;
+          setNotifications(list);
+          return;
+        }
+
+        const freshUnread = list.filter(
+          (n) => !n.isRead && !seenServerNotifIdsRef.current.has(n.id)
+        );
+        list.forEach((n) => seenServerNotifIdsRef.current.add(n.id));
+        setNotifications(list);
+
+        if (allowAlert && freshUnread.length > 0) {
+          playCyberChime('notification');
+          const newest = freshUnread[0];
+          showToast('success', `${newest.titleAr}: ${newest.bodyAr}`);
+          freshUnread.slice(0, 3).forEach((n) => {
+            dispatchSystemPushNotification({
+              title: n.titleAr,
+              body: n.bodyAr,
+              tag: `alisim-srv-${n.id}`,
+            });
+          });
+        }
+      } catch {
+        // ignore transient network errors
+      }
+    };
+
+    syncAccountNotifications(false);
+    const timer = window.setInterval(() => syncAccountNotifications(true), 25000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        syncAccountNotifications(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [authToken, showToast]);
 
   // Background polling for active & multi-code SMS orders
   useEffect(() => {
@@ -2904,7 +2971,9 @@ export default function App() {
                 activityLogs={activityLogs}
                 supabaseConfig={supabaseConfig}
                 onUpdateSupabaseConfig={setSupabaseConfig}
-                onTriggerFullSupabaseSync={() => handleSyncWithSupabase(false)}
+                onTriggerFullSupabaseSync={(gatewaysOverride) =>
+                  handleSyncWithSupabase(false, gatewaysOverride)
+                }
                 syncingSupabase={syncingSupabase}
                 onExportBackup={handleExportFullBackup}
                 onImportBackup={handleImportFullBackup}

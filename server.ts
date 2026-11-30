@@ -419,19 +419,122 @@ function getCachedKycStatus(userId: string): {
   };
 }
 
-async function loadUserNotifications(userId: string): Promise<ServerNotificationItem[]> {
+interface BroadcastNotificationItem {
+  id: string;
+  titleAr: string;
+  bodyAr: string;
+  category: 'announcement' | 'system' | 'wallet' | 'order';
+  audience: 'ALL' | 'USERS' | 'RESELLERS' | 'STAFF';
+  recipientsCount: number;
+  sentByName: string;
+  createdAt: number;
+}
+
+interface UserBroadcastReadState {
+  readIds: string[];
+  clearedBefore: number;
+}
+
+interface PaymentGatewayMetaEntry {
+  showInstantBadge?: boolean;
+  showVerificationBadge?: boolean;
+  isAutomated?: boolean;
+  allowReceiptUpload?: boolean;
+  requireReceiptUpload?: boolean;
+  iconUrl?: string;
+  qrImageUrl?: string;
+  customFields?: Array<{
+    id: string;
+    labelAr: string;
+    placeholder?: string;
+    type: 'text' | 'number' | 'tel';
+    required: boolean;
+  }>;
+}
+
+function sanitizeGatewayMediaUrl(raw: unknown, maxLen = 2_200_000): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const val = raw.trim();
+  if (!val || val.length > maxLen) return undefined;
+  if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(val)) {
+    return val;
+  }
+  try {
+    const u = new URL(val);
+    if (u.protocol === 'https:' || u.protocol === 'http:') return val;
+  } catch {
+    // invalid url
+  }
+  return undefined;
+}
+
+function matchesBroadcastAudience(audience: BroadcastNotificationItem['audience'], role?: string): boolean {
+  const r = String(role || 'USER').toUpperCase();
+  if (audience === 'ALL') return true;
+  if (audience === 'STAFF') return r === 'ADMIN' || r === 'MODERATOR';
+  if (audience === 'RESELLERS') return r === 'RESELLER';
+  return r === 'USER';
+}
+
+async function loadGlobalBroadcasts(): Promise<BroadcastNotificationItem[]> {
+  const rows = await getKvValue<BroadcastNotificationItem[]>('global_broadcast_notifications', []);
+  return Array.isArray(rows) ? rows.slice(0, 40) : [];
+}
+
+async function saveGlobalBroadcasts(list: BroadcastNotificationItem[]): Promise<void> {
+  await setKvValue('global_broadcast_notifications', list.slice(0, 40));
+}
+
+async function loadUserBroadcastState(userId: string): Promise<UserBroadcastReadState> {
+  const st = await getKvValue<UserBroadcastReadState>(`user_broadcast_state::${userId}`, {
+    readIds: [],
+    clearedBefore: 0,
+  });
+  return {
+    readIds: Array.isArray(st?.readIds) ? st.readIds.slice(-120) : [],
+    clearedBefore: Number(st?.clearedBefore || 0),
+  };
+}
+
+async function saveUserBroadcastState(userId: string, state: UserBroadcastReadState): Promise<void> {
+  await setKvValue(`user_broadcast_state::${userId}`, {
+    readIds: Array.from(new Set(state.readIds)).slice(-120),
+    clearedBefore: Number(state.clearedBefore || 0),
+  });
+}
+
+async function loadUserNotifications(userId: string, userRole?: string): Promise<ServerNotificationItem[]> {
   if (!userId) return [];
-  const rows = await getKvValue<ServerNotificationItem[]>(`user_notifications::${userId}`, []);
-  const clean = Array.isArray(rows) ? rows.slice(0, 60) : [];
-  userNotificationsCache.set(userId, clean);
-  return clean;
+  const [personalRows, broadcasts, bState] = await Promise.all([
+    getKvValue<ServerNotificationItem[]>(`user_notifications::${userId}`, []),
+    loadGlobalBroadcasts(),
+    loadUserBroadcastState(userId),
+  ]);
+  const personal = Array.isArray(personalRows) ? personalRows.slice(0, 60) : [];
+  const readSet = new Set(bState.readIds);
+  const broadcastItems: ServerNotificationItem[] = broadcasts
+    .filter((b) => b.createdAt > bState.clearedBefore && matchesBroadcastAudience(b.audience, userRole))
+    .map((b) => ({
+      id: b.id,
+      category: b.category,
+      titleAr: b.titleAr,
+      bodyAr: b.bodyAr,
+      createdAt: b.createdAt,
+      isRead: readSet.has(b.id),
+    }));
+
+  const merged = [...personal, ...broadcastItems]
+    .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
+    .slice(0, 80);
+  userNotificationsCache.set(userId, merged);
+  return merged;
 }
 
 async function saveUserNotifications(userId: string, list: ServerNotificationItem[]): Promise<void> {
   if (!userId) return;
-  const trimmed = list.slice(0, 60);
-  userNotificationsCache.set(userId, trimmed);
-  await setKvValue(`user_notifications::${userId}`, trimmed);
+  const personalOnly = list.filter((n) => !String(n.id || '').startsWith('bcast-')).slice(0, 60);
+  userNotificationsCache.set(userId, personalOnly);
+  await setKvValue(`user_notifications::${userId}`, personalOnly);
 }
 
 async function pushAccountNotificationToDb(
@@ -441,7 +544,7 @@ async function pushAccountNotificationToDb(
   bodyAr: string
 ): Promise<ServerNotificationItem | null> {
   if (!userId || userId === 'guest') return null;
-  const existing = await loadUserNotifications(userId);
+  const existing = await getKvValue<ServerNotificationItem[]>(`user_notifications::${userId}`, []);
   const item: ServerNotificationItem = {
     id: `ntf-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
     category,
@@ -450,7 +553,7 @@ async function pushAccountNotificationToDb(
     createdAt: Date.now(),
     isRead: false,
   };
-  await saveUserNotifications(userId, [item, ...existing]);
+  await saveUserNotifications(userId, [item, ...(Array.isArray(existing) ? existing : [])]);
   return item;
 }
 
@@ -553,6 +656,7 @@ async function loadLiveSnapshotFromSupabase(authUser: AuthRecord | null) {
     activityRows,
     lpaRows,
     favRows,
+    gatewayMetaMap,
   ] = await Promise.all([
     supabaseSelect<any>('app_settings', '?id=eq.global_config&limit=1'),
     supabaseSelect<any>('payment_gateways', '?select=*&order=id.asc'),
@@ -565,6 +669,7 @@ async function loadLiveSnapshotFromSupabase(authUser: AuthRecord | null) {
     supabaseSelect<any>('activity_logs', '?select=*&order=created_at.desc&limit=150'),
     isStaffUser ? supabaseSelect<any>('esim_lpa_inventory', '?select=*&order=added_at.desc&limit=200') : Promise.resolve([]),
     supabaseSelect<any>('user_favorites', '?select=*&limit=1'),
+    getKvValue<Record<string, PaymentGatewayMetaEntry>>('payment_gateways_meta', {}),
   ]);
 
   const appRow = settingsRows[0] || null;
@@ -577,10 +682,13 @@ async function loadLiveSnapshotFromSupabase(authUser: AuthRecord | null) {
     }
   }
 
+  const gwMetaObj = gatewayMetaMap && typeof gatewayMetaMap === 'object' ? gatewayMetaMap : {};
+
   // Hydrate payment gateways from Supabase (DB overrides .env defaults!)
   const paymentGateways = gatewayRows.map((g: any) => {
     const code = String(g.code || '').toLowerCase();
     const isAuto = code === 'binance' || code === 'usdt_trc20' || code === 'usdt_bep20';
+    const meta = gwMetaObj[String(g.id)] || gwMetaObj[code] || {};
     const dbAddr = String(g.account_address || '').trim();
     if (code === 'binance') {
       serverConfig.binancePayId = dbAddr;
@@ -610,12 +718,22 @@ async function loadLiveSnapshotFromSupabase(authUser: AuthRecord | null) {
       accountAddress: String(g.account_address || ''),
       accountHolder: String(g.account_holder || ''),
       qrCodeText: String(g.qr_code_text || g.account_address || ''),
+      iconUrl: meta.iconUrl,
+      qrImageUrl: meta.qrImageUrl,
       minTopUpAmount: Number(g.min_topup_amount || 1),
       currency: (g.currency || 'USD') as 'USD' | 'USDT' | 'SYP' | 'TRY',
       isEnabled: g.is_enabled !== false,
-      isAutomated: isAuto,
-      allowReceiptUpload: !isAuto,
-      requireReceiptUpload: !isAuto,
+      isAutomated: typeof meta.isAutomated === 'boolean' ? meta.isAutomated : isAuto,
+      showInstantBadge: typeof meta.showInstantBadge === 'boolean' ? meta.showInstantBadge : isAuto,
+      showVerificationBadge:
+        typeof meta.showVerificationBadge === 'boolean'
+          ? meta.showVerificationBadge
+          : code === 'shamcash',
+      allowReceiptUpload:
+        typeof meta.allowReceiptUpload === 'boolean' ? meta.allowReceiptUpload : !isAuto,
+      requireReceiptUpload:
+        typeof meta.requireReceiptUpload === 'boolean' ? meta.requireReceiptUpload : !isAuto,
+      customFields: Array.isArray(meta.customFields) ? meta.customFields : undefined,
       instructionsAr: String(g.instructions_ar || ''),
     };
   });
@@ -673,7 +791,7 @@ async function loadLiveSnapshotFromSupabase(authUser: AuthRecord | null) {
   }
 
   await loadKycMap();
-  const userNotifications = authUser ? await loadUserNotifications(authUser.id) : [];
+  const userNotifications = authUser ? await loadUserNotifications(authUser.id, authUser.role) : [];
 
   const managedUsers = isStaffUser
     ? walletRows.map((w: any) => {
@@ -3749,7 +3867,7 @@ app.post('/api/auth/google', async (req, res) => {
 // Account-bound Notifications Endpoints (Stored in DB per account, never shown when logged out)
 app.get('/api/notifications', requireAuth, async (req, res) => {
   const user: AuthRecord = (req as any).authUser;
-  const list = await loadUserNotifications(user.id);
+  const list = await loadUserNotifications(user.id, user.role);
   res.json({ notifications: list });
 });
 
@@ -3773,18 +3891,138 @@ app.patch('/api/notifications/read', requireAuth, async (req, res) => {
   const user: AuthRecord = (req as any).authUser;
   const markAll = Boolean(req.body?.all);
   const targetId = String(req.body?.id || '').trim();
-  const list = await loadUserNotifications(user.id);
-  const updated = list.map((n) =>
+  const [personalRows, broadcasts, bState] = await Promise.all([
+    getKvValue<ServerNotificationItem[]>(`user_notifications::${user.id}`, []),
+    loadGlobalBroadcasts(),
+    loadUserBroadcastState(user.id),
+  ]);
+  const updatedPersonal = (Array.isArray(personalRows) ? personalRows : []).map((n) =>
     markAll || (targetId && n.id === targetId) ? { ...n, isRead: true } : n
   );
-  await saveUserNotifications(user.id, updated);
-  res.json({ notifications: updated });
+  const nextReadIds = new Set(bState.readIds);
+  if (markAll) {
+    for (const b of broadcasts) nextReadIds.add(b.id);
+  } else if (targetId.startsWith('bcast-')) {
+    nextReadIds.add(targetId);
+  }
+  await Promise.all([
+    saveUserNotifications(user.id, updatedPersonal),
+    saveUserBroadcastState(user.id, {
+      readIds: Array.from(nextReadIds),
+      clearedBefore: bState.clearedBefore,
+    }),
+  ]);
+  const merged = await loadUserNotifications(user.id, user.role);
+  res.json({ notifications: merged });
 });
 
 app.delete('/api/notifications', requireAuth, async (req, res) => {
   const user: AuthRecord = (req as any).authUser;
-  await saveUserNotifications(user.id, []);
+  await Promise.all([
+    saveUserNotifications(user.id, []),
+    saveUserBroadcastState(user.id, { readIds: [], clearedBefore: Date.now() }),
+  ]);
   res.json({ ok: true, notifications: [] });
+});
+
+// Admin Broadcast Push Notifications to Subscribers (Super Admin Only)
+app.get('/api/admin/notifications/broadcasts', requireAdmin, async (_req, res) => {
+  const [broadcasts, dbUsers, dbWallets] = await Promise.all([
+    loadGlobalBroadcasts(),
+    supabaseSelect<any>('auth_users', '?select=id,role'),
+    supabaseSelect<any>('user_wallets', '?select=user_id,role'),
+  ]);
+  const subscriberMap = new Map<string, string>();
+  for (const u of authUsers.values()) subscriberMap.set(u.id, u.role);
+  for (const u of dbUsers) subscriberMap.set(String(u.id), String(u.role || 'USER').toUpperCase());
+  for (const w of dbWallets) {
+    const uid = String(w.user_id);
+    if (!subscriberMap.has(uid)) subscriberMap.set(uid, String(w.role || 'USER').toUpperCase());
+  }
+  const counts = {
+    ALL: subscriberMap.size,
+    USERS: Array.from(subscriberMap.values()).filter((r) => r === 'USER').length,
+    RESELLERS: Array.from(subscriberMap.values()).filter((r) => r === 'RESELLER').length,
+    STAFF: Array.from(subscriberMap.values()).filter((r) => r === 'ADMIN' || r === 'MODERATOR').length,
+  };
+  res.json({
+    broadcasts,
+    counts,
+    pushEnabledCount: pushSubscriptionsMap.size,
+  });
+});
+
+app.post('/api/admin/notifications/broadcast', requireAdmin, async (req, res) => {
+  const admin: AuthRecord = (req as any).authUser;
+  const titleAr = String(req.body?.titleAr || '').trim().slice(0, 140);
+  const bodyAr = String(req.body?.bodyAr || '').trim().slice(0, 500);
+  const rawCat = String(req.body?.category || 'announcement').trim();
+  const category: BroadcastNotificationItem['category'] = ['announcement', 'system', 'wallet', 'order'].includes(
+    rawCat
+  )
+    ? (rawCat as BroadcastNotificationItem['category'])
+    : 'announcement';
+  const rawAud = String(req.body?.audience || 'ALL').trim().toUpperCase();
+  const audience: BroadcastNotificationItem['audience'] = ['ALL', 'USERS', 'RESELLERS', 'STAFF'].includes(
+    rawAud
+  )
+    ? (rawAud as BroadcastNotificationItem['audience'])
+    : 'ALL';
+
+  if (titleAr.length < 2 || bodyAr.length < 2) {
+    return res.status(400).json({ error: 'يرجى إدخال عنوان ونص واضحين للإشعار الدفعي.' });
+  }
+
+  const [existing, dbUsers, dbWallets] = await Promise.all([
+    loadGlobalBroadcasts(),
+    supabaseSelect<any>('auth_users', '?select=id,role'),
+    supabaseSelect<any>('user_wallets', '?select=user_id,role'),
+  ]);
+
+  const subscriberMap = new Map<string, string>();
+  for (const u of authUsers.values()) subscriberMap.set(u.id, u.role);
+  for (const u of dbUsers) subscriberMap.set(String(u.id), String(u.role || 'USER').toUpperCase());
+  for (const w of dbWallets) {
+    const uid = String(w.user_id);
+    if (!subscriberMap.has(uid)) subscriberMap.set(uid, String(w.role || 'USER').toUpperCase());
+  }
+
+  let recipientsCount = 0;
+  for (const role of subscriberMap.values()) {
+    if (matchesBroadcastAudience(audience, role)) recipientsCount++;
+  }
+
+  const record: BroadcastNotificationItem = {
+    id: `bcast-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
+    titleAr,
+    bodyAr,
+    category,
+    audience,
+    recipientsCount,
+    sentByName: admin.nameAr || admin.email,
+    createdAt: Date.now(),
+  };
+
+  await saveGlobalBroadcasts([record, ...existing]);
+  appendStaffAuditLog(
+    admin,
+    'BROADCAST_NOTIFICATION',
+    `إرسال إشعار دفعي (${audience}) بعنوان "${titleAr}" إلى ${recipientsCount} مشترك`
+  );
+  await supabaseInsertActivityLog(
+    'ADMIN_UPDATE',
+    `إشعار دفعي للمشتركين: ${titleAr}`,
+    `الفئة المستهدفة: ${audience} · عدد المستلمين: ${recipientsCount}`,
+    0,
+    0
+  );
+
+  res.status(201).json({
+    ok: true,
+    broadcast: record,
+    recipientsCount,
+    message: `تم إرسال الإشعار الدفعي بنجاح إلى ${recipientsCount} مشترك!`,
+  });
 });
 
 // KYC Identity Verification Endpoints (Required before ShamCash top-ups)
@@ -7693,12 +7931,16 @@ app.post('/api/supabase/sync', requireAdmin, async (req, res) => {
       if (rOvr.ok) syncedTables++;
     }
 
-    // 4. payment_gateways
+    // 4. payment_gateways + extended metadata (badges, icons, QR images, custom fields)
     if (Array.isArray(body.paymentGateways) && body.paymentGateways.length > 0) {
       const nowIso = new Date().toISOString();
+      const metaMap: Record<string, PaymentGatewayMetaEntry> = {};
+      const incomingIds = new Set<string>();
       const gwPayload = body.paymentGateways.map((g: any) => {
+        const cleanId = String(g.id || '').trim();
         const cleanAddr = String(g.accountAddress || '').trim();
         const code = String(g.code || '').toLowerCase();
+        incomingIds.add(cleanId);
         if (code === 'binance') serverConfig.binancePayId = cleanAddr;
         if (code === 'usdt_trc20') serverConfig.binanceUsdtTrc20 = cleanAddr;
         if (code === 'usdt_bep20') serverConfig.binanceUsdtBep20 = cleanAddr;
@@ -7710,8 +7952,33 @@ app.post('/api/supabase/sync', requireAdmin, async (req, res) => {
           serverConfig.syriatelMerchantCode = cleanAddr;
           serverConfig.syriatelMerchantName = String(g.accountHolder || '').trim();
         }
+        const safeFields = Array.isArray(g.customFields)
+          ? g.customFields.slice(0, 15).map((f: any) => ({
+              id: String(f?.id || `cf-${Date.now()}`),
+              labelAr: String(f?.labelAr || '').trim().slice(0, 80),
+              placeholder: typeof f?.placeholder === 'string' ? f.placeholder.trim().slice(0, 100) : undefined,
+              type: (['text', 'number', 'tel'].includes(String(f?.type)) ? String(f.type) : 'text') as
+                | 'text'
+                | 'number'
+                | 'tel',
+              required: Boolean(f?.required),
+            }))
+          : undefined;
+        metaMap[cleanId] = {
+          showInstantBadge: typeof g.showInstantBadge === 'boolean' ? g.showInstantBadge : undefined,
+          showVerificationBadge:
+            typeof g.showVerificationBadge === 'boolean' ? g.showVerificationBadge : undefined,
+          isAutomated: typeof g.isAutomated === 'boolean' ? g.isAutomated : undefined,
+          allowReceiptUpload:
+            typeof g.allowReceiptUpload === 'boolean' ? g.allowReceiptUpload : undefined,
+          requireReceiptUpload:
+            typeof g.requireReceiptUpload === 'boolean' ? g.requireReceiptUpload : undefined,
+          iconUrl: sanitizeGatewayMediaUrl(g.iconUrl, 900_000),
+          qrImageUrl: sanitizeGatewayMediaUrl(g.qrImageUrl, 2_200_000),
+          customFields: safeFields,
+        };
         return {
-          id: g.id,
+          id: cleanId,
           code: g.code,
           name_ar: g.nameAr,
           account_address: cleanAddr,
@@ -7729,11 +7996,19 @@ app.post('/api/supabase/sync', requireAdmin, async (req, res) => {
           updated_at: nowIso,
         };
       });
+      const existingGwRows = await supabaseSelect<any>('payment_gateways', '?select=id');
       const rGw = await fetch(`${cfg.url}/rest/v1/payment_gateways`, {
         method: 'POST',
         headers,
         body: JSON.stringify(gwPayload),
       });
+      await setKvValue('payment_gateways_meta', metaMap);
+      for (const row of existingGwRows) {
+        const oldId = String(row.id);
+        if (!incomingIds.has(oldId)) {
+          await supabaseDelete('payment_gateways', `id=eq.${encodeURIComponent(oldId)}`);
+        }
+      }
       if (rGw.ok) syncedTables++;
     }
 

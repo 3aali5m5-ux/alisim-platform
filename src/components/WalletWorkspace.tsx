@@ -1004,13 +1004,25 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
                       {cleanName}
                     </div>
                   </div>
-                  {(gw.code === 'binance' ||
-                    gw.code === 'usdt_trc20' ||
-                    gw.code === 'usdt_bep20') && (
-                    <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-bold text-emerald-300 shrink-0">
-                      {lang === 'tr' ? 'Anında' : lang === 'en' ? 'Instant' : 'تلقائي فوري'}
-                    </span>
-                  )}
+                  <div className="flex items-center gap-1 shrink-0 flex-wrap justify-end">
+                    {(gw.showInstantBadge ??
+                      (gw.code === 'binance' ||
+                        gw.code === 'usdt_trc20' ||
+                        gw.code === 'usdt_bep20')) && (
+                      <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-bold text-emerald-300 shrink-0">
+                        {lang === 'tr' ? 'Anında' : lang === 'en' ? 'Instant' : 'تلقائي فوري'}
+                      </span>
+                    )}
+                    {(gw.showVerificationBadge ?? gw.code === 'shamcash') && (
+                      <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/35 text-[10px] font-bold text-amber-300 shrink-0">
+                        {lang === 'tr'
+                          ? 'Doğrulama Gerekli'
+                          : lang === 'en'
+                          ? 'Needs Verification'
+                          : 'يحتاج تحقق'}
+                      </span>
+                    )}
+                  </div>
                 </button>
               );
             })}
@@ -1034,9 +1046,29 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
                   </div>
                 )}
                 <div className="min-w-0">
-                  <h3 className="text-sm sm:text-base font-black text-white truncate">
-                    {getCleanPaymentMethodName(selectedGateway.nameAr, lang)}
-                  </h3>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <h3 className="text-sm sm:text-base font-black text-white truncate">
+                      {getCleanPaymentMethodName(selectedGateway.nameAr, lang)}
+                    </h3>
+                    {(selectedGateway.showInstantBadge ??
+                      (selectedGateway.code === 'binance' ||
+                        selectedGateway.code === 'usdt_trc20' ||
+                        selectedGateway.code === 'usdt_bep20')) && (
+                      <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-bold text-emerald-300">
+                        {lang === 'tr' ? 'Anında' : lang === 'en' ? 'Instant' : 'تلقائي فوري'}
+                      </span>
+                    )}
+                    {(selectedGateway.showVerificationBadge ??
+                      selectedGateway.code === 'shamcash') && (
+                      <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/35 text-[10px] font-bold text-amber-300">
+                        {lang === 'tr'
+                          ? 'Doğrulama Gerekli'
+                          : lang === 'en'
+                          ? 'Needs Verification'
+                          : 'يحتاج تحقق'}
+                      </span>
+                    )}
+                  </div>
                   <p className="text-[11px] text-slate-400">{t(lang, 'transfer_details')}</p>
                 </div>
               </div>

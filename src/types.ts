@@ -237,10 +237,23 @@ export interface PaymentGatewayConfig {
   currency: SupportedCurrency;
   isEnabled: boolean;
   isAutomated?: boolean;
+  showInstantBadge?: boolean;
+  showVerificationBadge?: boolean;
   allowReceiptUpload?: boolean;
   requireReceiptUpload?: boolean;
   customFields?: PaymentGatewayCustomField[];
   instructionsAr: string;
+}
+
+export interface BroadcastNotificationRecord {
+  id: string;
+  titleAr: string;
+  bodyAr: string;
+  category: 'announcement' | 'system' | 'wallet' | 'order';
+  audience: 'ALL' | 'USERS' | 'RESELLERS' | 'STAFF';
+  recipientsCount: number;
+  sentByName: string;
+  createdAt: number;
 }
 
 export interface TopUpOrderRequest {
