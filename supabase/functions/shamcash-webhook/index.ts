@@ -135,7 +135,7 @@ function parseShamCashPayload(payload: Record<string, unknown>): {
   const sourceApp =
     typeof payload.app_name === "string" && payload.app_name.trim()
       ? payload.app_name.trim().slice(0, 120)
-      : "MacroDroid";
+      : "AutoRelay";
 
   const combinedRaw = [title, rawInput].filter(Boolean).join(" | ").slice(0, 2000);
   const normText = normalizeDigits(combinedRaw);
@@ -264,8 +264,33 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return jsonResponse({ ok: false, error: "Method Not Allowed. Use POST." }, 405);
   }
 
-  // 1. Authenticate caller via x-webhook-secret using constant-time comparison
-  const expectedSecret = Deno.env.get("SHAMCASH_WEBHOOK_SECRET")?.trim();
+  // 1. Setup Supabase client first so we can read KV secret fallback if env secret is absent
+  const supabaseUrl = Deno.env.get("SUPABASE_URL")?.trim();
+  const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")?.trim();
+  if (!supabaseUrl || !serviceRoleKey) {
+    return jsonResponse(
+      { ok: false, error: "Supabase service credentials are missing in Edge Function env." },
+      503,
+    );
+  }
+
+  const supabase = createClient(supabaseUrl, serviceRoleKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+
+  // Authenticate caller via x-webhook-secret using constant-time comparison
+  let expectedSecret = Deno.env.get("SHAMCASH_WEBHOOK_SECRET")?.trim() || "";
+  if (!expectedSecret) {
+    const { data: kvSec } = await supabase
+      .from("platform_kv_store")
+      .select("value")
+      .eq("key", "shamcash_webhook_secret_cfg")
+      .maybeSingle();
+    if (typeof kvSec?.value === "string") {
+      expectedSecret = kvSec.value.trim();
+    }
+  }
+
   if (!expectedSecret) {
     return jsonResponse(
       { ok: false, error: "SHAMCASH_WEBHOOK_SECRET is not configured on the server." },
@@ -314,19 +339,6 @@ Deno.serve(async (req: Request): Promise<Response> => {
   }
 
   // 4. Execute atomic PostgreSQL RPC using SUPABASE_SERVICE_ROLE_KEY
-  const supabaseUrl = Deno.env.get("SUPABASE_URL")?.trim();
-  const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")?.trim();
-  if (!supabaseUrl || !serviceRoleKey) {
-    return jsonResponse(
-      { ok: false, error: "Supabase service credentials are missing in Edge Function env." },
-      503,
-    );
-  }
-
-  const supabase = createClient(supabaseUrl, serviceRoleKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-
   const { data, error } = await supabase.rpc("process_shamcash_webhook", {
     p_transaction_id: parsed.data.transactionId,
     p_amount: parsed.data.amount,
@@ -354,6 +366,37 @@ Deno.serve(async (req: Request): Promise<Response> => {
       },
       409,
     );
+  }
+
+  if (result.outcome === "MATCHED_AND_CREDITED" && typeof result.user_id === "string" && result.user_id) {
+    const uid = result.user_id;
+    const newBal = Number(Number(result.new_balance_usd || 0).toFixed(2));
+    const eqUsd = Number(Number(result.equivalent_usd || 0).toFixed(2));
+    const notifKey = `user_notifications::${uid}`;
+    const { data: kvRow } = await supabase
+      .from("platform_kv_store")
+      .select("value")
+      .eq("key", notifKey)
+      .maybeSingle();
+    const existingList = Array.isArray(kvRow?.value) ? kvRow.value : [];
+    const nextList = [
+      {
+        id: `ntf-${Date.now().toString(36)}`,
+        category: "wallet",
+        titleAr: `تم شحن رصيدك تلقائياً عبر شام كاش (+$${eqUsd.toFixed(2)})`,
+        bodyAr: `تمت مطابقة الحوالة #${parsed.data.transactionId} تلقائياً وإضافة الرصيد لمحفظتك فوراً.`,
+        createdAt: Date.now(),
+        isRead: false,
+      },
+      ...existingList,
+    ].slice(0, 80);
+
+    await Promise.all([
+      supabase.from("auth_users").update({ balance_usd: newBal }).eq("id", uid),
+      supabase
+        .from("platform_kv_store")
+        .upsert({ key: notifKey, value: nextList, updated_at: new Date().toISOString() }, { onConflict: "key" }),
+    ]);
   }
 
   return jsonResponse({

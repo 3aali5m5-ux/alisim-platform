@@ -273,7 +273,7 @@ export const SUPABASE_SQL_PATCHES: SqlMigrationPatch[] = [
   {
     version: 'v1.0',
     titleAr: 'Patch v1.0 (Core Setup) — الجداول الأساسية والإعدادات والمحافظ',
-    badgeTextAr: '🆕 كود تحديث جديد - يلزم إضافته إلى Supabase',
+    badgeTextAr: '🆕 كود تحديث جديد - يلزم إضافته إلى قاعدة البيانات',
     descriptionAr:
       'ينشئ جدول إعدادات المنصة العامة (app_settings) وجدول محافظ المستخدمين والأرصدة متعددة العملات (user_wallets).',
     tablesIncluded: ['app_settings', 'user_wallets'],
@@ -316,7 +316,7 @@ ON CONFLICT (id) DO NOTHING;`,
   {
     version: 'v1.1',
     titleAr: 'Patch v1.1 (Orders & Logs) — سجل تفعيلات الأرقام وطلبات شرائح الـ eSIM',
-    badgeTextAr: '🆕 كود تحديث جديد - يلزم إضافته إلى Supabase',
+    badgeTextAr: '🆕 كود تحديث جديد - يلزم إضافته إلى قاعدة البيانات',
     descriptionAr:
       'ينشئ جدول تفعيلات الأرقام الافتراضية وأكواد الـ OTP المستخرجة (sms_activations_history) وجدول طلبات شرائح البيانات وبيانات الـ QR/SM-DP+ (esim_orders).',
     tablesIncluded: ['sms_activations_history', 'esim_orders'],
@@ -365,7 +365,7 @@ CREATE TABLE IF NOT EXISTS public.esim_orders (
   {
     version: 'v1.2',
     titleAr: 'Patch v1.2 (Security & RLS Policies) — سياسات الحماية والتحديث التلقائي',
-    badgeTextAr: '🆕 كود تحديث جديد - يلزم إضافته إلى Supabase',
+    badgeTextAr: '🆕 كود تحديث جديد - يلزم إضافته إلى قاعدة البيانات',
     descriptionAr:
       'يفعّل نظام حماية الصفوف (Row Level Security) وينشئ سياسات القراءة والكتابة الآمنة ومشغلات (Triggers) لتحديث حقل updated_at تلقائياً.',
     tablesIncluded: ['RLS Policies', 'updated_at Triggers'],
@@ -410,7 +410,7 @@ CREATE POLICY "Allow hybrid sync access on esim_orders"
   {
     version: 'v1.3',
     titleAr: 'Patch v1.3 (Favorites & Live Telemetry) — المفضلة وسجل المراقبة الحية للأرباح',
-    badgeTextAr: '🆕 كود تحديث جديد - يلزم إضافته إلى Supabase',
+    badgeTextAr: '🆕 كود تحديث جديد - يلزم إضافته إلى قاعدة البيانات',
     descriptionAr:
       'يضيف جدول حفظ الدول والتطبيقات المفضلة (user_favorites) وجدول سجل المراقبة الحي وصافي الأرباح (activity_logs).',
     tablesIncluded: ['user_favorites', 'activity_logs'],
@@ -450,7 +450,7 @@ CREATE POLICY "Allow hybrid sync on activity_logs"
     version: 'v1.4',
     titleAr:
       'Patch v1.4 (Super Admin, Payments & Custom Overrides) — غرفة العمليات الشاملة وتخصيص الأسعار وبوابات الدفع',
-    badgeTextAr: '🆕 كود تحديث جديد - يلزم إضافته إلى Supabase',
+    badgeTextAr: '🆕 كود تحديث جديد - يلزم إضافته إلى قاعدة البيانات',
     descriptionAr:
       'الحزمة الأحدث لغرفة العمليات الإدارية: تنشئ جداول تخصيص أسعار وإخفاء الخدمات والدول (pricing_overrides)، بوابات الدفع الديناميكية (payment_gateways)، طابور طلبات شحن الرصيد (topup_requests)، ومخزون أكواد الشرائح الجاهزة (esim_lpa_inventory).',
     tablesIncluded: [
@@ -643,7 +643,7 @@ export async function syncWithSupabaseCloud(
     const data = await res.json();
     return {
       ok: Boolean(res.ok && data.ok),
-      message: data.message || (res.ok ? 'تمت المزامنة السحابية بنجاح.' : 'تعذرت المزامنة مع Supabase.'),
+      message: data.message || (res.ok ? 'تمت المزامنة السحابية بنجاح.' : 'تعذرت المزامنة السحابية حالياً.'),
       syncedTables: Number(data.syncedTables || 0),
     };
   } catch (err: unknown) {

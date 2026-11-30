@@ -1,4 +1,4 @@
-const CACHE_NAME = 'alisms-pwa-v4';
+const CACHE_NAME = 'alisms-pwa-v5';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
@@ -9,6 +9,7 @@ const ASSETS_TO_CACHE = [
   './pwa-maskable-512x512.png',
   './apple-touch-icon.png',
   './favicon.png',
+  './notification-badge.png',
 ];
 
 self.addEventListener('install', (event) => {
@@ -53,13 +54,15 @@ self.addEventListener('fetch', (event) => {
   );
 });
 
+let customPlatformIcon = './pwa-192x192.png';
+
 // Web Push Notification listener (works when app is in background or closed)
 self.addEventListener('push', (event) => {
   let payload = {
     title: 'alisim',
     body: 'لديك إشعار جديد',
-    icon: './pwa-192x192.png',
-    badge: './pwa-192x192.png',
+    icon: customPlatformIcon,
+    badge: './notification-badge.png',
     tag: 'alisim-push',
     url: './',
   };
@@ -77,8 +80,8 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     self.registration.showNotification(payload.title, {
       body: payload.body,
-      icon: payload.icon,
-      badge: payload.badge,
+      icon: payload.icon || customPlatformIcon,
+      badge: payload.badge || './notification-badge.png',
       tag: payload.tag,
       vibrate: [140, 60, 140],
       data: { url: payload.url || './' },
@@ -89,16 +92,21 @@ self.addEventListener('push', (event) => {
 // Client-triggered OS notification via Service Worker (for reliable background/PWA alerts)
 self.addEventListener('message', (event) => {
   const data = event.data;
+  if (data && data.type === 'SET_PLATFORM_ICON' && data.icon) {
+    customPlatformIcon = String(data.icon);
+    return;
+  }
   if (data && data.type === 'SHOW_PUSH_NOTIFICATION') {
     const title = String(data.title || 'alisim');
     const body = String(data.body || '');
-    const icon = String(data.icon || './pwa-192x192.png');
+    const icon = String(data.icon || customPlatformIcon || './pwa-192x192.png');
+    const badge = String(data.badge || './notification-badge.png');
     const tag = String(data.tag || `alisim-${Date.now()}`);
     event.waitUntil(
       self.registration.showNotification(title, {
         body,
         icon,
-        badge: './pwa-192x192.png',
+        badge,
         tag,
         vibrate: [120, 50, 120],
         data: { url: data.url || './' },

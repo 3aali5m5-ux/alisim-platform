@@ -412,6 +412,83 @@ html.light-theme .bg-amber-500\/20 {
   .slider-3d-slide {
     transition: opacity 250ms ease !important;
   }
+  .orbit-spin,
+  .orbit-spin-reverse,
+  .skeleton-shimmer::after {
+    animation: none !important;
+  }
 }
 
+/* ========================================================================= */
+/* Skeleton Loaders & Precision Orbital Waiting Visual                       */
+/* ========================================================================= */
+@keyframes skeleton-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
 
+.skeleton-shimmer {
+  position: relative;
+  overflow: hidden;
+  background-color: rgba(148, 163, 184, 0.14);
+}
+
+.skeleton-shimmer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.08) 50%,
+    transparent 100%
+  );
+  animation: skeleton-sweep 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform;
+}
+
+html.light-theme .skeleton-shimmer {
+  background-color: #E2E8F0 !important;
+}
+
+html.light-theme .skeleton-shimmer::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.72) 50%,
+    transparent 100%
+  );
+}
+
+@keyframes orbit-rotate {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes orbit-rotate-reverse {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+.orbit-spin {
+  animation: orbit-rotate 1.8s linear infinite;
+  will-change: transform;
+}
+
+.orbit-spin-reverse {
+  animation: orbit-rotate-reverse 2.4s linear infinite;
+  will-change: transform;
+}

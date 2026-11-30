@@ -24,6 +24,7 @@ import {
   ExchangeRatesConfig,
   extractOtpFromText,
 } from '../services/hybridSyncEngine';
+import { WaitingSignalOrb } from './LoadingVisuals';
 
 interface LiveOtpPanelProps {
   lang?: AppLanguage;
@@ -165,9 +166,9 @@ const OTP_COPY: Record<
     instructionsTitle: 'تعليمات تفعيل الرقم',
     step1: 'انسخ الرقم وأدخله في التطبيق المطلوب ثم اطلب إرسال رمز التحقق.',
     step2: 'يصل الكود تلقائياً هنا خلال ثوانٍ ويتم حفظ جميع الأكواد دون مسح السابق.',
-    step3: 'إذا لم يصل الكود خلال دقيقتين يمكنك إلغاء الرقم لاسترداد كامل رصيدك فوراً.',
+    step3: 'يتفعّل زر «إلغاء واسترداد» تلقائياً بعد مرور دقيقتين على الأقل من الشراء، وفي حال عدم وصول كود يُعاد الرصيد لمحفظتك فوراً.',
     cancelWaitPrefix: 'الإلغاء خلال',
-    cancelLockTooltip: 'مدة تقييد الإلغاء يحددها مزود الأرقام تلقائياً حسب الدولة والسعر.',
+    cancelLockTooltip: 'يتاح زر الإلغاء والاسترداد تلقائياً بعد مرور دقيقتين على الأقل من وقت شراء الرقم لضمان استقرار الشبكة.',
   },
   tr: {
     title: 'Canlı Numara Doğrulama',
@@ -209,9 +210,9 @@ const OTP_COPY: Record<
     instructionsTitle: 'Numara Doğrulama Talimatları',
     step1: 'Numarayı kopyalayıp ilgili uygulamaya girin ve SMS doğrulama kodu isteyin.',
     step2: 'Kod saniyeler içinde otomatik görünür; birden fazla kod geldiğinde eskiler silinmez.',
-    step3: 'Kod 2 dakika içinde ulaşmazsa numarayı iptal ederek bakiyenizi anında geri alabilirsiniz.',
+    step3: 'İptal ve iade butonu satın alımdan en az 2 dakika sonra aktifleşir; kod gelmezse tutar anında cüzdanınıza iade edilir.',
     cancelWaitPrefix: 'İptal için',
-    cancelLockTooltip: 'İptal bekleme süresi numara sağlayıcısı tarafından fiyata göre belirlenir.',
+    cancelLockTooltip: 'İptal ve iade butonu, satın alma işleminden en az 2 dakika sonra otomatik olarak aktifleşir.',
   },
   en: {
     title: 'Live OTP Activations',
@@ -253,9 +254,9 @@ const OTP_COPY: Record<
     instructionsTitle: 'Activation Instructions',
     step1: 'Copy the phone number above, enter it in your app, and request the verification SMS.',
     step2: 'Your OTP arrives automatically within seconds; multiple codes are all saved.',
-    step3: 'If no SMS arrives within 2 minutes, cancel to receive an instant full wallet refund.',
+    step3: 'Cancel & Refund unlocks automatically at least 2 minutes after purchase, issuing a full wallet refund if no code arrives.',
     cancelWaitPrefix: 'Cancel in',
-    cancelLockTooltip: 'Cancel cooldown is enforced dynamically by the upstream SMS provider.',
+    cancelLockTooltip: 'Cancel & refund unlocks automatically at least 2 minutes after purchasing the number.',
   },
 };
 
@@ -722,17 +723,18 @@ export const LiveOtpPanel: React.FC<LiveOtpPanelProps> = ({
                   </div>
                 )}
 
-                {/* Waiting Radar Banner */}
+                {/* Waiting Signal Orb Banner */}
                 {isWaiting && !isCancelled && (
                   <div className="p-2.5 rounded-xl bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="w-2.5 h-2.5 rounded-full bg-cyan-400 radar-dot shrink-0" />
-                      <span className="text-[11px] text-cyan-200 font-bold truncate">
-                        {order.status === 'WAIT_RETRY' || allCodes.length > 0
+                    <WaitingSignalOrb
+                      size="sm"
+                      tone="cyan"
+                      label={
+                        order.status === 'WAIT_RETRY' || allCodes.length > 0
                           ? `${c.waitingMorePrefix}${allCodes.length + 1} ${c.waitingMoreSuffix}`
-                          : c.waitingFirst}
-                      </span>
-                    </div>
+                          : c.waitingFirst
+                      }
+                    />
                   </div>
                 )}
 
@@ -776,9 +778,14 @@ export const LiveOtpPanel: React.FC<LiveOtpPanelProps> = ({
                     )}
 
                     {allCodes.length === 0 && (() => {
-                      const lockRemainingSec = order.cancelAvailableAt
-                        ? Math.max(0, Math.ceil((order.cancelAvailableAt - nowTs) / 1000))
-                        : 0;
+                      const effectiveCancelAt = Math.max(
+                        (order.createdAt || 0) + 120_000,
+                        order.cancelAvailableAt || 0
+                      );
+                      const lockRemainingSec = Math.max(
+                        0,
+                        Math.ceil((effectiveCancelAt - nowTs) / 1000)
+                      );
                       const isLocked = lockRemainingSec > 0;
                       const lockMins = Math.floor(lockRemainingSec / 60);
                       const lockSecs = lockRemainingSec % 60;

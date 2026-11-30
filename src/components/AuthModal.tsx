@@ -209,7 +209,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   isOpen,
   onClose,
   platformName,
-  platformLogoUrl = '/pwa-192x192.png',
+  platformLogoUrl = './pwa-192x192.png',
   onAuthSuccess,
   initialMode = 'login',
 }) => {
@@ -224,32 +224,92 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [password, setPassword] = useState('');
   const [resetCode, setResetCode] = useState('');
   const [newPassword, setNewPassword] = useState('');
-  const [googleName, setGoogleName] = useState('');
-  const [googleEmail, setGoogleEmail] = useState('');
-  const [showGoogleBox, setShowGoogleBox] = useState(false);
 
   const [loading, setLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
-  const [needsAdminSetup, setNeedsAdminSetup] = useState(false);
-  const [ownerEmailHint, setOwnerEmailHint] = useState('3lishops@gmail.com');
 
   useEffect(() => {
     if (!isOpen) return;
     setMode(initialMode);
     setErrorMsg(null);
     setInfoMsg(null);
-    setShowGoogleBox(false);
-    fetch('/api/auth/status')
-      .then((r) => r.json())
-      .then((data) => {
-        setNeedsAdminSetup(!data.adminClaimed);
-        if (data.adminEmail) setOwnerEmailHint(data.adminEmail);
-      })
-      .catch(() => {});
+    setGoogleLoading(false);
   }, [isOpen, initialMode]);
 
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (!event.data || typeof event.data !== 'object') return;
+      if (event.data.type === 'GOOGLE_OAUTH_SUCCESS' && event.data.token && event.data.user) {
+        setGoogleLoading(false);
+        setErrorMsg(null);
+        onAuthSuccess(event.data.token, event.data.user);
+        onClose();
+      } else if (event.data.type === 'GOOGLE_OAUTH_ERROR') {
+        setGoogleLoading(false);
+        setErrorMsg(event.data.error || c.errGoogle);
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [onAuthSuccess, onClose, c.errGoogle]);
+
   if (!isOpen) return null;
+
+  const handleGoogleOAuth = async () => {
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setGoogleLoading(true);
+    try {
+      const isGhPages = window.location.hostname.endsWith('.github.io');
+      const redirectUri = isGhPages
+        ? 'https://kfraikkxjixyybvlzuce.supabase.co/functions/v1/api/auth/google/callback'
+        : `${window.location.origin}/api/auth/google/callback`;
+
+      const res = await fetch(
+        `/api/auth/google/url?redirectUri=${encodeURIComponent(redirectUri)}`
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.url) {
+        setGoogleLoading(false);
+        setErrorMsg(data.error || c.errGoogle);
+        return;
+      }
+
+      const popup = window.open(
+        data.url,
+        'alisim_google_oauth',
+        'width=500,height=640,scrollbars=yes,resizable=yes'
+      );
+      if (!popup) {
+        setGoogleLoading(false);
+        setErrorMsg(
+          lang === 'tr'
+            ? 'Tarayıcı açılır pencereyi engelledi. Lütfen pop-up izni verip tekrar deneyin.'
+            : lang === 'en'
+            ? 'Popup blocked by browser. Please allow popups for this site and try again.'
+            : 'قام المتصفح بحظر نافذة تسجيل الدخول المنبثقة. يرجى السماح بالنوافذ المنبثقة والمحاولة مجدداً.'
+        );
+        return;
+      }
+
+      const closePoll = window.setInterval(() => {
+        try {
+          if (popup.closed) {
+            window.clearInterval(closePoll);
+            setGoogleLoading(false);
+          }
+        } catch {
+          window.clearInterval(closePoll);
+          setGoogleLoading(false);
+        }
+      }, 600);
+    } catch {
+      setGoogleLoading(false);
+      setErrorMsg(c.errNetwork);
+    }
+  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -362,33 +422,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
   };
 
-  const handleGoogleSignIn = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg(null);
-    setLoading(true);
-    try {
-      const res = await fetch('/api/auth/google', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: googleEmail.trim(),
-          nameAr: googleName.trim() || undefined,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setErrorMsg(data.error || c.errGoogle);
-        return;
-      }
-      onAuthSuccess(data.token, data.user);
-      onClose();
-    } catch {
-      setErrorMsg(c.errNetwork);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 overflow-y-auto">
       <div className="w-full max-w-md rounded-2xl cyber-glass border border-cyan-500/40 shadow-2xl overflow-hidden my-6">
@@ -396,9 +429,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         <div className="px-5 py-4 bg-[#070A12] border-b border-white/10 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <img
-              src={platformLogoUrl || '/pwa-192x192.png'}
+              src={platformLogoUrl || './pwa-192x192.png'}
               alt={platformName || 'alisim'}
-              className="w-10 h-10 rounded-xl object-cover border border-cyan-400/50 shadow-sm shrink-0"
+              className="w-10 h-10 object-contain drop-shadow-[0_3px_8px_rgba(34,211,238,0.3)] shrink-0"
             />
             <div>
               <h2 className="text-sm sm:text-base font-black text-white">
@@ -431,7 +464,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 onClick={() => {
                   setMode('login');
                   setErrorMsg(null);
-                  setShowGoogleBox(false);
                 }}
                 className={`py-2 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer ${
                   mode === 'login'
@@ -447,7 +479,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 onClick={() => {
                   setMode('register');
                   setErrorMsg(null);
-                  setShowGoogleBox(false);
                 }}
                 className={`py-2 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer ${
                   mode === 'register'
@@ -458,16 +489,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 <UserPlus className="w-3.5 h-3.5" />
                 <span>{c.tabRegister}</span>
               </button>
-            </div>
-          )}
-
-          {needsAdminSetup && (mode === 'login' || mode === 'register') && (
-            <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[11px] leading-relaxed">
-              <strong>{c.adminNoticeTitle}</strong> {c.adminNoticeBody1}{' '}
-              <span className="font-mono font-bold" dir="ltr">
-                {ownerEmailHint}
-              </span>{' '}
-              {c.adminNoticeBody2}
             </div>
           )}
 
@@ -486,78 +507,38 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           )}
 
           {(mode === 'login' || mode === 'register') && (
-            <div className="space-y-2.5">
-              {!showGoogleBox ? (
-                <button
-                  type="button"
-                  onClick={() => setShowGoogleBox(true)}
-                  className="w-full py-2.5 px-4 rounded-xl bg-white hover:bg-slate-100 text-slate-900 border border-slate-300 text-xs font-extrabold flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
-                >
-                  <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
-                    <path
-                      fill="#4285F4"
-                      d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
-                    />
-                    <path
-                      fill="#34A853"
-                      d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z"
-                    />
-                    <path
-                      fill="#FBBC05"
-                      d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 000 10.76l3.98-3.09z"
-                    />
-                    <path
-                      fill="#EA4335"
-                      d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
-                    />
-                  </svg>
-                  <span>{c.continueGoogle}</span>
-                </button>
-              ) : (
-                <form
-                  onSubmit={handleGoogleSignIn}
-                  className="p-3.5 rounded-xl bg-[#070A12] border border-cyan-500/35 space-y-2.5"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-extrabold text-white">{c.googleQuickTitle}</span>
-                    <button
-                      type="button"
-                      onClick={() => setShowGoogleBox(false)}
-                      className="text-[11px] text-slate-400 hover:text-white cursor-pointer"
-                    >
-                      {c.back}
-                    </button>
-                  </div>
-                  <input
-                    type="email"
-                    required
-                    value={googleEmail}
-                    onChange={(e) => setGoogleEmail(e.target.value)}
-                    placeholder={c.gmailPh}
-                    className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-[#0B0F1A] border border-white/10 text-white"
-                    dir="ltr"
+            <div className="space-y-3">
+              <button
+                type="button"
+                onClick={handleGoogleOAuth}
+                disabled={googleLoading || loading}
+                className="w-full py-2.5 px-4 rounded-xl bg-white hover:bg-slate-100 text-slate-900 text-xs font-black flex items-center justify-center gap-2.5 shadow-md transition-all active:scale-[0.99] cursor-pointer disabled:opacity-60"
+              >
+                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    fill="#4285F4"
+                    d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
                   />
-                  <input
-                    type="text"
-                    value={googleName}
-                    onChange={(e) => setGoogleName(e.target.value)}
-                    placeholder={c.fullNameOptPh}
-                    className="w-full px-3 py-2 text-xs rounded-lg bg-[#0B0F1A] border border-white/10 text-white"
+                  <path
+                    fill="#34A853"
+                    d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
                   />
-                  <button
-                    type="submit"
-                    disabled={loading}
-                    className="w-full py-2 rounded-lg bg-gradient-to-l from-indigo-600 to-cyan-600 text-white text-xs font-extrabold cursor-pointer btn-solid-white"
-                  >
-                    {loading ? c.verifying : c.confirmGoogle}
-                  </button>
-                </form>
-              )}
+                  <path
+                    fill="#FBBC05"
+                    d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                  />
+                  <path
+                    fill="#EA4335"
+                    d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                  />
+                </svg>
+                <span>{googleLoading ? c.verifying : c.continueGoogle}</span>
+              </button>
 
-              <div className="flex items-center gap-2 text-[11px] text-slate-400">
-                <div className="h-px bg-white/10 flex-1" />
+              <div className="flex items-center gap-2 text-[11px] text-slate-500">
+                <span className="flex-1 h-px bg-white/10" />
                 <span>{c.orEmail}</span>
-                <div className="h-px bg-white/10 flex-1" />
+                <span className="flex-1 h-px bg-white/10" />
               </div>
             </div>
           )}

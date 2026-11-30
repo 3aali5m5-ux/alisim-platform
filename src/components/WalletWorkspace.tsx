@@ -22,6 +22,10 @@ import {
   Lock,
   RefreshCw,
   Timer,
+  BadgeCheck,
+  Camera,
+  IdCard,
+  ShieldAlert,
 } from 'lucide-react';
 import {
   PaymentTransaction,
@@ -31,14 +35,15 @@ import {
   TopUpOrderRequest,
   AppLanguage,
   PaymentGatewayCustomField,
-  PaymentInvoice,
-  AutomatedInvoiceGateway,
+  ManagedUserAccount,
+  KycStatus,
 } from '../types';
 import {
   formatCurrencyAmount,
   convertCurrencyToUsd,
   ExchangeRatesConfig,
 } from '../services/hybridSyncEngine';
+import { WaitingSignalOrb } from './LoadingVisuals';
 import { t } from '../i18n';
 import {
   useAutoTranslateBatch,
@@ -48,6 +53,7 @@ import {
 interface WalletWorkspaceProps {
   lang?: AppLanguage;
   authToken?: string | null;
+  authUser?: ManagedUserAccount | null;
   walletUsd: number;
   currency: SupportedCurrency;
   rates: ExchangeRatesConfig;
@@ -62,12 +68,21 @@ interface WalletWorkspaceProps {
     currencyOriginal: SupportedCurrency;
     receiptImageUrl?: string;
     customFieldValues?: Record<string, string>;
-  }) => Promise<{ ok: boolean; message: string; isAutoVerified?: boolean }>;
+  }) => Promise<{
+    ok: boolean;
+    message: string;
+    isAutoVerified?: boolean;
+    topUp?: TopUpOrderRequest;
+    newBalanceUsd?: number;
+  }>;
   onInvoicePaid?: (payload: {
     transaction: PaymentTransaction;
     walletUsd: number;
     message: string;
+    pendingReview?: boolean;
   }) => void;
+  onKycUpdated?: (status: KycStatus, rejectionReason?: string | null) => void;
+  onShamCashAutoCredited?: (matchedReq: TopUpOrderRequest, newBalanceUsd: number) => void;
   onRedeemVoucher?: (
     code: string
   ) => Promise<{ ok: boolean; message: string; creditedUsd?: number }>;
@@ -151,6 +166,7 @@ function getFieldLabel(
 export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
   lang = 'ar',
   authToken,
+  authUser,
   walletUsd,
   currency,
   rates,
@@ -160,6 +176,8 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
   paymentHistory,
   onSubmitTopUpRequest,
   onInvoicePaid,
+  onKycUpdated,
+  onShamCashAutoCredited,
   onRedeemVoucher,
   onRequireAuth,
   transferMemoTag,
@@ -208,18 +226,35 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
   const [lightboxImage, setLightboxImage] = useState<{ src: string; title: string } | null>(null);
   const receiptInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Temporary Exact-Amount Invoice state (Binance Pay, USDT-TRC20, USDT-BEP20)
-  const [activeInvoice, setActiveInvoice] = useState<PaymentInvoice | null>(null);
-  const [invoiceAmountInput, setInvoiceAmountInput] = useState('10');
-  const [invoiceRefInput, setInvoiceRefInput] = useState('');
-  const [creatingInvoice, setCreatingInvoice] = useState(false);
-  const [verifyingInvoice, setVerifyingInvoice] = useState(false);
-  const [cancellingInvoice, setCancellingInvoice] = useState(false);
-  const [invoiceFeedback, setInvoiceFeedback] = useState<{
+  // Direct Real Payment Verification state (Binance Pay, USDT-TRC20, USDT-BEP20 — zero temporary decimal invoices)
+  const [directAmountInput, setDirectAmountInput] = useState('10');
+  const [directRefInput, setDirectRefInput] = useState('');
+  const [verifyingDirect, setVerifyingDirect] = useState(false);
+  const [directFeedback, setDirectFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
   } | null>(null);
-  const [nowTick, setNowTick] = useState<number>(() => Date.now());
+
+  // ShamCash KYC Verification & MacroDroid Auto-Match Monitor state
+  const [kycStatusState, setKycStatusState] = useState<KycStatus>(
+    authUser?.kycStatus || 'NOT_SUBMITTED'
+  );
+  const [kycRejectionReasonState, setKycRejectionReasonState] = useState<string | null>(
+    authUser?.kycRejectionReason || null
+  );
+  const [kycFullName, setKycFullName] = useState(authUser?.nameAr || '');
+  const [kycDocNumber, setKycDocNumber] = useState('');
+  const [kycFrontImg, setKycFrontImg] = useState('');
+  const [kycBackImg, setKycBackImg] = useState('');
+  const [kycSelfieImg, setKycSelfieImg] = useState('');
+  const [kycUploadingSlot, setKycUploadingSlot] = useState<'front' | 'back' | 'selfie' | null>(null);
+  const [kycSubmitting, setKycSubmitting] = useState(false);
+  const [kycRefreshing, setKycRefreshing] = useState(false);
+  const [kycFeedback, setKycFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
+    null
+  );
+  const [pendingShamCashReqId, setPendingShamCashReqId] = useState<string | null>(null);
+  const [shamCashPollElapsedSec, setShamCashPollElapsedSec] = useState(0);
 
   // Gift Card / Voucher Redemption state
   const [voucherCode, setVoucherCode] = useState('');
@@ -229,21 +264,122 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
     text: string;
   } | null>(null);
 
+  useEffect(() => {
+    if (authUser?.kycStatus) {
+      setKycStatusState(authUser.kycStatus);
+    } else if (!authUser) {
+      setKycStatusState('NOT_SUBMITTED');
+    }
+    setKycRejectionReasonState(authUser?.kycRejectionReason || null);
+    if (authUser?.nameAr && !kycFullName) {
+      setKycFullName(authUser.nameAr);
+    }
+  }, [authUser]);
+
+  const fetchMyKycStatus = useCallback(async () => {
+    if (!authToken) return;
+    setKycRefreshing(true);
+    try {
+      const res = await fetch('/api/kyc/me', {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      const nextStatus: KycStatus = data.kycStatus || 'NOT_SUBMITTED';
+      const nextReason: string | null = data.rejectionReason || null;
+      setKycStatusState(nextStatus);
+      setKycRejectionReasonState(nextReason);
+      onKycUpdated?.(nextStatus, nextReason);
+    } catch {
+      // ignore network error
+    } finally {
+      setKycRefreshing(false);
+    }
+  }, [authToken, onKycUpdated]);
+
   const selectedGateway = useMemo(
     () => enabledGateways.find((g) => g.id === selectedGatewayId) || enabledGateways[0],
     [enabledGateways, selectedGatewayId]
   );
 
-  const isInvoiceGateway = Boolean(
+  const isDirectCryptoOrBinance = Boolean(
     selectedGateway &&
       (selectedGateway.code === 'binance' ||
         selectedGateway.code === 'usdt_trc20' ||
         selectedGateway.code === 'usdt_bep20')
   );
 
+  const isShamCashGateway = Boolean(selectedGateway && selectedGateway.code === 'shamcash');
+
+  useEffect(() => {
+    if (isShamCashGateway && authToken) {
+      fetchMyKycStatus();
+    }
+  }, [isShamCashGateway, authToken, fetchMyKycStatus]);
+
+  // Live MacroDroid Webhook Auto-Match Polling for Pending ShamCash Top-Up
+  useEffect(() => {
+    if (!pendingShamCashReqId || !authToken) return;
+    let cancelled = false;
+    setShamCashPollElapsedSec(0);
+
+    const tickTimer = window.setInterval(() => {
+      setShamCashPollElapsedSec((s) => s + 1);
+    }, 1000);
+
+    const pollTimer = window.setInterval(async () => {
+      if (cancelled) return;
+      try {
+        const res = await fetch(
+          `/api/topups/${encodeURIComponent(pendingShamCashReqId)}/status`,
+          {
+            headers: { Authorization: `Bearer ${authToken}` },
+          }
+        );
+        if (!res.ok) return;
+        const data = await res.json();
+        const st = data.request?.status;
+        if (st === 'APPROVED') {
+          window.clearInterval(pollTimer);
+          window.clearInterval(tickTimer);
+          setPendingShamCashReqId(null);
+          setFeedback({
+            type: 'success',
+            text: `تم التحقق التلقائي من الحوالة (#${data.request.referenceId}) عبر شام كاش وإضافة $${Number(
+              data.request.equivalentUsd || 0
+            ).toFixed(2)} إلى محفظتك فوراً!`,
+          });
+          onShamCashAutoCredited?.(data.request, Number(data.walletUsd ?? walletUsd));
+        } else if (st === 'REJECTED') {
+          window.clearInterval(pollTimer);
+          window.clearInterval(tickTimer);
+          setPendingShamCashReqId(null);
+          setFeedback({
+            type: 'error',
+            text: `تم رفض طلب الشحن: ${data.request.rejectionReason || 'يرجى مراجعة بيانات الحوالة.'}`,
+          });
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    }, 3000);
+
+    const stopTimeout = window.setTimeout(() => {
+      window.clearInterval(pollTimer);
+      window.clearInterval(tickTimer);
+    }, 120000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(pollTimer);
+      window.clearInterval(tickTimer);
+      window.clearTimeout(stopTimeout);
+    };
+  }, [pendingShamCashReqId, authToken, onShamCashAutoCredited, walletUsd]);
+
   const isAutomatedGateway = Boolean(
     selectedGateway &&
-      (isInvoiceGateway || selectedGateway.isAutomated === true) &&
+      (isDirectCryptoOrBinance || selectedGateway.isAutomated === true) &&
       selectedGateway.code !== 'shamcash' &&
       selectedGateway.code !== 'syriatel'
   );
@@ -253,205 +389,205 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
   );
   const receiptIsRequired = Boolean(selectedGateway?.requireReceiptUpload);
 
-  const fetchActiveInvoiceForGateway = useCallback(
-    async (gwCode: AutomatedInvoiceGateway) => {
-      try {
-        const res = await fetch(
-          `/api/payments/invoice/active?gateway=${encodeURIComponent(gwCode)}`,
-          {
-            headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
-          }
-        );
-        if (!res.ok) return;
-        const data = await res.json();
-        setActiveInvoice(data.invoice || null);
-      } catch {
-        // ignore network hiccup
-      }
-    },
-    [authToken]
-  );
+  const directRecipientAddress = useMemo(() => {
+    if (!selectedGateway) return '';
+    const gwAddr = (selectedGateway.accountAddress || '').trim();
+    if (gwAddr) return gwAddr;
+    if (selectedGateway.code === 'binance') return (settings.binancePayId || '').trim();
+    if (selectedGateway.code === 'usdt_trc20') return (settings.binanceUsdtTrc20 || '').trim();
+    if (selectedGateway.code === 'usdt_bep20') return (settings.binanceUsdtBep20 || '').trim();
+    return '';
+  }, [selectedGateway, settings]);
 
-  useEffect(() => {
-    if (
-      selectedGateway &&
-      (selectedGateway.code === 'binance' ||
-        selectedGateway.code === 'usdt_trc20' ||
-        selectedGateway.code === 'usdt_bep20')
-    ) {
-      fetchActiveInvoiceForGateway(selectedGateway.code as AutomatedInvoiceGateway);
-    } else {
-      setActiveInvoice(null);
-    }
-  }, [selectedGateway?.code, fetchActiveInvoiceForGateway]);
-
-  // Live 1-second countdown ticker while an active invoice is open
-  useEffect(() => {
-    if (!activeInvoice || activeInvoice.status !== 'PENDING') return;
-    const timer = window.setInterval(() => {
-      setNowTick(Date.now());
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [activeInvoice]);
-
-  const invoiceRemainingSec = useMemo(() => {
-    if (!activeInvoice || activeInvoice.status !== 'PENDING') return 0;
-    return Math.max(0, Math.floor((activeInvoice.expiresAt - nowTick) / 1000));
-  }, [activeInvoice, nowTick]);
-
-  const formatCountdown = (totalSec: number) => {
-    const mins = Math.floor(totalSec / 60);
-    const secs = totalSec % 60;
-    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-  };
-
-  const handleCreateInvoice = async (e: React.FormEvent) => {
+  const handleDirectVerify = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedGateway || !isInvoiceGateway) return;
-    const num = Number(invoiceAmountInput);
-    if (!Number.isFinite(num) || num < 1 || num > 10000) {
-      setInvoiceFeedback({
+    if (!selectedGateway || !isDirectCryptoOrBinance) return;
+    if (!authToken) {
+      onRequireAuth?.();
+      return;
+    }
+
+    const cleanRef = directRefInput.trim();
+    const numAmount = Number(directAmountInput);
+    if (!Number.isFinite(numAmount) || numAmount < 0.5 || numAmount > 25000) {
+      setDirectFeedback({
         type: 'error',
-        text:
-          lang === 'tr'
-            ? 'Lütfen 1 ile 10.000 USDT arasında geçerli bir tutar girin.'
-            : lang === 'en'
-            ? 'Please enter a valid amount between 1 and 10,000 USDT.'
-            : 'يرجى إدخال مبلغ شحن صحيح بين 1 و 10,000 USDT.',
+        text: 'يرجى إدخال مبلغ صحيح بالدولار (بين 0.50 و 25,000 USDT).',
+      });
+      return;
+    }
+    if (selectedGateway.code === 'binance' && cleanRef.length < 4) {
+      setDirectFeedback({
+        type: 'error',
+        text: 'يرجى إدخال رمز العملية (Order ID / Transaction ID) من Binance Pay.',
+      });
+      return;
+    }
+    if (selectedGateway.code === 'usdt_trc20' && !/^[a-fA-F0-9]{64}$/.test(cleanRef)) {
+      setDirectFeedback({
+        type: 'error',
+        text: 'يرجى لصق رمز المعاملة (TxHash) الصحيح لشبكة TRC20 (64 محرفاً).',
+      });
+      return;
+    }
+    if (selectedGateway.code === 'usdt_bep20' && !/^0x[a-fA-F0-9]{64}$/.test(cleanRef)) {
+      setDirectFeedback({
+        type: 'error',
+        text: 'يرجى لصق رمز المعاملة (TxHash) الصحيح لشبكة BEP20 (يبدأ بـ 0x وطوله 66 محرفاً).',
       });
       return;
     }
 
-    setCreatingInvoice(true);
-    setInvoiceFeedback(null);
+    setVerifyingDirect(true);
+    setDirectFeedback(null);
     try {
-      const res = await fetch('/api/payments/invoice/create', {
+      const res = await fetch('/api/payments/direct-verify', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          Authorization: `Bearer ${authToken}`,
         },
         body: JSON.stringify({
           gateway: selectedGateway.code,
-          amountUsd: num,
+          referenceId: cleanRef,
+          amountUsd: numAmount,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setInvoiceFeedback({
+        setDirectFeedback({
           type: 'error',
-          text: data.error || 'تعذر إنشاء الإشعار المؤقت حالياً.',
-        });
-        return;
-      }
-      setActiveInvoice(data.invoice);
-      setInvoiceRefInput('');
-      setNowTick(Date.now());
-    } catch {
-      setInvoiceFeedback({
-        type: 'error',
-        text: 'تعذر الاتصال بالخادم لإنشاء الإشعار المؤقت.',
-      });
-    } finally {
-      setCreatingInvoice(false);
-    }
-  };
-
-  const handleCancelInvoice = async () => {
-    if (!activeInvoice) return;
-    setCancellingInvoice(true);
-    setInvoiceFeedback(null);
-    try {
-      await fetch(`/api/payments/invoice/${encodeURIComponent(activeInvoice.id)}/cancel`, {
-        method: 'POST',
-        headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
-      });
-      setActiveInvoice(null);
-      setInvoiceRefInput('');
-    } finally {
-      setCancellingInvoice(false);
-    }
-  };
-
-  const handleVerifyInvoice = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeInvoice) return;
-
-    const cleanRef = invoiceRefInput.trim();
-    if (activeInvoice.gateway === 'binance' && cleanRef.length < 6) {
-      setInvoiceFeedback({
-        type: 'error',
-        text:
-          lang === 'tr'
-            ? 'Lütfen Binance Pay işlem/sipariş numarasını (Order ID) yapıştırın.'
-            : lang === 'en'
-            ? 'Please paste the Binance Pay Order ID / Transaction ID.'
-            : 'يرجى لصق رمز العملية (Order ID / Transaction ID) من تطبيق Binance Pay.',
-      });
-      return;
-    }
-    if (activeInvoice.gateway === 'usdt_bep20' && !/^0x[a-fA-F0-9]{64}$/.test(cleanRef)) {
-      setInvoiceFeedback({
-        type: 'error',
-        text:
-          lang === 'tr'
-            ? 'Lütfen geçerli bir BEP20 TxHash girin (0x ile başlayan 66 karakter).'
-            : lang === 'en'
-            ? 'Please paste a valid BEP20 TxHash (starts with 0x, 66 characters).'
-            : 'يرجى لصق رمز المعاملة (TxHash) الصحيح لشبكة BEP20 (يبدأ بـ 0x وطوله 66 محرفاً).',
-      });
-      return;
-    }
-
-    setVerifyingInvoice(true);
-    setInvoiceFeedback(null);
-    try {
-      const res = await fetch(
-        `/api/payments/invoice/${encodeURIComponent(activeInvoice.id)}/verify`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-          },
-          body: JSON.stringify({
-            referenceId: cleanRef || undefined,
-            txHash: cleanRef || undefined,
-          }),
-        }
-      );
-      const data = await res.json();
-      if (!res.ok) {
-        if (data.code === 'INVOICE_EXPIRED') {
-          setActiveInvoice(null);
-        }
-        setInvoiceFeedback({
-          type: 'error',
-          text: data.error || 'لم يتم العثور على مطابقة بعد، حاول بعد ثوانٍ.',
+          text: data.error || 'تعذر التحقق من المعاملة حالياً، تأكد من رمز العملية.',
         });
         return;
       }
 
-      setActiveInvoice(null);
-      setInvoiceRefInput('');
-      setInvoiceFeedback({
+      setDirectRefInput('');
+      setDirectFeedback({
         type: 'success',
-        text: data.message || 'تم التحقق وشحن رصيدك فوراً بنجاح!',
+        text: data.message || 'تمت العملية بنجاح!',
       });
-      if (data.transaction && typeof data.walletUsd === 'number') {
+
+      if (data.pendingReview && data.topUp) {
+        onInvoicePaid?.({
+          transaction: {
+            id: data.topUp.id,
+            gateway: selectedGateway.code,
+            gatewayLabelAr: selectedGateway.nameAr,
+            referenceId: cleanRef,
+            amountOriginal: numAmount,
+            currencyOriginal: selectedGateway.currency,
+            creditedUsd: numAmount,
+            creditedSyp: Math.round(numAmount * (rates.usdToSypRate || 14800)),
+            status: 'PENDING',
+            note: data.message || 'بانتظار المراجعة السريعة من الإدارة',
+            createdAt: Date.now(),
+          },
+          walletUsd,
+          pendingReview: true,
+          message: data.message,
+        });
+      } else if (data.transaction && typeof data.walletUsd === 'number') {
         onInvoicePaid?.({
           transaction: data.transaction,
           walletUsd: data.walletUsd,
-          message: data.message || 'تم شحن الرصيد بنجاح!',
+          message: data.message || 'تم شحن الرصيد فوراً!',
         });
       }
     } catch {
-      setInvoiceFeedback({
+      setDirectFeedback({
         type: 'error',
-        text: 'تعذر الاتصال بخادم التحقق حالياً، يرجى المحاولة مرة أخرى.',
+        text: 'تعذر الاتصال بخادم التحقق، يرجى المحاولة مجدداً.',
       });
     } finally {
-      setVerifyingInvoice(false);
+      setVerifyingDirect(false);
+    }
+  };
+
+  const handleKycImagePick = async (
+    slot: 'front' | 'back' | 'selfie',
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!ALLOWED_IMAGE_MIME.includes(file.type)) {
+      setKycFeedback({ type: 'error', text: 'يرجى اختيار صورة بصيغة PNG أو JPG أو WEBP فقط.' });
+      return;
+    }
+    if (file.size > MAX_RECEIPT_RAW_BYTES) {
+      setKycFeedback({ type: 'error', text: 'حجم الصورة الأصلية يجب أن لا يتجاوز 10 ميغابايت.' });
+      return;
+    }
+    setKycUploadingSlot(slot);
+    setKycFeedback(null);
+    try {
+      const { dataUrl } = await compressReceiptImageToDataUrl(file);
+      if (slot === 'front') setKycFrontImg(dataUrl);
+      else if (slot === 'back') setKycBackImg(dataUrl);
+      else setKycSelfieImg(dataUrl);
+    } catch {
+      setKycFeedback({ type: 'error', text: 'تعذر معالجة الصورة، يرجى اختيار صورة واضحة أخرى.' });
+    } finally {
+      setKycUploadingSlot(null);
+    }
+  };
+
+  const handleSubmitKyc = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!authToken) {
+      onRequireAuth?.();
+      return;
+    }
+    if (kycFullName.trim().length < 3) {
+      setKycFeedback({ type: 'error', text: 'يرجى إدخال الاسم الكامل المطابق للهوية.' });
+      return;
+    }
+    if (kycDocNumber.trim().length < 4) {
+      setKycFeedback({ type: 'error', text: 'يرجى إدخال رقم الهوية الوطنية أو جواز السفر.' });
+      return;
+    }
+    if (!kycFrontImg || !kycBackImg || !kycSelfieImg) {
+      setKycFeedback({
+        type: 'error',
+        text: 'يرجى رفع الصور الثلاث المطلوبة: الوجه الأمامي للهوية، الوجه الخلفي، وسيلفي وأنت تحمل الهوية.',
+      });
+      return;
+    }
+
+    setKycSubmitting(true);
+    setKycFeedback(null);
+    try {
+      const res = await fetch('/api/kyc/submit', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          fullName: kycFullName.trim(),
+          documentNumber: kycDocNumber.trim(),
+          idFrontImageUrl: kycFrontImg,
+          idBackImageUrl: kycBackImg,
+          selfieWithIdImageUrl: kycSelfieImg,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setKycFeedback({ type: 'error', text: data.error || 'تعذر إرسال طلب توثيق الهوية.' });
+        return;
+      }
+      setKycStatusState('PENDING');
+      setKycRejectionReasonState(null);
+      onKycUpdated?.('PENDING', null);
+      setKycFeedback({
+        type: 'success',
+        text: data.message || 'تم إرسال وثائق الهوية للمراجعة، سيتم تفعيل شام كاش فور اعتمادها!',
+      });
+    } catch {
+      setKycFeedback({ type: 'error', text: 'تعذر الاتصال بالخادم، حاول مجدداً.' });
+    } finally {
+      setKycSubmitting(false);
     }
   };
 
@@ -468,7 +604,8 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
     setReceiptFileName('');
     setReceiptCompressionMeta(null);
     setFeedback(null);
-    setInvoiceFeedback(null);
+    setDirectFeedback(null);
+    setKycFeedback(null);
   };
 
   const handleReceiptPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -655,6 +792,14 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
         setReceiptDataUrl('');
         setReceiptFileName('');
         setReceiptCompressionMeta(null);
+        if (
+          selectedGateway.code === 'shamcash' &&
+          !res.isAutoVerified &&
+          res.topUp?.id &&
+          res.topUp.status === 'PENDING'
+        ) {
+          setPendingShamCashReqId(res.topUp.id);
+        }
       } else {
         setFeedback({ type: 'error', text: res.message });
       }
@@ -901,372 +1046,417 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
               </span>
             </div>
 
-            {/* AUTOMATED 2-STEP TEMPORARY EXACT-AMOUNT INVOICE FLOW (Binance Pay, USDT-TRC20, USDT-BEP20) */}
-            {isInvoiceGateway ? (
+            {/* DIRECT REAL CRYPTO & BINANCE PAY VERIFICATION (Zero Temporary Decimal Invoices) */}
+            {isDirectCryptoOrBinance ? (
               <div className="space-y-4">
-                {selectedGateway.code === 'binance' && settings.hasBinanceApiKeys === false && (
-                  <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-400/35 text-[11px] text-amber-200 flex items-start gap-2">
-                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                    <span>
-                      {lang === 'tr'
-                        ? 'Binance API anahtarları henüz sunucu ayarlarında tanımlanmamış. Yönetici anahtarları eklediğinde otomatik onay aktifleşecektir.'
-                        : lang === 'en'
-                        ? 'Binance API keys are not yet configured in server Secrets. Instant verification activates automatically once configured by the Admin.'
-                        : 'تنبيه: مفاتيح Binance API لم تُضف في إعدادات الخادم (Secrets) بعد. يمكنك تجربة توليد الإشعار المؤقت، وسيتفعّل التحقق التلقائي الفوري فور إضافة المفاتيح من المدير.'}
+                {!authToken && (
+                  <div className="p-3 rounded-xl bg-indigo-500/15 border border-indigo-400/35 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-slate-200 font-bold">
+                      يرجى تسجيل الدخول لإضافة الرصيد إلى محفظتك بعد التحويل.
                     </span>
+                    <button
+                      type="button"
+                      onClick={() => onRequireAuth?.()}
+                      className="px-3.5 py-1.5 rounded-lg bg-cyan-600 text-white font-black cursor-pointer"
+                    >
+                      تسجيل الدخول
+                    </button>
                   </div>
                 )}
 
-                {!activeInvoice || activeInvoice.gateway !== selectedGateway.code ? (
-                  /* STEP 1: Enter Amount & Generate 20-Minute Exact-Amount Temporary Invoice */
-                  <form onSubmit={handleCreateInvoice} className="space-y-4">
-                    <div className="p-3.5 rounded-2xl bg-indigo-500/10 border border-indigo-400/30 text-xs text-slate-200 space-y-1.5">
-                      <div className="font-black text-cyan-300 flex items-center gap-1.5">
-                        <Zap className="w-4 h-4" />
-                        <span>
-                          {lang === 'tr'
-                            ? 'Otomatik Geçici Fatura Nasıl Çalışır?'
-                            : lang === 'en'
-                            ? 'How the Instant Temporary Invoice Works:'
-                            : 'كيف يعمل نظام الإشعار المؤقت بالمبلغ الدقيق؟'}
-                        </span>
+                {selectedGateway.instructionsAr && (
+                  <div className="p-3 rounded-xl bg-indigo-500/10 border border-indigo-400/30 text-xs text-slate-200 leading-relaxed flex items-start gap-2">
+                    <FileText className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="text-[11px] font-extrabold text-cyan-300 mb-0.5">
+                        {t(lang, 'instructions')}:
                       </div>
-                      <ol className="list-decimal list-inside space-y-1 text-[11px] text-slate-300 leading-relaxed">
-                        <li>
-                          {lang === 'tr'
-                            ? 'Yüklemek istediğiniz tutarı girin; sistem 20 dakikalık benzersiz küsüratlı bir fatura (örn. 10.07 USDT) oluşturur.'
-                            : lang === 'en'
-                            ? 'Enter your desired amount — the system creates a 20-minute temporary invoice with a unique exact decimal (e.g., 10.07 USDT).'
-                            : 'أدخل المبلغ المطلوب؛ سيولّد النظام إشعاراً مؤقتاً لمدة 20 دقيقة بمبلغ دقيق وفريد (مثلاً 10.07 USDT).'}
-                        </li>
-                        <li>
-                          {selectedGateway.code === 'binance'
-                            ? lang === 'tr'
-                              ? 'Binance Pay üzerinden tam tutarı verilen ID’ye gönderin ve İşlem/Sipariş Numarasını (Order ID) kopyalayın.'
-                              : lang === 'en'
-                              ? 'Send the EXACT amount to the displayed Binance Pay ID and copy the Order ID / Transaction ID.'
-                              : 'حوّل المبلغ الدقيق بالضبط إلى Binance Pay ID الظاهر في الإشعار وانسخ رمز العملية (Order ID).'
-                            : lang === 'tr'
-                            ? 'Net tutarın tam olarak ulaşması için ağ komisyonunu dikkate alarak verilen cüzdan adresine gönderin.'
-                            : lang === 'en'
-                            ? 'Send USDT so the exact net received amount matches the invoice on-chain.'
-                            : 'حوّل المبلغ إلى عنوان المحفظة بحيث يصل صافي المبلغ مطابقاً تماماً لقيمة الإشعار.'}
-                        </li>
-                        <li>
-                          {lang === 'tr'
-                            ? 'İşlem kodunu yapıştırıp "Doğrula" butonuna basın; bakiyeniz anında hesabınıza tanımlanır.'
-                            : lang === 'en'
-                            ? 'Paste the reference / TxHash and click Verify — your exact amount is credited immediately.'
-                            : 'الصق رمز العملية / TxHash في الإشعار واضغط "تحقق وشحن فوراً" ليضاف الرصيد لمحفظتك مباشرة!'}
-                        </li>
-                      </ol>
+                      <p>{translateCms(selectedGateway.instructionsAr)}</p>
+                    </div>
+                  </div>
+                )}
+
+                {/* Real Receiving Address / Binance Pay ID + QR directly from DB */}
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center p-3.5 rounded-2xl bg-[#070A12] border border-white/10">
+                  <div className="sm:col-span-7 space-y-2.5">
+                    <div>
+                      <div className="text-[10px] text-slate-400 font-bold mb-1">
+                        {selectedGateway.code === 'binance'
+                          ? 'معرّف Binance Pay ID للاستلام:'
+                          : selectedGateway.code === 'usdt_trc20'
+                          ? 'عنوان محفظة USDT (شبكة TRON TRC20):'
+                          : 'عنوان محفظة USDT (شبكة BSC BEP20):'}
+                      </div>
+                      <div className="flex items-center gap-2 bg-[#0B0F1A] border border-white/10 rounded-xl px-3 py-2">
+                        <code className="text-xs font-mono text-cyan-300 break-all flex-1" dir="ltr">
+                          {directRecipientAddress || 'غير مضبوط بعد في لوحة الإدارة'}
+                        </code>
+                        {directRecipientAddress && (
+                          <button
+                            type="button"
+                            onClick={() => copyText('direct_addr', directRecipientAddress)}
+                            className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-bold text-white flex items-center gap-1 shrink-0 cursor-pointer"
+                          >
+                            {copiedKey === 'direct_addr' ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-400" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" />
+                            )}
+                            <span>{copiedKey === 'direct_addr' ? t(lang, 'copied') : t(lang, 'copy')}</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
 
-                    {/* Quick Amount Presets */}
-                    <div className="space-y-2">
-                      <label className="text-xs font-bold text-slate-300 block">
-                        {lang === 'tr'
-                          ? 'Yükleme Tutarı (USDT) *'
-                          : lang === 'en'
-                          ? 'Top-Up Amount (USDT) *'
-                          : 'أدخل مبلغ الشحن المطلوب (USDT) *'}
-                      </label>
-                      <div className="grid grid-cols-5 gap-1.5">
-                        {[5, 10, 25, 50, 100].map((preset) => (
-                          <button
-                            key={preset}
-                            type="button"
-                            onClick={() => setInvoiceAmountInput(String(preset))}
-                            className={`py-2 rounded-xl text-xs font-mono font-black border transition-all cursor-pointer ${
-                              Number(invoiceAmountInput) === preset
-                                ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
-                                : 'bg-[#070A12] border-white/10 text-slate-300 hover:border-cyan-500/40'
-                            }`}
-                          >
-                            ${preset}
-                          </button>
-                        ))}
+                    <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-200 leading-relaxed">
+                      {selectedGateway.code === 'binance'
+                        ? 'حوّل أي مبلغ تريده عبر Binance Pay إلى المعرّف أعلاه، ثم أدخل المبلغ ورمز العملية (Order ID) بالأسفل للتحقق والتأكيد.'
+                        : selectedGateway.code === 'usdt_trc20'
+                        ? 'حوّل المبلغ على شبكة TRC20 حصراً إلى العنوان أعلاه، ثم الصق رمز المعاملة (TxHash) للتحقق الفوري التلقائي.'
+                        : 'حوّل المبلغ على شبكة BEP20 حصراً إلى العنوان أعلاه، ثم الصق رمز المعاملة (TxHash) للتحقق الفوري التلقائي.'}
+                    </div>
+                  </div>
+
+                  <div className="sm:col-span-5 flex flex-col items-center justify-center gap-1.5">
+                    {selectedGateway.qrImageUrl ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLightboxImage({
+                            src: selectedGateway.qrImageUrl!,
+                            title: `${getCleanPaymentMethodName(selectedGateway.nameAr, lang)} — QR`,
+                          })
+                        }
+                        className="group relative bg-white p-2 rounded-xl border border-cyan-400/40 cursor-pointer overflow-hidden"
+                      >
+                        <img
+                          src={selectedGateway.qrImageUrl}
+                          alt="QR"
+                          className="w-28 h-28 object-contain rounded"
+                        />
+                      </button>
+                    ) : directRecipientAddress ? (
+                      <div className="bg-white p-2.5 rounded-xl border border-white/20">
+                        <QRCodeSVG
+                          value={selectedGateway.qrCodeText || directRecipientAddress}
+                          size={110}
+                        />
                       </div>
+                    ) : null}
+                    <span className="text-[10px] text-slate-400 font-bold">{t(lang, 'payment_qr')}</span>
+                  </div>
+                </div>
+
+                {/* Direct Transfer Verification Form */}
+                <form onSubmit={handleDirectVerify} className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-xs font-bold text-slate-300 block mb-1">
+                        المبلغ المحوّل (USDT / USD) *
+                      </label>
                       <input
                         type="number"
                         step="0.01"
-                        min="1"
-                        max="10000"
+                        min="0.5"
+                        max="25000"
                         required
-                        value={invoiceAmountInput}
-                        onChange={(e) => setInvoiceAmountInput(e.target.value)}
-                        placeholder="10"
+                        value={directAmountInput}
+                        onChange={(e) => setDirectAmountInput(e.target.value)}
                         dir="ltr"
-                        className="w-full px-3.5 py-2.5 text-sm font-mono font-bold rounded-xl bg-[#070A12] border border-white/15 text-white focus:outline-none focus:border-cyan-400"
+                        className="w-full px-3.5 py-2.5 text-xs sm:text-sm font-mono font-bold rounded-xl bg-[#070A12] border border-white/15 text-white focus:outline-none focus:border-cyan-400"
                       />
                     </div>
+                    <div>
+                      <label className="text-xs font-bold text-slate-300 block mb-1">
+                        {selectedGateway.code === 'binance'
+                          ? 'رمز العملية (Binance Order ID) *'
+                          : 'رمز المعاملة (TxHash) *'}
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={directRefInput}
+                        onChange={(e) => setDirectRefInput(e.target.value)}
+                        placeholder={
+                          selectedGateway.code === 'binance'
+                            ? 'Order ID (مثال: 3829104857...)'
+                            : selectedGateway.code === 'usdt_trc20'
+                            ? '64-char TxHash'
+                            : '0x...'
+                        }
+                        dir="ltr"
+                        className="w-full px-3.5 py-2.5 text-xs sm:text-sm font-mono rounded-xl bg-[#070A12] border border-cyan-500/35 text-white focus:outline-none focus:border-cyan-400"
+                      />
+                    </div>
+                  </div>
 
-                    {invoiceFeedback && (
+                  {directFeedback && (
+                    <div
+                      className={`p-3 rounded-xl border text-xs font-bold flex items-center gap-2 ${
+                        directFeedback.type === 'success'
+                          ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                          : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                      }`}
+                    >
+                      {directFeedback.type === 'success' ? (
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      ) : (
+                        <AlertCircle className="w-4 h-4 shrink-0" />
+                      )}
+                      <span>{directFeedback.text}</span>
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={verifyingDirect || !directRecipientAddress}
+                    className="w-full py-3 rounded-xl bg-gradient-to-l from-emerald-600 to-cyan-600 hover:from-emerald-500 hover:to-cyan-500 text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 shadow-lg transition-transform active:scale-[0.99] cursor-pointer disabled:opacity-50 btn-solid-white"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${verifyingDirect ? 'animate-spin' : ''}`} />
+                    <span>
+                      {verifyingDirect
+                        ? 'جاري التحقق الفوري...'
+                        : 'تحقق من الحوالة وشحن الرصيد الآن'}
+                    </span>
+                  </button>
+                </form>
+              </div>
+            ) : isShamCashGateway && (!authToken || !authUser) ? (
+              /* SHAMCASH LOGIN REQUIRED GATE */
+              <div className="p-6 rounded-2xl bg-[#070A12] border border-amber-500/35 text-center space-y-3">
+                <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-400/35 text-amber-300 flex items-center justify-center mx-auto">
+                  <Lock className="w-6 h-6" />
+                </div>
+                <h4 className="text-sm font-black text-white">
+                  الشحن عبر شام كاش يتطلب تسجيل الدخول وتوثيق الهوية
+                </h4>
+                <p className="text-xs text-slate-400 leading-relaxed max-w-md mx-auto">
+                  لحماية الحسابات وتفعيل التحقق التلقائي الفوري عبر شام كاش، يرجى تسجيل الدخول أولاً ثم إكمال توثيق الهوية (KYC).
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onRequireAuth?.()}
+                  className="px-6 py-2.5 rounded-xl bg-gradient-to-l from-indigo-600 to-cyan-600 text-white text-xs font-extrabold cursor-pointer btn-solid-white"
+                >
+                  تسجيل الدخول للمتابعة
+                </button>
+              </div>
+            ) : isShamCashGateway && kycStatusState !== 'APPROVED' ? (
+              /* SHAMCASH MANDATORY KYC IDENTITY VERIFICATION FORM */
+              <div className="space-y-4">
+                <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-400/40 flex items-start gap-2.5">
+                  <ShieldAlert className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+                  <div className="space-y-1 flex-1">
+                    <div className="text-xs sm:text-sm font-black text-amber-200">
+                      توثيق الهوية (KYC) إلزامي قبل استخدام شام كاش
+                    </div>
+                    <p className="text-[11px] text-slate-300 leading-relaxed">
+                      بوابة شام كاش التلقائية مخصّصة للحسابات الموثّقة فقط. ارفع صورة الهوية من الأمام والخلف مع صورة سيلفي واضحة وأنت تحمل الهوية لتفعيل الشحن الفوري.
+                    </p>
+                  </div>
+                </div>
+
+                {kycStatusState === 'PENDING' ? (
+                  <div className="p-5 rounded-2xl bg-[#070A12] border border-cyan-500/40 text-center space-y-3 flex flex-col items-center">
+                    <WaitingSignalOrb size="md" tone="amber" />
+                    <h4 className="text-sm font-black text-white">
+                      طلب توثيق هويتك قيد المراجعة الآن
+                    </h4>
+                    <p className="text-xs text-slate-300 leading-relaxed max-w-md mx-auto">
+                      استلمت الإدارة صور الهوية الخاصة بك وتقوم بمراجعتها. ستصلك إشعار فوري داخل حسابك بمجرد الموافقة لتتمكن من الشحن عبر شام كاش تلقائياً.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={fetchMyKycStatus}
+                      disabled={kycRefreshing}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-cyan-300 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${kycRefreshing ? 'animate-spin' : ''}`} />
+                      <span>تحديث حالة التوثيق</span>
+                    </button>
+                  </div>
+                ) : (
+                  <form onSubmit={handleSubmitKyc} className="space-y-3.5">
+                    {kycStatusState === 'REJECTED' && (
+                      <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/45 text-rose-200 text-xs font-bold flex items-start gap-2">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
+                        <div>
+                          <div>تم رفض طلب التوثيق السابق:</div>
+                          <div className="text-rose-300 mt-0.5">
+                            {kycRejectionReasonState || 'الصور غير واضحة، يرجى إعادة إرسال صور واضحة.'}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="text-xs font-bold text-slate-300 block mb-1">
+                          الاسم الكامل المطابق للهوية *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          minLength={3}
+                          value={kycFullName}
+                          onChange={(e) => setKycFullName(e.target.value)}
+                          placeholder="الاسم الثلاثي كما في الهوية"
+                          className="w-full px-3.5 py-2.5 text-xs rounded-xl bg-[#070A12] border border-white/10 text-white focus:outline-none focus:border-cyan-400"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs font-bold text-slate-300 block mb-1">
+                          رقم الهوية / جواز السفر *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          minLength={4}
+                          value={kycDocNumber}
+                          onChange={(e) => setKycDocNumber(e.target.value)}
+                          placeholder="الرقم الوطني أو رقم الجواز"
+                          dir="ltr"
+                          className="w-full px-3.5 py-2.5 text-xs font-mono rounded-xl bg-[#070A12] border border-white/10 text-white focus:outline-none focus:border-cyan-400"
+                        />
+                      </div>
+                    </div>
+
+                    {/* 3 Required KYC Photo Uploads */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      {[
+                        {
+                          slot: 'front' as const,
+                          title: '1. الوجه الأمامي للهوية *',
+                          hint: 'صورة واضحة لوجه البطاقة',
+                          value: kycFrontImg,
+                          icon: IdCard,
+                        },
+                        {
+                          slot: 'back' as const,
+                          title: '2. الوجه الخلفي للهوية *',
+                          hint: 'صورة واضحة لظهر البطاقة',
+                          value: kycBackImg,
+                          icon: IdCard,
+                        },
+                        {
+                          slot: 'selfie' as const,
+                          title: '3. سيلفي مع الهوية *',
+                          hint: 'وجهك واضحاً وأنت تحمل الهوية',
+                          value: kycSelfieImg,
+                          icon: Camera,
+                        },
+                      ].map((item) => {
+                        const Icon = item.icon;
+                        const isLoadingSlot = kycUploadingSlot === item.slot;
+                        return (
+                          <div
+                            key={item.slot}
+                            className="p-3 rounded-xl bg-[#070A12] border border-white/10 flex flex-col justify-between gap-2"
+                          >
+                            <div>
+                              <div className="text-[11px] font-extrabold text-white flex items-center gap-1.5">
+                                <Icon className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                                <span>{item.title}</span>
+                              </div>
+                              <div className="text-[10px] text-slate-400 mt-0.5">{item.hint}</div>
+                            </div>
+
+                            {item.value ? (
+                              <div className="relative rounded-lg overflow-hidden border border-emerald-500/40 bg-black">
+                                <img
+                                  src={item.value}
+                                  alt={item.title}
+                                  onClick={() =>
+                                    setLightboxImage({ src: item.value, title: item.title })
+                                  }
+                                  className="w-full h-24 object-cover cursor-pointer"
+                                />
+                                <label className="block text-center py-1 bg-white/10 hover:bg-white/20 text-[10px] font-bold text-cyan-300 cursor-pointer">
+                                  تغيير الصورة
+                                  <input
+                                    type="file"
+                                    accept="image/png,image/jpeg,image/webp"
+                                    className="hidden"
+                                    onChange={(e) => handleKycImagePick(item.slot, e)}
+                                  />
+                                </label>
+                              </div>
+                            ) : (
+                              <label className="py-5 px-2 rounded-lg border-2 border-dashed border-cyan-500/35 hover:border-cyan-400 bg-[#0B0F1A] flex flex-col items-center justify-center gap-1 text-center cursor-pointer">
+                                <Upload className="w-4 h-4 text-cyan-400" />
+                                <span className="text-[11px] font-bold text-slate-200">
+                                  {isLoadingSlot ? 'جاري الضغط...' : 'اختيار / التقاط'}
+                                </span>
+                                <input
+                                  type="file"
+                                  accept="image/png,image/jpeg,image/webp"
+                                  className="hidden"
+                                  onChange={(e) => handleKycImagePick(item.slot, e)}
+                                />
+                              </label>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {kycFeedback && (
                       <div
                         className={`p-3 rounded-xl border text-xs font-bold flex items-center gap-2 ${
-                          invoiceFeedback.type === 'success'
+                          kycFeedback.type === 'success'
                             ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
                             : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
                         }`}
                       >
-                        {invoiceFeedback.type === 'success' ? (
+                        {kycFeedback.type === 'success' ? (
                           <CheckCircle2 className="w-4 h-4 shrink-0" />
                         ) : (
                           <AlertCircle className="w-4 h-4 shrink-0" />
                         )}
-                        <span>{invoiceFeedback.text}</span>
+                        <span>{kycFeedback.text}</span>
                       </div>
                     )}
 
                     <button
                       type="submit"
-                      disabled={creatingInvoice}
-                      className="w-full py-3 rounded-xl bg-gradient-to-l from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 shadow-lg transition-transform active:scale-[0.99] cursor-pointer disabled:opacity-50 btn-solid-white"
+                      disabled={kycSubmitting || kycUploadingSlot !== null}
+                      className="w-full py-3 rounded-xl bg-gradient-to-l from-emerald-600 to-cyan-600 hover:from-emerald-500 hover:to-cyan-500 text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 shadow-lg cursor-pointer disabled:opacity-50 btn-solid-white"
                     >
-                      <Timer className="w-4 h-4" />
+                      <BadgeCheck className="w-4 h-4" />
                       <span>
-                        {creatingInvoice
-                          ? '...'
-                          : lang === 'tr'
-                          ? 'Geçici Ödeme Faturası Oluştur (20 Dakika)'
-                          : lang === 'en'
-                          ? 'Generate Temporary Payment Invoice (20 Min)'
-                          : 'إنشاء إشعار شحن مؤقت بالمبلغ الدقيق (20 دقيقة)'}
+                        {kycSubmitting
+                          ? 'جاري إرسال ملف التوثيق...'
+                          : 'إرسال الهوية وتفعيل الدفع عبر شام كاش'}
                       </span>
                     </button>
                   </form>
-                ) : (
-                  /* STEP 2: Active Waiting Temporary Invoice with Countdown & Exact-Amount Strict Warning */
-                  <div className="space-y-4">
-                    {/* Header: Invoice ID + Live Countdown */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-2xl bg-[#070A12] border border-cyan-500/35">
-                      <div className="flex items-center gap-2">
-                        <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse" />
-                        <span className="text-xs font-black text-white">
-                          {lang === 'tr'
-                            ? 'Aktif Geçici Fatura'
-                            : lang === 'en'
-                            ? 'Active Temporary Invoice'
-                            : 'إشعار شحن مؤقت بانتظار التحويل'}
-                        </span>
-                        <code className="px-2 py-0.5 rounded bg-white/10 text-[11px] font-mono text-cyan-300">
-                          {activeInvoice.id}
-                        </code>
-                      </div>
-
-                      <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-300 font-mono text-xs font-black">
-                        <Clock className="w-3.5 h-3.5" />
-                        <span dir="ltr">
-                          {invoiceRemainingSec > 0 ? formatCountdown(invoiceRemainingSec) : '00:00'}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* STRICT EXACT-AMOUNT WARNING BANNER */}
-                    <div className="p-3.5 rounded-2xl bg-rose-500/15 border-2 border-rose-500/50 text-rose-100 space-y-1">
-                      <div className="flex items-center gap-2 text-xs font-black text-rose-300">
-                        <AlertTriangle className="w-4 h-4 shrink-0" />
-                        <span>
-                          {lang === 'tr'
-                            ? 'KRİTİK UYARI: TAM TUTAR EŞLEŞMESİ ZORUNLUDUR!'
-                            : lang === 'en'
-                            ? 'STRICT WARNING: EXACT AMOUNT MATCH REQUIRED!'
-                            : 'تحذير صارم: يجب تطابق المبلغ المحوّل بدقة متناهية!'}
-                        </span>
-                      </div>
-                      <p className="text-[11px] leading-relaxed text-rose-100/95">
-                        {activeInvoice.gateway === 'binance'
-                          ? lang === 'tr'
-                            ? `Lütfen Binance Pay üzerinden TAM OLARAK ${activeInvoice.exactAmountUsd.toFixed(2)} USDT gönderin (ne eksik ne fazla). Farklı bir tutar gönderilirse otomatik doğrulama başarısız olur.`
-                            : lang === 'en'
-                            ? `Send EXACTLY ${activeInvoice.exactAmountUsd.toFixed(2)} USDT via Binance Pay (not a single cent more or less). The full ${activeInvoice.exactAmountUsd.toFixed(2)} USDT will be credited to your wallet.`
-                            : `يجب تحويل مبلغ ${activeInvoice.exactAmountUsd.toFixed(2)} USDT بالضبط (مع الفواصل العشرية كما هي، دون زيادة أو نقصان سنت واحد). سيتم إضافة كامل المبلغ (${activeInvoice.exactAmountUsd.toFixed(2)} USD) إلى رصيدك فور التحقق.`
-                          : lang === 'tr'
-                          ? `Ağ kesintisi sonrası cüzdanımıza ulaşan NET tutar TAM OLARAK ${activeInvoice.exactAmountUsd.toFixed(2)} USDT olmalıdır.`
-                          : lang === 'en'
-                          ? `The NET received amount after network fees must equal EXACTLY ${activeInvoice.exactAmountUsd.toFixed(2)} USDT so our blockchain verifier credits your wallet automatically.`
-                          : `يجب أن يصل صافي المبلغ بعد رسوم الشبكة إلى محفظتنا بقيمة ${activeInvoice.exactAmountUsd.toFixed(2)} USDT بالضبط لكي يتعرف عليه نظام البلوكشين ويشحن رصيدك فوراً.`}
-                      </p>
-                    </div>
-
-                    {/* Exact Amount + Recipient Address + QR */}
-                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center p-3.5 rounded-2xl bg-[#070A12] border border-white/10">
-                      <div className="sm:col-span-7 space-y-3">
-                        {/* Exact Amount Copy Card */}
-                        <div>
-                          <div className="text-[10px] text-amber-300 font-bold mb-1">
-                            {lang === 'tr'
-                              ? 'Gönderilecek Tam Tutar (USDT):'
-                              : lang === 'en'
-                              ? 'Exact Amount to Send (USDT):'
-                              : 'المبلغ الدقيق المطلوب تحويله (انسخه كما هو):'}
-                          </div>
-                          <div className="flex items-center gap-2 bg-amber-500/10 border border-amber-400/45 rounded-xl px-3 py-2">
-                            <code
-                              className="text-lg font-mono font-black text-amber-300 flex-1"
-                              dir="ltr"
-                            >
-                              {activeInvoice.exactAmountUsd.toFixed(2)} USDT
-                            </code>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                copyText('exact_amt', activeInvoice.exactAmountUsd.toFixed(2))
-                              }
-                              className="px-2.5 py-1.5 rounded-lg bg-amber-500/25 hover:bg-amber-500/35 text-[11px] font-black text-amber-100 flex items-center gap-1 shrink-0 cursor-pointer"
-                            >
-                              {copiedKey === 'exact_amt' ? (
-                                <Check className="w-3.5 h-3.5 text-emerald-300" />
-                              ) : (
-                                <Copy className="w-3.5 h-3.5" />
-                              )}
-                              <span>
-                                {copiedKey === 'exact_amt' ? t(lang, 'copied') : t(lang, 'copy')}
-                              </span>
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* Recipient Address / Binance Pay ID Copy Card */}
-                        <div>
-                          <div className="text-[10px] text-slate-400 font-bold mb-1">
-                            {translateCms(activeInvoice.recipientLabelAr)}:
-                          </div>
-                          <div className="flex items-center gap-2 bg-[#0B0F1A] border border-white/10 rounded-xl px-3 py-2">
-                            <code
-                              className="text-xs font-mono text-cyan-300 break-all flex-1"
-                              dir="ltr"
-                            >
-                              {activeInvoice.recipientAddress}
-                            </code>
-                            <button
-                              type="button"
-                              onClick={() => copyText('inv_addr', activeInvoice.recipientAddress)}
-                              className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-bold text-white flex items-center gap-1 shrink-0 cursor-pointer"
-                            >
-                              {copiedKey === 'inv_addr' ? (
-                                <Check className="w-3.5 h-3.5 text-emerald-400" />
-                              ) : (
-                                <Copy className="w-3.5 h-3.5" />
-                              )}
-                              <span>
-                                {copiedKey === 'inv_addr' ? t(lang, 'copied') : t(lang, 'copy')}
-                              </span>
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="sm:col-span-5 flex flex-col items-center justify-center gap-1.5">
-                        <div className="bg-white p-2.5 rounded-xl border border-white/20">
-                          <QRCodeSVG value={activeInvoice.recipientAddress} size={116} />
-                        </div>
-                        <span className="text-[10px] text-slate-400 font-bold text-center">
-                          {activeInvoice.networkLabel}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Verification Form: Paste Order ID / TxHash */}
-                    <form onSubmit={handleVerifyInvoice} className="space-y-3">
-                      <div>
-                        <label className="text-xs font-bold text-slate-200 block mb-1">
-                          {activeInvoice.gateway === 'binance'
-                            ? lang === 'tr'
-                              ? 'Binance Pay Sipariş / İşlem Kodu (Order ID / Transaction ID) *'
-                              : lang === 'en'
-                              ? 'Binance Pay Order ID / Transaction ID *'
-                              : 'الصق رمز العملية من Binance Pay (Order ID / Transaction ID) *'
-                            : activeInvoice.gateway === 'usdt_trc20'
-                            ? lang === 'tr'
-                              ? 'TRON İşlem Kodu (TxHash — opsiyonel, boş bırakırsanız ağ otomatik taranır)'
-                              : lang === 'en'
-                              ? 'TRON Transaction Hash (TxHash — optional, leave blank for automatic scan)'
-                              : 'رمز المعاملة على شبكة TRON (TxHash — اختياري، أو اتركه فارغاً للفحص التلقائي عبر البلوكشين)'
-                            : lang === 'tr'
-                            ? 'BEP20 İşlem Kodu (TxHash — 0x ile başlayan 66 karakter) *'
-                            : lang === 'en'
-                            ? 'BSC BEP20 Transaction Hash (TxHash — starts with 0x) *'
-                            : 'الصق رمز المعاملة على شبكة BEP20 (TxHash يبدأ بـ 0x) *'}
-                        </label>
-                        <input
-                          type="text"
-                          required={activeInvoice.gateway !== 'usdt_trc20'}
-                          value={invoiceRefInput}
-                          onChange={(e) => setInvoiceRefInput(e.target.value)}
-                          placeholder={
-                            activeInvoice.gateway === 'binance'
-                              ? 'Example: 382910485719283746'
-                              : activeInvoice.gateway === 'usdt_trc20'
-                              ? '64-hex TRON TxHash (optional for auto-scan)'
-                              : '0x...'
-                          }
-                          dir="ltr"
-                          className="w-full px-3.5 py-2.5 text-xs sm:text-sm font-mono rounded-xl bg-[#070A12] border border-cyan-500/35 text-white focus:outline-none focus:border-cyan-400"
-                        />
-                      </div>
-
-                      {invoiceFeedback && (
-                        <div
-                          className={`p-3 rounded-xl border text-xs font-bold flex items-center gap-2 ${
-                            invoiceFeedback.type === 'success'
-                              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                              : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
-                          }`}
-                        >
-                          {invoiceFeedback.type === 'success' ? (
-                            <CheckCircle2 className="w-4 h-4 shrink-0" />
-                          ) : (
-                            <AlertCircle className="w-4 h-4 shrink-0" />
-                          )}
-                          <span>{invoiceFeedback.text}</span>
-                        </div>
-                      )}
-
-                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                        <button
-                          type="submit"
-                          disabled={verifyingInvoice || invoiceRemainingSec === 0}
-                          className="flex-1 py-3 rounded-xl bg-gradient-to-l from-emerald-600 to-cyan-600 hover:from-emerald-500 hover:to-cyan-500 text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 shadow-lg transition-transform active:scale-[0.99] cursor-pointer disabled:opacity-50 btn-solid-white"
-                        >
-                          <RefreshCw
-                            className={`w-4 h-4 ${verifyingInvoice ? 'animate-spin' : ''}`}
-                          />
-                          <span>
-                            {verifyingInvoice
-                              ? lang === 'tr'
-                                ? 'Doğrulanıyor...'
-                                : lang === 'en'
-                                ? 'Verifying Live...'
-                                : 'جاري التحقق المباشر...'
-                              : lang === 'tr'
-                              ? 'Ödemeyi Doğrula ve Bakiyeyi Yükle'
-                              : lang === 'en'
-                              ? 'Verify Transfer & Credit Instantly'
-                              : 'تحقق من الحوالة وشحن الرصيد فوراً'}
-                          </span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={handleCancelInvoice}
-                          disabled={cancellingInvoice || verifyingInvoice}
-                          className="px-4 py-3 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-300 text-xs font-extrabold cursor-pointer disabled:opacity-50"
-                        >
-                          {lang === 'tr'
-                            ? 'İptal Et'
-                            : lang === 'en'
-                            ? 'Cancel Invoice'
-                            : 'إلغاء الإشعار'}
-                        </button>
-                      </div>
-                    </form>
-                  </div>
                 )}
               </div>
             ) : (
-              /* MANUAL GATEWAYS FLOW (ShamCash, Syriatel Cash & Custom Admin Gateways) */
+              /* STANDARD & VERIFIED SHAMCASH MACRODROID-AUTO GATEWAYS FLOW */
               <>
+                {isShamCashGateway && (
+                  <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 text-xs flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 font-bold">
+                      <BadgeCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <span>هويتك موثّقة ✓ — التحقق التلقائي الفوري من الحوالات مفعّل</span>
+                    </div>
+                    <span className="px-2 py-0.5 rounded bg-emerald-500/25 text-emerald-200 text-[10px] font-black">
+                      شام كاش التلقائي
+                    </span>
+                  </div>
+                )}
+
+                {pendingShamCashReqId && (
+                  <div className="p-3.5 rounded-xl bg-cyan-500/15 border border-cyan-400/40 text-cyan-200 text-xs flex items-center justify-between gap-2">
+                    <WaitingSignalOrb
+                      size="sm"
+                      tone="cyan"
+                      label="جاري انتظار تأكيد الحوالة تلقائياً من شام كاش..."
+                      sublabel={`سيضاف الرصيد فوراً خلال ثوانٍ فور وصول إشعار الحوالة (${shamCashPollElapsedSec}s)`}
+                    />
+                  </div>
+                )}
                 {/* Instructions Banner */}
                 {selectedGateway.instructionsAr && (
                   <div className="p-3 rounded-xl bg-indigo-500/10 border border-indigo-400/30 text-xs text-slate-200 leading-relaxed flex items-start gap-2">

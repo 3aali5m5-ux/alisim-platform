@@ -53,10 +53,10 @@ export const SupabaseSqlHubModal: React.FC<SupabaseSqlHubModalProps> = ({
             </div>
             <div>
               <h2 className="text-base sm:text-lg font-black text-white">
-                مركز أكواد وتحديثات قاعدة بيانات Supabase (Versioned SQL Migration Hub)
+                مركز أكواد وتحديثات قاعدة البيانات السحابية (SQL Migration Hub)
               </h2>
               <p className="text-xs text-slate-400">
-                أكواد PostgreSQL مقسمة إلى إصدارات متسلسلة (v1.0 إلى v1.4) لنسخها وتشغيلها في Supabase SQL Editor
+                أكواد PostgreSQL مقسمة إلى إصدارات متسلسلة (v1.0 إلى v1.4) لنسخها وتشغيلها في محرر SQL
               </p>
             </div>
           </div>
@@ -95,11 +95,11 @@ export const SupabaseSqlHubModal: React.FC<SupabaseSqlHubModalProps> = ({
           <div className="flex items-center gap-2 text-slate-300 font-bold">
             <Terminal className="w-4 h-4 text-cyan-400" />
             <span>
-              حالة تطبيق الحزم في مشروعك على Supabase: {completedCount} من أصل {SUPABASE_SQL_PATCHES.length} مكتمل
+              حالة تطبيق الحزم في قاعدة البيانات: {completedCount} من أصل {SUPABASE_SQL_PATCHES.length} مكتمل
             </span>
           </div>
           <span className="text-[11px] text-cyan-400 font-mono">
-            Supabase PostgreSQL + RLS Ready
+            PostgreSQL + RLS Ready
           </span>
         </div>
 
@@ -138,7 +138,7 @@ export const SupabaseSqlHubModal: React.FC<SupabaseSqlHubModalProps> = ({
                     {isDone ? (
                       <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 text-xs font-extrabold">
                         <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                        <span>تم التنفيذ في Supabase ✅</span>
+                        <span>تم التنفيذ ✅</span>
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/50 text-amber-300 text-xs font-extrabold animate-pulse">
@@ -208,7 +208,7 @@ export const SupabaseSqlHubModal: React.FC<SupabaseSqlHubModalProps> = ({
                       onChange={() => onTogglePatchCompleted(patch.version)}
                       className="w-4 h-4 rounded accent-emerald-500 cursor-pointer"
                     />
-                    <span>تأكيد: تم التنفيذ في Supabase ✅ (حفظ حالة هذا التحديث)</span>
+                    <span>تأكيد: تم التنفيذ في قاعدة البيانات ✅ (حفظ حالة هذا التحديث)</span>
                   </label>
                 </div>
               </div>

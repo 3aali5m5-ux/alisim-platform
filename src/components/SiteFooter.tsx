@@ -54,7 +54,7 @@ export const SiteFooter: React.FC<SiteFooterProps> = ({
               <img
                 src={platformLogoUrl || './pwa-192x192.png'}
                 alt={platformName || 'alisim'}
-                className="w-11 h-11 rounded-xl object-cover border border-cyan-400/35 shadow-md shrink-0"
+                className="w-11 h-11 object-contain drop-shadow-[0_4px_10px_rgba(34,211,238,0.28)] shrink-0"
               />
               <div>
                 <h3 className="text-sm sm:text-base font-black text-white leading-tight">

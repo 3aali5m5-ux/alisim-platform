@@ -15,15 +15,33 @@ if (typeof window !== 'undefined') {
     host.endsWith('.netlify.app') ||
     host.endsWith('.vercel.app');
 
-  if (isStaticPagesHost) {
-    const originalFetch = window.fetch.bind(window);
-    window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
-      if (typeof input === 'string' && input.startsWith('/api/')) {
-        const edgePath = input.slice(4); // '/api/bootstrap' -> '/bootstrap'
-        return originalFetch(`${SUPABASE_EDGE_API_BASE}${edgePath}`, init);
+  const originalFetch = window.fetch.bind(window);
+  const wrappedFetch: typeof window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+    if (typeof input === 'string' && input.startsWith('/api/')) {
+      const targetUrl = isStaticPagesHost
+        ? `${SUPABASE_EDGE_API_BASE}${input.slice(4)}`
+        : input;
+      const mergedHeaders = new Headers(init?.headers || undefined);
+      if (!mergedHeaders.has('X-Requested-With')) {
+        mergedHeaders.set('X-Requested-With', 'alisim');
       }
-      return originalFetch(input, init);
-    };
+      return originalFetch(targetUrl, {
+        ...init,
+        credentials: init?.credentials || 'include',
+        headers: mergedHeaders,
+      });
+    }
+    return originalFetch(input, init);
+  };
+
+  try {
+    Object.defineProperty(window, 'fetch', {
+      value: wrappedFetch,
+      configurable: true,
+      writable: true,
+    });
+  } catch {
+    // Ignore if host environment marks window.fetch as non-configurable
   }
 }
 

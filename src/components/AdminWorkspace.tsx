@@ -85,6 +85,8 @@ import {
   SecurityPolicyConfig,
   FraudEventEntry,
   UserRiskProfile,
+  KycVerificationRecord,
+  ShamCashTransferLogItem,
 } from '../types';
 import { SupabaseSqlHubModal } from './SupabaseSqlHubModal';
 import { AdminPagination } from './AdminPagination';
@@ -139,6 +141,7 @@ type AdminSectionId =
   | 'orders'
   | 'pricing'
   | 'payments'
+  | 'kyc'
   | 'vouchers'
   | 'audit'
   | 'cms_esim'
@@ -208,7 +211,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [activeSection, setActiveSection] = useState<AdminSectionId>('analytics');
 
   useEffect(() => {
-    const moderatorAllowed: AdminSectionId[] = ['analytics', 'support', 'orders', 'payments'];
+    const moderatorAllowed: AdminSectionId[] = ['analytics', 'support', 'orders', 'payments', 'kyc'];
     if (!isSuperAdmin && !moderatorAllowed.includes(activeSection)) {
       setActiveSection('analytics');
     }
@@ -231,6 +234,20 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [resellersPage, setResellersPage] = useState(1);
   const [riskPage, setRiskPage] = useState(1);
   const [fraudPage, setFraudPage] = useState(1);
+  const [kycPage, setKycPage] = useState(1);
+
+  // KYC Verifications & ShamCash MacroDroid Automation state
+  const [kycRecords, setKycRecords] = useState<KycVerificationRecord[]>([]);
+  const [loadingKyc, setLoadingKyc] = useState(false);
+  const [kycFilter, setKycFilter] = useState<'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED'>('PENDING');
+  const [kycRejectReasonById, setKycRejectReasonById] = useState<Record<string, string>>({});
+  const [reviewingKycUserId, setReviewingKycUserId] = useState<string | null>(null);
+  const [shamCashTransfers, setShamCashTransfers] = useState<ShamCashTransferLogItem[]>([]);
+  const [loadingShamCashTransfers, setLoadingShamCashTransfers] = useState(false);
+  const [shamCashEnvConfigured, setShamCashEnvConfigured] = useState(false);
+  const [shamCashKvConfigured, setShamCashKvConfigured] = useState(false);
+  const [shamCashSecretInput, setShamCashSecretInput] = useState('');
+  const [savingShamCashSecret, setSavingShamCashSecret] = useState(false);
 
   // Resellers & Distributors Program state (Super Admin only)
   const [resellerCfg, setResellerCfg] = useState<ResellerProgramConfig>({
@@ -397,7 +414,9 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     reader.onload = () => {
       if (typeof reader.result === 'string') {
         onUpdateCmsConfig({ ...cmsConfig, siteLogoUrl: reader.result });
-        showSavedFeedback('تم تحديث شعار الموقع والتطبيق بنجاح.');
+        showSavedFeedback(
+          'تم اختيار الشعار الجديد وتطبيقه على الإشعارات والتطبيق. اضغط على زر الحفظ لتثبيته في قاعدة البيانات.'
+        );
       }
     };
     reader.readAsDataURL(file);
@@ -677,16 +696,135 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     fetchSecurityData();
   };
 
+  const fetchKycRecords = async () => {
+    if (!authToken) return;
+    setLoadingKyc(true);
+    try {
+      const res = await fetch('/api/admin/kyc', {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setKycRecords(Array.isArray(data.records) ? data.records : []);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setLoadingKyc(false);
+    }
+  };
+
+  const fetchShamCashTransfers = async () => {
+    if (!authToken) return;
+    setLoadingShamCashTransfers(true);
+    try {
+      const res = await fetch('/api/admin/shamcash-transfers', {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setShamCashTransfers(Array.isArray(data.transfers) ? data.transfers : []);
+        setShamCashEnvConfigured(Boolean(data.envSecretConfigured));
+        setShamCashKvConfigured(Boolean(data.kvSecretConfigured));
+      }
+    } catch {
+      // ignore
+    } finally {
+      setLoadingShamCashTransfers(false);
+    }
+  };
+
+  const handleSaveShamCashSecret = async () => {
+    if (!authToken || !isSuperAdmin) return;
+    const sec = shamCashSecretInput.trim();
+    if (sec.length < 8) {
+      showSavedFeedback('مفتاح أمان الـ Webhook يجب أن يكون 8 محارف على الأقل.');
+      return;
+    }
+    setSavingShamCashSecret(true);
+    try {
+      const res = await fetch('/api/admin/shamcash-webhook-secret', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ secret: sec }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showSavedFeedback(data.error || 'تعذر حفظ مفتاح Webhook.');
+        return;
+      }
+      setShamCashSecretInput('');
+      setShamCashKvConfigured(true);
+      showSavedFeedback(data.message || 'تم حفظ مفتاح Webhook بنجاح!');
+      fetchShamCashTransfers();
+    } finally {
+      setSavingShamCashSecret(false);
+    }
+  };
+
+  const handleReviewKyc = async (userId: string, action: 'APPROVE' | 'REJECT') => {
+    if (!authToken) return;
+    setReviewingKycUserId(userId);
+    try {
+      const reason = (kycRejectReasonById[userId] || '').trim() || 'الصور غير واضحة، يرجى إعادة الإرسال';
+      const res = await fetch(`/api/admin/kyc/${encodeURIComponent(userId)}/review`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ action, rejectionReason: reason }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showSavedFeedback(data.error || 'تعذر تنفيذ مراجعة الهوية.');
+        return;
+      }
+      if (data.record) {
+        setKycRecords((prev) => prev.map((r) => (r.userId === userId ? data.record : r)));
+      }
+      onUpdateManagedUsers(
+        managedUsers.map((u) =>
+          u.id === userId
+            ? {
+                ...u,
+                kycStatus: action === 'APPROVE' ? 'APPROVED' : 'REJECTED',
+                kycRejectionReason: action === 'REJECT' ? reason : null,
+              }
+            : u
+        )
+      );
+      showSavedFeedback(
+        action === 'APPROVE'
+          ? 'تم توثيق هوية المستخدم وتفعيل الدفع عبر شام كاش لحسابه ✓'
+          : 'تم رفض طلب التوثيق وإشعار المستخدم بالسبب.'
+      );
+    } finally {
+      setReviewingKycUserId(null);
+    }
+  };
+
   useEffect(() => {
-    if (isSuperAdmin && authToken) {
-      fetchResellersData();
-      fetchSecurityData();
+    if (authToken) {
+      fetchKycRecords();
+      if (isSuperAdmin) {
+        fetchResellersData();
+        fetchSecurityData();
+        fetchShamCashTransfers();
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isSuperAdmin, authToken]);
 
   useEffect(() => {
-    if (activeSection === 'vouchers' && isSuperAdmin) {
+    if (activeSection === 'kyc') {
+      fetchKycRecords();
+    } else if (activeSection === 'payments' && isSuperAdmin) {
+      fetchShamCashTransfers();
+    } else if (activeSection === 'vouchers' && isSuperAdmin) {
       fetchVouchersList();
     } else if (activeSection === 'audit' && isSuperAdmin) {
       fetchAuditLogsList();
@@ -1493,6 +1631,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   }
 
   const pendingResellerAppsCount = resellerApps.filter((a) => a.status === 'PENDING').length;
+  const pendingKycCount = kycRecords.filter((k) => k.status === 'PENDING').length;
 
   const allNavSections: {
     id: AdminSectionId;
@@ -1546,6 +1685,13 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       moderatorAllowed: true,
     },
     {
+      id: 'kyc',
+      label: 'توثيق الهويات (KYC)',
+      icon: BadgeCheck,
+      badge: pendingKycCount > 0 ? pendingKycCount : undefined,
+      moderatorAllowed: true,
+    },
+    {
       id: 'vouchers',
       label: 'قسائم الشحن',
       icon: Ticket,
@@ -1559,7 +1705,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       moderatorAllowed: false,
     },
     { id: 'cms_esim', label: 'الإعلانات والروابط وeSIM', icon: Layout, moderatorAllowed: false },
-    { id: 'api_cloud', label: 'API وSupabase والنسخ', icon: Database, moderatorAllowed: false },
+    { id: 'api_cloud', label: 'الربط السحابي والنسخ', icon: Database, moderatorAllowed: false },
   ];
 
   const navSections = isSuperAdmin
@@ -2256,6 +2402,16 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                                     نقاط المخاطر: {u.fraudScore}
                                   </span>
                                 )}
+                                {u.kycStatus === 'APPROVED' && (
+                                  <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">
+                                    موثّق KYC ✓
+                                  </span>
+                                )}
+                                {u.kycStatus === 'PENDING' && (
+                                  <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold">
+                                    توثيق معلق
+                                  </span>
+                                )}
                               </div>
                               <div className="text-[11px] font-mono text-slate-400 mt-0.5">
                                 {u.emailOrPhone} · الإنفاق: ${u.totalSpentUsd.toFixed(2)} · الطلبات:{' '}
@@ -2615,7 +2771,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
               <div className="cyber-glass rounded-2xl p-4 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-sm font-black text-white">
-                    نسب الربح العامة وأسعار الصرف (سوريا اليوم API)
+                    نسب الربح العامة وأسعار الصرف المباشرة (API)
                   </h3>
                   <button
                     type="button"
@@ -2626,8 +2782,8 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     <TrendingUp className={`w-3.5 h-3.5 ${syncingSyriaToday ? 'animate-spin' : ''}`} />
                     <span>
                       {syncingSyriaToday
-                        ? 'جاري الجلب من سوريا اليوم...'
-                        : 'جلب أسعار الصرف تلقائياً (سوريا اليوم)'}
+                        ? 'جاري تحديث أسعار الصرف...'
+                        : 'جلب أسعار الصرف تلقائياً'}
                     </span>
                   </button>
                 </div>
@@ -3604,6 +3760,310 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   </div>
                 </div>
               )}
+
+              {/* ShamCash MacroDroid Automation Panel (Super Admin Only) */}
+              {isSuperAdmin && (
+                <div className="cyber-glass rounded-2xl p-4 space-y-3 border border-emerald-500/30">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-black text-white flex items-center gap-2">
+                        <BadgeCheck className="w-4 h-4 text-emerald-400" />
+                        <span>أتمتة شام كاش التلقائية (Webhook إشعارات الهاتف)</span>
+                      </h3>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        يستقبل إشعارات الحوالات الواردة من تطبيق الدفع على جهازك عبر ربط الإشعارات، ويطابق رقم الحوالة والمبلغ تلقائياً ويشحن الرصيد فوراً.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`px-2.5 py-1 rounded-lg text-[10px] font-black ${
+                          shamCashEnvConfigured || shamCashKvConfigured
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : 'bg-amber-500/20 text-amber-300'
+                        }`}
+                      >
+                        {shamCashEnvConfigured || shamCashKvConfigured
+                          ? 'مفتاح الحماية مفعّل ✓'
+                          : 'أضف x-webhook-secret'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={fetchShamCashTransfers}
+                        disabled={loadingShamCashTransfers}
+                        className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-[11px] font-bold text-cyan-300 flex items-center gap-1 cursor-pointer"
+                      >
+                        <RefreshCw
+                          className={`w-3 h-3 ${loadingShamCashTransfers ? 'animate-spin' : ''}`}
+                        />
+                        <span>تحديث السجل</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-[11px]">
+                    <div className="p-2.5 rounded-xl bg-[#070A12] border border-white/10 space-y-1">
+                      <div className="text-slate-400 font-bold">رابط Webhook السحابي (الموصى به):</div>
+                      <code className="block font-mono text-cyan-300 break-all" dir="ltr">
+                        https://kfraikkxjixyybvlzuce.supabase.co/functions/v1/shamcash-webhook
+                      </code>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-[#070A12] border border-white/10 space-y-1">
+                      <div className="text-slate-400 font-bold">رابط Webhook البديل (API الرئيسي):</div>
+                      <code className="block font-mono text-emerald-300 break-all" dir="ltr">
+                        {`${window.location.origin}/api/webhooks/shamcash`}
+                      </code>
+                    </div>
+                  </div>
+
+                  {!shamCashEnvConfigured && (
+                    <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-xl bg-[#070A12] border border-white/10">
+                      <input
+                        type="text"
+                        value={shamCashSecretInput}
+                        onChange={(e) => setShamCashSecretInput(e.target.value)}
+                        placeholder="أدخل مفتاح x-webhook-secret المطابق لإعدادات الربط (8+ محارف)"
+                        dir="ltr"
+                        className="flex-1 min-w-[200px] px-3 py-1.5 text-xs font-mono rounded-lg bg-[#0B0F1A] border border-white/10 text-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleSaveShamCashSecret}
+                        disabled={savingShamCashSecret}
+                        className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                      >
+                        {savingShamCashSecret ? 'جاري الحفظ...' : 'حفظ مفتاح Webhook'}
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-bold text-slate-300">
+                      آخر الحوالات الواردة تلقائياً ({shamCashTransfers.length}):
+                    </div>
+                    {shamCashTransfers.length === 0 ? (
+                      <div className="py-5 text-center text-xs text-slate-500 bg-[#070A12] rounded-xl border border-white/5">
+                        لم يتم استقبال إشعارات حوالات تلقائية بعد.
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5 max-h-60 overflow-y-auto">
+                        {shamCashTransfers.slice(0, 15).map((tr) => (
+                          <div
+                            key={tr.id || tr.transactionId}
+                            className="p-2.5 rounded-xl bg-[#070A12] border border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs"
+                          >
+                            <div>
+                              <span className="font-mono font-bold text-cyan-300" dir="ltr">
+                                #{tr.transactionId}
+                              </span>{' '}
+                              <span className="font-mono text-emerald-300 font-bold">
+                                {tr.amount} {tr.currency}
+                              </span>
+                            </div>
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                tr.status === 'CLAIMED'
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : tr.status === 'REJECTED'
+                                  ? 'bg-rose-500/20 text-rose-300'
+                                  : 'bg-amber-500/20 text-amber-300'
+                              }`}
+                            >
+                              {tr.status === 'CLAIMED'
+                                ? 'تمت المطابقة والشحن ✓'
+                                : tr.status === 'REJECTED'
+                                ? 'مرفوضة'
+                                : 'بانتظار طلب العميل'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 6B. KYC IDENTITY VERIFICATION REVIEW (ADMIN & MODERATOR) */}
+          {activeSection === 'kyc' && (
+            <div className="space-y-4">
+              <div className="cyber-glass rounded-2xl p-4 space-y-4 border border-cyan-500/25">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm sm:text-base font-black text-white flex items-center gap-2">
+                      <BadgeCheck className="w-5 h-5 text-cyan-400" />
+                      <span>مراجعة طلبات توثيق الهوية (KYC) لتفعيل شام كاش</span>
+                    </h3>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      تحقق من صور الهوية الأمامية والخلفية والسيلفي مع الهوية قبل اعتماد الدفع عبر شام كاش للمستخدم.
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {(['PENDING', 'APPROVED', 'REJECTED', 'ALL'] as const).map((f) => (
+                      <button
+                        key={f}
+                        type="button"
+                        onClick={() => {
+                          setKycFilter(f);
+                          setKycPage(1);
+                        }}
+                        className={`px-3 py-1.5 rounded-lg text-[11px] font-extrabold cursor-pointer ${
+                          kycFilter === f
+                            ? 'bg-cyan-600 text-white'
+                            : 'bg-white/5 text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        {f === 'PENDING'
+                          ? `معلقة (${kycRecords.filter((k) => k.status === 'PENDING').length})`
+                          : f === 'APPROVED'
+                          ? 'موثقة ✓'
+                          : f === 'REJECTED'
+                          ? 'مرفوضة'
+                          : 'الكل'}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={fetchKycRecords}
+                      disabled={loadingKyc}
+                      className="p-2 rounded-lg bg-white/5 hover:bg-white/10 text-cyan-300 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${loadingKyc ? 'animate-spin' : ''}`} />
+                    </button>
+                  </div>
+                </div>
+
+                {(() => {
+                  const filteredKyc = kycRecords.filter((k) =>
+                    kycFilter === 'ALL' ? true : k.status === kycFilter
+                  );
+                  if (filteredKyc.length === 0) {
+                    return (
+                      <div className="py-10 text-center text-xs text-slate-400 bg-[#070A12] rounded-xl border border-white/5">
+                        لا توجد طلبات توثيق هوية في هذه القائمة حالياً.
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="space-y-3">
+                      {filteredKyc
+                        .slice((kycPage - 1) * PAGE_SIZE, kycPage * PAGE_SIZE)
+                        .map((rec) => (
+                          <div
+                            key={rec.userId}
+                            className="p-4 rounded-xl bg-[#070A12] border border-white/10 space-y-3"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <div className="text-xs sm:text-sm font-black text-white">
+                                  {rec.fullName}{' '}
+                                  <span className="text-[11px] font-normal text-slate-400">
+                                    ({rec.userNameAr})
+                                  </span>
+                                </div>
+                                <div className="text-[11px] font-mono text-slate-400 mt-0.5" dir="ltr">
+                                  {rec.userEmail} · Doc #: <strong className="text-cyan-300">{rec.documentNumber}</strong>
+                                </div>
+                              </div>
+
+                              <span
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${
+                                  rec.status === 'APPROVED'
+                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    : rec.status === 'REJECTED'
+                                    ? 'bg-rose-500/20 text-rose-300'
+                                    : 'bg-amber-500/20 text-amber-300'
+                                }`}
+                              >
+                                {rec.status === 'PENDING'
+                                  ? 'بانتظار المراجعة'
+                                  : rec.status === 'APPROVED'
+                                  ? 'موثّق ✓'
+                                  : `مرفوض: ${rec.rejectionReason || ''}`}
+                              </span>
+                            </div>
+
+                            {/* 3 KYC Photos */}
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                              {[
+                                { label: 'الوجه الأمامي للهوية', src: rec.idFrontImageUrl },
+                                { label: 'الوجه الخلفي للهوية', src: rec.idBackImageUrl },
+                                { label: 'سيلفي وهو يحمل الهوية', src: rec.selfieWithIdImageUrl },
+                              ].map((imgItem) => (
+                                <button
+                                  key={imgItem.label}
+                                  type="button"
+                                  onClick={() =>
+                                    setReceiptLightbox({
+                                      src: imgItem.src,
+                                      title: `${rec.fullName} — ${imgItem.label}`,
+                                    })
+                                  }
+                                  className="group relative rounded-xl overflow-hidden border border-white/15 bg-black text-start cursor-pointer"
+                                >
+                                  <img
+                                    src={imgItem.src}
+                                    alt={imgItem.label}
+                                    className="w-full h-32 object-cover"
+                                  />
+                                  <div className="px-2.5 py-1.5 bg-[#0B0F1A] text-[10px] font-bold text-cyan-300 flex items-center justify-between">
+                                    <span>{imgItem.label}</span>
+                                    <ZoomIn className="w-3.5 h-3.5" />
+                                  </div>
+                                </button>
+                              ))}
+                            </div>
+
+                            {rec.status === 'PENDING' && (
+                              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/10">
+                                <button
+                                  type="button"
+                                  disabled={reviewingKycUserId === rec.userId}
+                                  onClick={() => handleReviewKyc(rec.userId, 'APPROVE')}
+                                  className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 btn-solid-white"
+                                >
+                                  <CheckCircle2 className="w-4 h-4" />
+                                  <span>اعتماد الهوية وتفعيل شام كاش</span>
+                                </button>
+
+                                <input
+                                  type="text"
+                                  value={kycRejectReasonById[rec.userId] || ''}
+                                  onChange={(e) =>
+                                    setKycRejectReasonById((p) => ({
+                                      ...p,
+                                      [rec.userId]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="سبب الرفض (إن وجد)"
+                                  className="flex-1 min-w-[160px] px-3 py-2 text-xs rounded-lg bg-[#0B0F1A] border border-white/10 text-white"
+                                />
+
+                                <button
+                                  type="button"
+                                  disabled={reviewingKycUserId === rec.userId}
+                                  onClick={() => handleReviewKyc(rec.userId, 'REJECT')}
+                                  className="px-3.5 py-2 rounded-lg bg-rose-600/20 border border-rose-500/40 text-rose-300 text-xs font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                >
+                                  <XCircle className="w-4 h-4" />
+                                  <span>رفض</span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      <AdminPagination
+                        currentPage={kycPage}
+                        totalItems={filteredKyc.length}
+                        pageSize={PAGE_SIZE}
+                        onPageChange={setKycPage}
+                        itemLabel="ملف توثيق"
+                      />
+                    </div>
+                  );
+                })()}
+              </div>
             </div>
           )}
 
@@ -3987,14 +4447,18 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   <div className="p-3.5 rounded-xl bg-[#070A12] border border-white/10 flex flex-col sm:flex-row sm:items-center gap-4">
                     <div className="flex items-center gap-3 shrink-0">
                       <img
-                        src={cmsConfig.siteLogoUrl || '/pwa-192x192.png'}
+                        src={
+                          (cmsConfig.siteLogoUrl || './pwa-192x192.png').startsWith('/pwa-')
+                            ? `.${cmsConfig.siteLogoUrl}`
+                            : cmsConfig.siteLogoUrl || './pwa-192x192.png'
+                        }
                         alt={cmsConfig.platformName || 'Logo'}
-                        className="w-16 h-16 rounded-2xl object-cover border border-cyan-400/40 bg-white/5 shadow-md"
+                        className="w-16 h-16 object-contain drop-shadow-[0_4px_12px_rgba(34,211,238,0.28)]"
                       />
                       <div className="space-y-1">
-                        <div className="text-xs font-extrabold text-white">شعار الموقع والتطبيق</div>
+                        <div className="text-xs font-extrabold text-white">شعار الموقع والتطبيق والإشعارات</div>
                         <div className="text-[10px] text-slate-400">
-                          يظهر في أيقونة المتصفح وتثبيت التطبيق والفوتر
+                          يتم تطبيقه تلقائياً على أيقونة الإشعارات، المتصفح، وتثبيت التطبيق معاً
                         </div>
                       </div>
                     </div>
@@ -4019,8 +4483,27 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
                         <button
                           type="button"
+                          disabled={syncingSupabase}
+                          onClick={async () => {
+                            await onTriggerFullSupabaseSync();
+                            showSavedFeedback(
+                              'تم حفظ شعار الموقع وتطبيقه على أيقونة الإشعارات والتطبيق والمتصفح معاً!'
+                            );
+                          }}
+                          className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer btn-solid-white"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>
+                            {syncingSupabase
+                              ? 'جاري الحفظ...'
+                              : 'حفظ الشعار وتطبيقه على الإشعارات والتطبيق'}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
                           onClick={() => {
-                            onUpdateCmsConfig({ ...cmsConfig, siteLogoUrl: '/pwa-192x192.png' });
+                            onUpdateCmsConfig({ ...cmsConfig, siteLogoUrl: './pwa-192x192.png' });
                             showSavedFeedback('تم استعادة شعار alisim ثلاثي الأبعاد الافتراضي.');
                           }}
                           className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
@@ -4036,7 +4519,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                         onChange={(e) =>
                           onUpdateCmsConfig({ ...cmsConfig, siteLogoUrl: e.target.value })
                         }
-                        placeholder="أو الصق رابط صورة الشعار (https://... أو /pwa-192x192.png)"
+                        placeholder="أو الصق رابط صورة الشعار (https://... أو ./pwa-192x192.png)"
                         className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-[#0B0F1A] border border-white/10 text-white"
                         dir="ltr"
                       />
@@ -4302,7 +4785,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
                     <div className="p-2.5 rounded-xl bg-[#070A12] border border-white/10 flex items-center justify-between gap-2">
                       <div>
-                        <div className="font-bold text-white">أسعار الصرف المباشرة (سوريا اليوم)</div>
+                        <div className="font-bold text-white">أسعار الصرف المباشرة (مؤشر الصرف اللحظي)</div>
                         <div className="text-[10px] text-slate-400 font-mono">
                           1 USD = {Number(settings.usdToSypRate || 0).toLocaleString('en-US')} ل.س ·{' '}
                           {settings.usdToTryRate || 50.5} ₺
@@ -4354,7 +4837,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   <div className="flex items-center justify-between gap-2">
                     <h3 className="text-sm font-black text-white flex items-center gap-2">
                       <Database className="w-4 h-4 text-emerald-400" />
-                      <span>قاعدة البيانات السحابية Supabase</span>
+                      <span>قاعدة البيانات السحابية</span>
                     </h3>
                     <span
                       className={`px-2 py-0.5 rounded-lg text-[10px] font-black ${
@@ -4368,7 +4851,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                       {settings.supabaseTablesReady
                         ? 'متصل وجاهز ✓'
                         : settings.hasSupabaseConfig
-                        ? 'متصل — بانتظار SQL'
+                        ? 'متصل — بانتظار الجداول'
                         : 'غير مضبوط'}
                     </span>
                   </div>
@@ -4381,8 +4864,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                       </span>
                     </div>
                     <div className="text-[10px] text-slate-400">
-                      مفاتيح <code className="text-emerald-300">SUPABASE_URL</code> و{' '}
-                      <code className="text-emerald-300">SUPABASE_ANON_KEY</code> محفوظة بأمان تام على الخادم فقط ولا تُرسل للمتصفح إطلاقاً.
+                      مفاتيح الاتصال السحابي محفوظة بأمان تام على الخادم فقط ولا تُرسل للمتصفح إطلاقاً.
                     </div>
                   </div>
 
@@ -4403,22 +4885,22 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                       className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                     >
                       <RefreshCw className={`w-4 h-4 ${syncingSupabase ? 'animate-spin' : ''}`} />
-                      <span>مزامنة فورية مع Supabase</span>
+                      <span>مزامنة فورية مع قاعدة البيانات</span>
                     </button>
                   </div>
                 </div>
               </div>
 
-              {/* Automated Binance Pay & On-Chain Blockchain Receiving Addresses */}
+              {/* Automated Binance Pay & Digital Network Receiving Addresses */}
               <div className="cyber-glass rounded-2xl p-4 space-y-3 border border-amber-500/25">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 className="text-sm font-black text-white flex items-center gap-2">
                       <ShieldCheck className="w-4 h-4 text-amber-400" />
-                      <span>إعدادات الشحن التلقائي (Binance Pay & البلوكشين)</span>
+                      <span>إعدادات الشحن التلقائي (Binance Pay & الشبكات الرقمية)</span>
                     </h3>
                     <p className="text-[11px] text-slate-400 mt-0.5">
-                      عناوين الاستلام العامة المستخدمة في الإشعارات المؤقتة والتحقق الفوري عبر البلوكشين
+                      عناوين الاستلام العامة المستخدمة في التحقق الفوري التلقائي
                     </p>
                   </div>
 
@@ -4430,17 +4912,15 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     }`}
                   >
                     {settings.hasBinanceApiKeys
-                      ? 'Binance Read-Only API: متصل عبر الخادم ✓'
-                      : 'Binance API: أضف المفاتيح في Settings → Secrets'}
+                      ? 'التحقق التلقائي المتصل: نشط عبر الخادم ✓'
+                      : 'التحقق التلقائي: عبر مفاتيح الخادم'}
                   </span>
                 </div>
 
                 <div className="p-2.5 rounded-xl bg-[#070A12] border border-white/10 text-[11px] text-slate-300 leading-relaxed">
-                  لحماية أموالك، لا تُحفظ مفاتيح <code className="text-cyan-300">BINANCE_API_KEY</code> و{' '}
-                  <code className="text-cyan-300">BINANCE_API_SECRET</code> في المتصفح أبداً؛ أضفها حصراً في{' '}
-                  <strong className="text-white">Settings → Secrets</strong> بصلاحية القراءة فقط (<strong className="text-emerald-300">Enable Reading</strong>) ودون تفعيل السحب أو التداول.
-                  أما التحقق عبر البلوكشين (<strong className="text-emerald-300">USDT-TRC20</strong> و{' '}
-                  <strong className="text-amber-300">USDT-BEP20</strong>) فيعمل مباشرة وفوراً دون الحاجة لأي مفاتيح!
+                  لحماية أموالك، لا تُحفظ أي مفاتيح سرية في المتصفح أبداً وتُدار حصراً على الخادم بصلاحية القراءة فقط دون سحب أو تداول.
+                  أما التحقق الفوري عبر شبكات (<strong className="text-emerald-300">USDT-TRC20</strong> و{' '}
+                  <strong className="text-amber-300">USDT-BEP20</strong>) فيعمل مباشرة وفوراً بمجرد حفظ عناوين المحافظ أدناه!
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -4737,11 +5217,21 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     {vouchers
                       .slice((vouchersPage - 1) * PAGE_SIZE, vouchersPage * PAGE_SIZE)
                       .map((v) => {
-                      const isExhausted = v.usedCount >= v.maxUses;
-                      const isExpired = Boolean(v.expiresAt && Date.now() > v.expiresAt);
+                      const amountVal = Number(v.amountUsd ?? (v as any).amount_usd ?? 0);
+                      const usedCountVal = Number(v.usedCount ?? (v as any).used_count ?? 0);
+                      const maxUsesVal = Math.max(1, Number(v.maxUses ?? (v as any).max_uses ?? 1));
+                      const isActiveVal = Boolean(v.isActive ?? (v as any).is_active ?? true);
+                      const expiresAtVal = v.expiresAt ?? (v as any).expires_at ?? null;
+                      const redemptionsList = Array.isArray(v.redemptions)
+                        ? v.redemptions
+                        : Array.isArray((v as any).used_by)
+                        ? (v as any).used_by
+                        : [];
+                      const isExhausted = usedCountVal >= maxUsesVal;
+                      const isExpired = Boolean(expiresAtVal && Date.now() > Number(expiresAtVal));
                       return (
                         <div
-                          key={v.id}
+                          key={v.id || v.code}
                           className="p-3 rounded-xl bg-[#070A12] border border-white/10 flex flex-wrap items-center justify-between gap-2.5"
                         >
                           <div className="min-w-0 space-y-1">
@@ -4753,10 +5243,10 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                                 {v.code}
                               </code>
                               <span className="font-mono text-xs font-black text-emerald-400">
-                                ${v.amountUsd.toFixed(2)}
+                                ${amountVal.toFixed(2)}
                               </span>
                               <span className="px-2 py-0.5 rounded-md bg-white/5 text-[10px] font-mono text-slate-300">
-                                استخدام: {v.usedCount}/{v.maxUses}
+                                استخدام: {usedCountVal}/{maxUsesVal}
                               </span>
                               <span
                                 className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
@@ -4764,7 +5254,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                                     ? 'bg-slate-700/60 text-slate-300'
                                     : isExpired
                                     ? 'bg-rose-500/20 text-rose-300'
-                                    : v.isActive
+                                    : isActiveVal
                                     ? 'bg-emerald-500/20 text-emerald-300'
                                     : 'bg-amber-500/20 text-amber-300'
                                 }`}
@@ -4773,21 +5263,21 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                                   ? 'مستخدمة بالكامل'
                                   : isExpired
                                   ? 'منتهية الصلاحية'
-                                  : v.isActive
+                                  : isActiveVal
                                   ? 'فعّالة ✓'
                                   : 'موقوفة'}
                               </span>
                             </div>
                             <div className="text-[10px] text-slate-400 flex flex-wrap gap-2">
                               {v.note && <span className="text-slate-300">{v.note}</span>}
-                              {v.expiresAt && (
+                              {expiresAtVal && (
                                 <span className="font-mono">
-                                  تنتهي: {new Date(v.expiresAt).toLocaleDateString('ar-SY')}
+                                  تنتهي: {new Date(Number(expiresAtVal)).toLocaleDateString('ar-SY')}
                                 </span>
                               )}
-                              {v.redemptions.length > 0 && (
+                              {redemptionsList.length > 0 && (
                                 <span className="text-cyan-300">
-                                  آخر من فعلها: {v.redemptions[0].userNameAr}
+                                  آخر من فعلها: {redemptionsList[0]?.userNameAr || redemptionsList[0]?.userEmail || 'مستخدم'}
                                 </span>
                               )}
                             </div>

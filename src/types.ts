@@ -189,6 +189,8 @@ export interface PlatformSettings {
   binanceUsdtTrc20: string;
   binanceUsdtBep20?: string;
   hasBinanceApiKeys?: boolean;
+  hasGoogleOAuth?: boolean;
+  hasShamCashWebhookSecret?: boolean;
   hasSupabaseConfig?: boolean;
   supabaseTablesReady?: boolean;
   supabaseStatusMessage?: string;
@@ -282,9 +284,46 @@ export interface ManagedUserAccount {
   restrictedUntil?: number | null;
   restrictionReason?: string | null;
   authProvider?: 'email' | 'google';
+  kycStatus?: KycStatus;
+  kycRejectionReason?: string | null;
   isCurrentSession?: boolean;
   isSuspended?: boolean;
   lastActiveAt: number;
+}
+
+export type KycStatus = 'NOT_SUBMITTED' | 'PENDING' | 'APPROVED' | 'REJECTED';
+
+export interface KycVerificationRecord {
+  id: string;
+  userId: string;
+  userNameAr: string;
+  userEmail: string;
+  fullName: string;
+  documentNumber: string;
+  idFrontImageUrl: string;
+  idBackImageUrl: string;
+  selfieWithIdImageUrl: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  rejectionReason?: string;
+  submittedAt: number;
+  reviewedAt?: number;
+  reviewedBy?: string;
+}
+
+export interface ShamCashTransferLogItem {
+  id: string;
+  transactionId: string;
+  normalizedTxId: string;
+  amount: number;
+  currency: 'USD' | 'SYP' | 'TRY';
+  equivalentUsd: number;
+  rawText?: string;
+  sourceApp?: string;
+  status: 'UNCLAIMED' | 'CLAIMED' | 'REJECTED';
+  matchedTopUpId?: string;
+  claimedByUserId?: string;
+  receivedAt: number;
+  claimedAt?: number;
 }
 
 export interface AuthUserSession {

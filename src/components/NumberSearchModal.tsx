@@ -15,6 +15,7 @@ import {
   AppLanguage,
 } from '../types';
 import { CountryFlagSvg, ServiceBrandIcon } from './BrandVisuals';
+import { WaitingSignalOrb } from './LoadingVisuals';
 import { formatCurrencyAmount, ExchangeRatesConfig } from '../services/hybridSyncEngine';
 import { getLocalizedCountryName, getLocalizedServiceName } from '../i18n';
 
@@ -154,11 +155,7 @@ export const NumberSearchModal: React.FC<NumberSearchModalProps> = ({
         <div className="p-5 space-y-5">
           {phase === 'SEARCHING' && (
             <div className="py-6 flex flex-col items-center justify-center text-center space-y-4">
-              <div className="relative w-16 h-16 flex items-center justify-center">
-                <div className="absolute inset-0 rounded-full border-4 border-indigo-500/25" />
-                <div className="absolute inset-0 rounded-full border-4 border-cyan-400 border-t-transparent animate-spin" />
-                <RefreshCw className="w-6 h-6 text-cyan-400 animate-spin" />
-              </div>
+              <WaitingSignalOrb size="lg" tone="cyan" />
 
               <div className="space-y-1">
                 <div className="text-sm font-bold text-white">
@@ -216,7 +213,7 @@ export const NumberSearchModal: React.FC<NumberSearchModalProps> = ({
               )}
 
               <div className="text-xs font-bold text-slate-300">
-                اختر فئة السعر ومزود الشبكة المطلوب (Multi-Price Tiers):
+                اختر فئة السعر المطلوبة (Multi-Price Tiers):
               </div>
 
               <div className="space-y-2 max-h-56 overflow-y-auto pl-1">
@@ -259,8 +256,8 @@ export const NumberSearchModal: React.FC<NumberSearchModalProps> = ({
                         <div className="text-sm font-bold font-mono tabular-nums text-cyan-300">
                           {formatPrice(tier.finalPriceUsd)}
                         </div>
-                        <div className="text-[10px] font-mono text-slate-500">
-                          Grizzly: ${Number(tier.baseCostUsd || tier.baseCostRub || 0).toFixed(3).replace(/0$/, '')}
+                        <div className="text-[10px] font-mono text-emerald-400/80">
+                          وصول {tier.deliveryRate}%
                         </div>
                       </div>
                     </button>

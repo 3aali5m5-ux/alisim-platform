@@ -13,6 +13,7 @@ import {
   ShieldCheck,
   CreditCard,
   Radio,
+  Lock,
 } from 'lucide-react';
 import {
   ActiveSmsOrder,
@@ -84,6 +85,7 @@ const ORDERS_COPY: Record<
     requestAnotherSms: string;
     finishActivation: string;
     cancelRefund: string;
+    cancelWaitPrefix: string;
     showMoreOrders: string;
     showMoreEsims: string;
     showMorePayments: string;
@@ -127,6 +129,7 @@ const ORDERS_COPY: Record<
     requestAnotherSms: 'طلب رسالة ثانية',
     finishActivation: 'إنهاء التفعيل',
     cancelRefund: 'إلغاء الرقم واسترداد الرصيد',
+    cancelWaitPrefix: 'الإلغاء متاح خلال',
     showMoreOrders: 'عرض المزيد',
     showMoreEsims: 'عرض المزيد',
     showMorePayments: 'عرض المزيد',
@@ -169,6 +172,7 @@ const ORDERS_COPY: Record<
     requestAnotherSms: 'İkinci Mesaj İste',
     finishActivation: 'Aktivasyonu Tamamla',
     cancelRefund: 'İptal Et & İade Al',
+    cancelWaitPrefix: 'İptal için',
     showMoreOrders: 'Daha Fazla Göster',
     showMoreEsims: 'Daha Fazla Göster',
     showMorePayments: 'Daha Fazla Göster',
@@ -211,6 +215,7 @@ const ORDERS_COPY: Record<
     requestAnotherSms: 'Request Another SMS',
     finishActivation: 'Finish Activation',
     cancelRefund: 'Cancel & Refund',
+    cancelWaitPrefix: 'Cancel in',
     showMoreOrders: 'Show More',
     showMoreEsims: 'Show More',
     showMorePayments: 'Show More',
@@ -248,6 +253,16 @@ export const OrdersHistoryWorkspace: React.FC<OrdersHistoryWorkspaceProps> = ({
   const [smsVisible, setSmsVisible] = useState(10);
   const [esimVisible, setEsimVisible] = useState(10);
   const [paymentsVisible, setPaymentsVisible] = useState(10);
+  const [nowTs, setNowTs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const hasWaiting = smsOrders.some((o) =>
+      ['WAITING_SMS', 'READY_SENT', 'WAIT_RETRY', 'WAIT_RESEND'].includes(o.status)
+    );
+    if (!hasWaiting) return;
+    const id = setInterval(() => setNowTs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [smsOrders]);
 
   const dynamicTexts = useMemo(() => {
     const arr: (string | undefined)[] = [];
@@ -272,8 +287,6 @@ export const OrdersHistoryWorkspace: React.FC<OrdersHistoryWorkspaceProps> = ({
     setCopiedKey(key);
     setTimeout(() => setCopiedKey(null), 1600);
   };
-
-  const nowTs = Date.now();
 
   const smsClassified = useMemo(() => {
     const active: ActiveSmsOrder[] = [];
@@ -690,16 +703,44 @@ export const OrdersHistoryWorkspace: React.FC<OrdersHistoryWorkspaceProps> = ({
                               <span>{c.finishActivation}</span>
                             </button>
                           )}
-                          {onSmsOrderAction && isWaiting && (
-                            <button
-                              type="button"
-                              onClick={() => onSmsOrderAction(o.id, 'CANCEL_8')}
-                              className="col-span-2 py-1.5 px-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-300 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
-                            >
-                              <XCircle className="w-3.5 h-3.5" />
-                              <span>{c.cancelRefund}</span>
-                            </button>
-                          )}
+                          {onSmsOrderAction && isWaiting && (() => {
+                            const effectiveCancelAt = Math.max(
+                              (o.createdAt || 0) + 120_000,
+                              o.cancelAvailableAt || 0
+                            );
+                            const lockRemainingSec = Math.max(
+                              0,
+                              Math.ceil((effectiveCancelAt - nowTs) / 1000)
+                            );
+                            const isLocked = lockRemainingSec > 0;
+                            const mins = Math.floor(lockRemainingSec / 60);
+                            const secs = lockRemainingSec % 60;
+                            const lockLabel =
+                              mins > 0
+                                ? `${mins}:${String(secs).padStart(2, '0')}`
+                                : `${secs}${lang === 'ar' ? 'ث' : 's'}`;
+                            return (
+                              <button
+                                type="button"
+                                disabled={isLocked}
+                                onClick={() => onSmsOrderAction(o.id, 'CANCEL_8')}
+                                className={`col-span-2 py-1.5 px-2 rounded-lg border text-[11px] font-bold flex items-center justify-center gap-1 ${
+                                  isLocked
+                                    ? 'bg-slate-800/70 border-white/10 text-slate-400 cursor-not-allowed'
+                                    : 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/35 text-rose-300 cursor-pointer'
+                                }`}
+                              >
+                                {isLocked ? (
+                                  <Lock className="w-3.5 h-3.5 text-amber-400" />
+                                ) : (
+                                  <XCircle className="w-3.5 h-3.5" />
+                                )}
+                                <span className="font-mono tabular-nums">
+                                  {isLocked ? `${c.cancelWaitPrefix} ${lockLabel}` : c.cancelRefund}
+                                </span>
+                              </button>
+                            );
+                          })()}
                         </div>
                       )}
                     </div>

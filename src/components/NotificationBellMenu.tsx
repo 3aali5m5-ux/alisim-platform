@@ -27,6 +27,8 @@ import {
 interface NotificationBellMenuProps {
   lang?: AppLanguage;
   authToken?: string | null;
+  platformLogoUrl?: string;
+  platformName?: string;
   notifications: PlatformNotification[];
   isMuted: boolean;
   onToggleMute: () => void;
@@ -127,6 +129,8 @@ const NOTIF_COPY: Record<
 export const NotificationBellMenu: React.FC<NotificationBellMenuProps> = ({
   lang = 'ar',
   authToken,
+  platformLogoUrl = './pwa-192x192.png',
+  platformName = 'alisim',
   notifications,
   isMuted,
   onToggleMute,
@@ -137,6 +141,8 @@ export const NotificationBellMenu: React.FC<NotificationBellMenuProps> = ({
   const c = NOTIF_COPY[lang];
   const isRtl = lang === 'ar';
   const locale = lang === 'ar' ? 'ar-SY' : lang === 'tr' ? 'tr-TR' : 'en-US';
+  const rawLogo = (platformLogoUrl || './pwa-192x192.png').trim() || './pwa-192x192.png';
+  const resolvedLogo = rawLogo.startsWith('/pwa-') ? `.${rawLogo}` : rawLogo;
   const [open, setOpen] = useState(false);
   const [pushEnabled, setPushEnabled] = useState<boolean>(() => isWebPushEnabledLocally());
   const [pushPerm, setPushPerm] = useState(() => getWebPushPermissionState());
@@ -161,6 +167,7 @@ export const NotificationBellMenu: React.FC<NotificationBellMenuProps> = ({
           dispatchSystemPushNotification({
             title: c.pushTestTitle,
             body: c.pushTestBody,
+            icon: resolvedLogo,
             tag: 'alisim-push-welcome',
           });
         }

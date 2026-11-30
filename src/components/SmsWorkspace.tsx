@@ -29,7 +29,15 @@ import {
   ExchangeRatesConfig,
   calculateEffectiveSmsPriceUsd,
 } from '../services/hybridSyncEngine';
+import {
+  SmsCountriesSkeleton,
+  SmsServicesSkeleton,
+  WaitingSignalOrb,
+  CatalogPagination,
+} from './LoadingVisuals';
 import { t, getLocalizedCountryName, getLocalizedServiceName } from '../i18n';
+
+const SERVICES_PAGE_SIZE = 12;
 
 interface SmsWorkspaceProps {
   lang?: AppLanguage;
@@ -38,6 +46,7 @@ interface SmsWorkspaceProps {
   onSelectCountry: (id: string) => void;
   services: GrizzlyServiceItem[];
   sourceMode: 'LIVE_GRIZZLY_API';
+  loadingCountries?: boolean;
   loadingCatalog: boolean;
   onRefreshCatalog: () => void;
   currency: SupportedCurrency;
@@ -72,6 +81,7 @@ export const SmsWorkspace: React.FC<SmsWorkspaceProps> = ({
   onSelectCountry,
   services,
   sourceMode,
+  loadingCountries = false,
   loadingCatalog,
   onRefreshCatalog,
   currency,
@@ -94,8 +104,10 @@ export const SmsWorkspace: React.FC<SmsWorkspaceProps> = ({
   const [mobileCountryDrawerOpen, setMobileCountryDrawerOpen] = useState(false);
   const [serviceSearch, setServiceSearch] = useState('');
   const [sortBy, setSortBy] = useState<'recommended' | 'lowest_price' | 'highest_stock'>('recommended');
+  const [servicesPage, setServicesPage] = useState(1);
   const [expandedServiceCode, setExpandedServiceCode] = useState<string | null>('wa');
   const [selectedTierByService, setSelectedTierByService] = useState<Record<string, number>>({});
+  const servicesListRef = React.useRef<HTMLDivElement>(null);
 
   const [searchModalState, setSearchModalState] = useState<{
     isOpen: boolean;
@@ -153,7 +165,7 @@ export const SmsWorkspace: React.FC<SmsWorkspaceProps> = ({
           overrides: pricingOverrides,
         });
 
-        const updatedTiers = (s.priceTiers || []).map((t) => {
+        const updatedTiersRaw = (s.priceTiers || []).map((t) => {
           const effTier = calculateEffectiveSmsPriceUsd({
             baseCostUsd: t.baseCostUsd,
             serviceCode: s.code,
@@ -167,6 +179,17 @@ export const SmsWorkspace: React.FC<SmsWorkspaceProps> = ({
             finalPriceSyp: Math.round(effTier.finalUsd * rates.usdToSypRate),
           };
         });
+
+        const byUniqueFinalPrice = new Map<string, (typeof updatedTiersRaw)[number]>();
+        for (const tier of updatedTiersRaw) {
+          const key = Number(tier.finalPriceUsd).toFixed(4);
+          if (!byUniqueFinalPrice.has(key)) {
+            byUniqueFinalPrice.set(key, tier);
+          }
+        }
+        const updatedTiers = Array.from(byUniqueFinalPrice.values()).sort(
+          (a, b) => a.finalPriceUsd - b.finalPriceUsd
+        );
 
         return {
           ...s,
@@ -204,6 +227,28 @@ export const SmsWorkspace: React.FC<SmsWorkspaceProps> = ({
       return 0;
     });
   }, [enrichedServices, serviceSearch, pinnedServices, sortBy]);
+
+  React.useEffect(() => {
+    setServicesPage(1);
+  }, [selectedCountryId, serviceSearch, sortBy]);
+
+  const totalServicePages = Math.max(1, Math.ceil(filteredServices.length / SERVICES_PAGE_SIZE));
+  const safeServicesPage = Math.min(servicesPage, totalServicePages);
+  const paginatedServices = useMemo(
+    () =>
+      filteredServices.slice(
+        (safeServicesPage - 1) * SERVICES_PAGE_SIZE,
+        safeServicesPage * SERVICES_PAGE_SIZE
+      ),
+    [filteredServices, safeServicesPage]
+  );
+
+  const handleServicesPageChange = (nextPage: number) => {
+    setServicesPage(nextPage);
+    if (servicesListRef.current) {
+      servicesListRef.current.scrollTop = 0;
+    }
+  };
 
   const formatPrice = (usd: number) => formatCurrencyAmount(usd, currency, rates);
 
@@ -358,7 +403,9 @@ export const SmsWorkspace: React.FC<SmsWorkspaceProps> = ({
                   : 'hidden lg:block lg:flex-1 lg:min-h-0'
               } p-2 space-y-1 overflow-y-auto overscroll-auto`}
             >
-              {filteredCountries.length === 0 ? (
+              {loadingCountries && countries.length === 0 ? (
+                <SmsCountriesSkeleton rows={12} />
+              ) : filteredCountries.length === 0 ? (
                 <div className="py-10 text-center text-xs text-slate-400">
                   {t(lang, 'no_countries_found')}
                 </div>
@@ -488,13 +535,35 @@ export const SmsWorkspace: React.FC<SmsWorkspaceProps> = ({
               </div>
             </div>
 
-            <div className="p-2.5 sm:p-3 space-y-2 max-h-[600px] lg:max-h-none lg:flex-1 lg:min-h-0 overflow-y-auto overscroll-auto">
-              {filteredServices.length === 0 && (
-                <div className="py-10 text-center text-xs text-slate-400">
-                  {t(lang, 'no_services_found')}
+            <div
+              ref={servicesListRef}
+              className="p-2.5 sm:p-3 space-y-2 max-h-[600px] lg:max-h-none lg:flex-1 lg:min-h-0 overflow-y-auto overscroll-auto"
+            >
+              {loadingCatalog ? (
+                <div className="space-y-3">
+                  <div className="p-2.5 rounded-xl bg-cyan-500/10 border border-cyan-500/25 flex items-center justify-between gap-2">
+                    <WaitingSignalOrb
+                      size="sm"
+                      tone="cyan"
+                      label={
+                        lang === 'tr'
+                          ? 'Hizmet listesi ve canlı fiyatlar yükleniyor...'
+                          : lang === 'en'
+                          ? 'Loading live apps and pricing tiers...'
+                          : 'جاري تحميل قائمة التطبيقات والأسعار المباشرة...'
+                      }
+                    />
+                  </div>
+                  <SmsServicesSkeleton rows={8} />
                 </div>
-              )}
-              {filteredServices.map((service) => {
+              ) : (
+                <>
+                  {filteredServices.length === 0 && (
+                    <div className="py-10 text-center text-xs text-slate-400">
+                      {t(lang, 'no_services_found')}
+                    </div>
+                  )}
+                  {paginatedServices.map((service) => {
                 const tiers = service.priceTiers || [];
                 const activeTierIdx = selectedTierByService[service.code] ?? 0;
                 const currentTier = tiers[activeTierIdx] || tiers[0];
@@ -664,10 +733,17 @@ export const SmsWorkspace: React.FC<SmsWorkspaceProps> = ({
                             const isTierSelected = activeTierIdx === idx;
                             const tierDisplayLabel =
                               lang === 'ar'
-                                ? tier.providerLabelAr
+                                ? tier.providerLabelAr ||
+                                  (idx === 0
+                                    ? 'الفئة السعرية 1 (السعر الأدنى)'
+                                    : `الفئة السعرية ${idx + 1}`)
                                 : lang === 'tr'
-                                ? `Sağlayıcı #${tier.providerId} (Seçenek ${idx + 1})`
-                                : `Provider #${tier.providerId} (Tier ${idx + 1})`;
+                                ? idx === 0
+                                  ? 'Fiyat Seçeneği 1 (En Düşük)'
+                                  : `Fiyat Seçeneği ${idx + 1}`
+                                : idx === 0
+                                ? 'Price Tier 1 (Lowest)'
+                                : `Price Tier ${idx + 1}`;
                             return (
                               <div
                                 key={`${service.code}-tier-${idx}`}
@@ -721,8 +797,20 @@ export const SmsWorkspace: React.FC<SmsWorkspaceProps> = ({
                   </div>
                 );
               })}
-
+                </>
+              )}
             </div>
+
+            {!loadingCatalog && filteredServices.length > 0 && (
+              <CatalogPagination
+                lang={lang}
+                totalItems={filteredServices.length}
+                currentPage={safeServicesPage}
+                pageSize={SERVICES_PAGE_SIZE}
+                onPageChange={handleServicesPageChange}
+                compact
+              />
+            )}
           </div>
 
           {/* COLUMN 3: Desktop Live OTP Activation Panel (4 cols on Desktop — Equal Height) */}

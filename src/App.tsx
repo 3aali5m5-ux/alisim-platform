@@ -56,6 +56,7 @@ import {
   SupportChatMessage,
   ResellerProgramConfig,
   ResellerApplication,
+  KycStatus,
 } from './types';
 import { LANGUAGE_META, getDirForLang, t } from './i18n';
 import { SmsWorkspace } from './components/SmsWorkspace';
@@ -86,7 +87,10 @@ import {
   FullPlatformBackupPayload,
 } from './services/hybridSyncEngine';
 import { useAutoTranslate } from './services/dynamicTranslator';
-import { dispatchSystemPushNotification } from './services/webPushService';
+import {
+  dispatchSystemPushNotification,
+  setPlatformNotificationIcon,
+} from './services/webPushService';
 
 type ActiveSection = 'sms' | 'esim' | 'wallet' | 'history' | 'admin';
 
@@ -170,7 +174,7 @@ export default function App() {
     supabaseAnonKey: '',
     isConnected: false,
     lastSyncAt: null,
-    syncStatusText: 'يتم الاتصال السحابي بقاعدة Supabase بشكل آمن عبر الخادم فقط',
+    syncStatusText: 'يتم الاتصال السحابي بقاعدة البيانات بشكل آمن عبر الخادم فقط',
     completedPatches: {
       'v1.0': true,
       'v1.1': true,
@@ -181,6 +185,7 @@ export default function App() {
   });
 
   // UI States
+  const [loadingBootstrap, setLoadingBootstrap] = useState<boolean>(true);
   const [loadingSmsCatalog, setLoadingSmsCatalog] = useState<boolean>(false);
   const [buyingServiceCode, setBuyingServiceCode] = useState<string | null>(null);
   const [buyingPlanId, setBuyingPlanId] = useState<string | null>(null);
@@ -222,6 +227,10 @@ export default function App() {
 
   const profileMenuRef = useRef<HTMLDivElement>(null);
   const notifiedOtpIdsRef = useRef<Set<string>>(new Set());
+  const authTokenRef = useRef<string | null>(null);
+  useEffect(() => {
+    authTokenRef.current = authToken;
+  }, [authToken]);
 
   const isAdmin = authUser?.role === 'ADMIN';
   const isModerator = authUser?.role === 'MODERATOR';
@@ -245,6 +254,14 @@ export default function App() {
 
     document.title = `${siteName} — أرقام افتراضية فورية وشرائح eSIM عالمية`;
 
+    // Sync browser favicons, Apple touch icons, and notification service icons dynamically
+    setPlatformNotificationIcon(rawLogo);
+    document
+      .querySelectorAll<HTMLLinkElement>('link[rel="icon"], link[rel="shortcut icon"], link[rel="apple-touch-icon"]')
+      .forEach((linkEl) => {
+        linkEl.href = rawLogo;
+      });
+
     const setMetaTag = (attr: 'name' | 'property', key: string, value: string) => {
       let el = document.querySelector<HTMLMetaElement>(`meta[${attr}="${key}"]`);
       if (!el) {
@@ -255,7 +272,7 @@ export default function App() {
       el.content = value;
     };
     const resolvedSeoLogo =
-      rawLogo.startsWith('http://') || rawLogo.startsWith('https://') || rawLogo.startsWith('./')
+      rawLogo.startsWith('http://') || rawLogo.startsWith('https://') || rawLogo.startsWith('./') || rawLogo.startsWith('data:')
         ? rawLogo
         : './pwa-512x512.png';
     setMetaTag('property', 'og:site_name', siteName);
@@ -340,6 +357,9 @@ export default function App() {
               resellerDiscountPercent?: number;
               fraudScore?: number;
               isSuspended?: boolean;
+              balanceUsd?: number;
+              totalSpentUsd?: number;
+              ordersCount?: number;
               createdAt?: number;
             }) => ({
               id: acc.id,
@@ -352,9 +372,9 @@ export default function App() {
               resellerDiscountPercent: acc.resellerDiscountPercent,
               fraudScore: acc.fraudScore,
               isSuspended: acc.isSuspended,
-              balanceUsd: 0,
-              totalSpentUsd: 0,
-              ordersCount: 0,
+              balanceUsd: Number(acc.balanceUsd ?? 0),
+              totalSpentUsd: Number(acc.totalSpentUsd ?? 0),
+              ordersCount: Number(acc.ordersCount ?? 0),
               lastActiveAt: acc.createdAt || Date.now(),
             })
           );
@@ -376,6 +396,9 @@ export default function App() {
                     resellerDiscountPercent: su.resellerDiscountPercent,
                     fraudScore: su.fraudScore,
                     isSuspended: su.isSuspended,
+                    balanceUsd: typeof su.balanceUsd === 'number' ? su.balanceUsd : merged[idx].balanceUsd,
+                    totalSpentUsd: typeof su.totalSpentUsd === 'number' ? su.totalSpentUsd : merged[idx].totalSpentUsd,
+                    ordersCount: typeof su.ordersCount === 'number' ? su.ordersCount : merged[idx].ordersCount,
                   };
                 } else {
                   merged.unshift(su);
@@ -407,18 +430,7 @@ export default function App() {
     return () => document.removeEventListener('mousedown', handleOutside);
   }, []);
 
-  const [notifications, setNotifications] = useState<PlatformNotification[]>(() =>
-    loadFromStorage<PlatformNotification[]>(STORAGE_KEYS.NOTIFICATIONS, [
-      {
-        id: 'notif-welcome-1',
-        category: 'announcement',
-        titleAr: 'مرحباً بك في منصة AliSMS',
-        bodyAr: 'تم تفعيل نظام الإشعارات الصوتية الفوري لأكواد OTP، شحن المحفظة، وردود الدعم الفني.',
-        isRead: false,
-        createdAt: Date.now(),
-      },
-    ])
-  );
+  const [notifications, setNotifications] = useState<PlatformNotification[]>([]);
   const [isNotifMuted, setIsNotifMuted] = useState<boolean>(() => {
     try {
       return localStorage.getItem(STORAGE_KEYS.NOTIFICATION_MUTED) === 'true';
@@ -426,10 +438,6 @@ export default function App() {
       return false;
     }
   });
-
-  useEffect(() => {
-    saveToStorage(STORAGE_KEYS.NOTIFICATIONS, notifications);
-  }, [notifications]);
 
   const handleToggleNotifMute = useCallback(() => {
     setIsNotifMuted((prev) => {
@@ -453,6 +461,10 @@ export default function App() {
       bodyAr: string,
       chime: 'otp' | 'success' | 'alert' | 'notification' | 'none' = 'notification'
     ) => {
+      const token = authTokenRef.current;
+      // Strict privacy rule: never show or store notifications while logged out
+      if (!token) return;
+
       const item: PlatformNotification = {
         id: `ntf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         category,
@@ -472,6 +484,24 @@ export default function App() {
           tag: `alisim-${category}-${item.id}`,
         });
       }
+
+      fetch('/api/notifications', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ category, titleAr, bodyAr }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (data?.notification?.id) {
+            setNotifications((prev) =>
+              prev.map((n) => (n.id === item.id ? data.notification : n))
+            );
+          }
+        })
+        .catch(() => {});
     },
     []
   );
@@ -537,6 +567,7 @@ export default function App() {
         STORAGE_KEYS.SUPABASE_CFG,
         STORAGE_KEYS.PINNED_COUNTRIES,
         STORAGE_KEYS.PINNED_SERVICES,
+        STORAGE_KEYS.NOTIFICATIONS,
       ].forEach((k) => localStorage.removeItem(k));
     } catch {
       // Ignore storage access errors
@@ -583,10 +614,7 @@ export default function App() {
       }
       return {
         ok: Boolean(data.usdToSypRate) && !data.error,
-        message:
-          data.source === 'SYRIA_TODAY_LIVE_API'
-            ? `تم تحديث أسعار الصرف مباشرة من سوريا اليوم: 1 USD = ${data.usdToSypRate} ل.س · ${data.usdToTryRate} ₺`
-            : `تم تحديث أسعار الصرف: 1 USD = ${data.usdToSypRate} ل.س · ${data.usdToTryRate} ₺`,
+        message: `تم تحديث أسعار الصرف المباشرة: 1 USD = ${data.usdToSypRate} ل.س · ${data.usdToTryRate} ₺`,
         usdToSypRate: data.usdToSypRate,
         usdToTryRate: data.usdToTryRate,
       };
@@ -715,8 +743,15 @@ export default function App() {
       setActiveSmsOrders(data.activeSmsOrders || []);
       setActiveESimOrders(data.activeESimOrders || []);
       setPaymentHistory(data.paymentHistory || []);
+      if (authToken && Array.isArray(data.notifications)) {
+        setNotifications(data.notifications);
+      } else if (!authToken) {
+        setNotifications([]);
+      }
     } catch {
       // Ignore
+    } finally {
+      setLoadingBootstrap(false);
     }
   }, [authToken]);
 
@@ -745,7 +780,7 @@ export default function App() {
         const params = new URLSearchParams({
           country: countryIso,
           validity: validityDays,
-          limit: '24',
+          limit: '60',
         });
         const res = await fetch(`/api/grizzly/esim/catalog?${params.toString()}`, {
           headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
@@ -763,6 +798,45 @@ export default function App() {
     },
     [authToken]
   );
+
+  // Silently restore active HttpOnly persistent login session on page reload / browser reopen
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/auth/me', { credentials: 'include' });
+        if (!res.ok || cancelled) return;
+        const data = await res.json().catch(() => null);
+        if (!data?.user || cancelled) return;
+        const restoredUser: ManagedUserAccount = data.user;
+        const restoredToken: string | null = typeof data.token === 'string' && data.token ? data.token : null;
+        if (restoredToken) {
+          setAuthToken(restoredToken);
+          authTokenRef.current = restoredToken;
+        }
+        setAuthUser(restoredUser);
+        if (typeof restoredUser.balanceUsd === 'number' && Number.isFinite(restoredUser.balanceUsd)) {
+          setWalletUsd(restoredUser.balanceUsd);
+        }
+        fetch('/api/notifications', {
+          credentials: 'include',
+          headers: restoredToken ? { Authorization: `Bearer ${restoredToken}` } : undefined,
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((nd) => {
+            if (!cancelled && Array.isArray(nd?.notifications)) {
+              setNotifications(nd.notifications);
+            }
+          })
+          .catch(() => {});
+      } catch {
+        // Not signed in or network unavailable
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     fetchBootstrap();
@@ -829,7 +903,21 @@ export default function App() {
   // Auth Handlers
   const handleAuthSuccess = (token: string, user: ManagedUserAccount) => {
     setAuthToken(token);
+    authTokenRef.current = token;
     setAuthUser(user);
+    if (typeof user.balanceUsd === 'number' && Number.isFinite(user.balanceUsd)) {
+      setWalletUsd(user.balanceUsd);
+    }
+    fetch('/api/notifications', {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.notifications)) {
+          setNotifications(data.notifications);
+        }
+      })
+      .catch(() => {});
     setManagedUsers((prev) => {
       const exists = prev.some(
         (u) => u.emailOrPhone.toLowerCase() === user.emailOrPhone.toLowerCase()
@@ -839,9 +927,14 @@ export default function App() {
           u.emailOrPhone.toLowerCase() === user.emailOrPhone.toLowerCase()
             ? {
                 ...u,
+                id: user.id || u.id,
                 nameAr: user.nameAr,
                 role: user.role,
                 avatarUrl: user.avatarUrl,
+                kycStatus: user.kycStatus ?? u.kycStatus,
+                kycRejectionReason: user.kycRejectionReason ?? u.kycRejectionReason,
+                balanceUsd:
+                  typeof user.balanceUsd === 'number' ? user.balanceUsd : u.balanceUsd,
                 isCurrentSession: true,
               }
             : { ...u, isCurrentSession: false }
@@ -853,9 +946,11 @@ export default function App() {
           nameAr: user.nameAr,
           emailOrPhone: user.emailOrPhone,
           avatarUrl: user.avatarUrl,
-          balanceUsd: walletUsd,
-          totalSpentUsd: 0,
-          ordersCount: 0,
+          kycStatus: user.kycStatus,
+          kycRejectionReason: user.kycRejectionReason,
+          balanceUsd: typeof user.balanceUsd === 'number' ? user.balanceUsd : walletUsd,
+          totalSpentUsd: user.totalSpentUsd || 0,
+          ordersCount: user.ordersCount || 0,
           role: user.role,
           isCurrentSession: true,
           lastActiveAt: Date.now(),
@@ -880,14 +975,15 @@ export default function App() {
 
   const handleLogout = async () => {
     setProfileMenuOpen(false);
-    if (authToken) {
-      fetch('/api/auth/logout', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${authToken}` },
-      }).catch(() => {});
-    }
+    fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'include',
+      headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+    }).catch(() => {});
     setAuthToken(null);
+    authTokenRef.current = null;
     setAuthUser(null);
+    setNotifications([]);
     if (activeSection === 'admin') {
       setActiveSection('sms');
     }
@@ -1093,7 +1189,13 @@ export default function App() {
     currencyOriginal: SupportedCurrency;
     receiptImageUrl?: string;
     customFieldValues?: Record<string, string>;
-  }): Promise<{ ok: boolean; message: string; isAutoVerified?: boolean }> => {
+  }): Promise<{
+    ok: boolean;
+    message: string;
+    isAutoVerified?: boolean;
+    topUp?: TopUpOrderRequest;
+    newBalanceUsd?: number;
+  }> => {
     const {
       gateway,
       referenceId,
@@ -1140,7 +1242,6 @@ export default function App() {
         });
         const data = await res.json();
         if (!res.ok) {
-          // Strict Fail-Closed Mode: route seamlessly to Manual Admin Review Queue instead of dead-end
           if (res.status === 422 && data.code === 'MANUAL_REVIEW_REQUIRED') {
             routedFromStrictAuto = true;
           } else {
@@ -1178,7 +1279,6 @@ export default function App() {
       }
     }
 
-    // Manual Gateways -> Submit to Server Review Queue + Local State (with Receipt Image & Custom Fields)
     let createdReq: TopUpOrderRequest = {
       id: `topup-${Date.now()}`,
       userId: authUser?.id || 'guest',
@@ -1218,7 +1318,7 @@ export default function App() {
       });
       const data = await res.json();
       if (!res.ok) {
-        return { ok: false, message: data.error || 'تعذر تسجيل طلب الشحن اليدوي.' };
+        return { ok: false, message: data.error || 'تعذر تسجيل طلب الشحن.' };
       }
       let isAutoApprovedFromWebhook = false;
       if (data.topUp || data.request) {
@@ -1227,9 +1327,9 @@ export default function App() {
       if (data.autoApproved === true) {
         isAutoApprovedFromWebhook = true;
         if (typeof data.newBalanceUsd === 'number') {
-          setWalletUsd(data.newBalanceUsd);
+          updateCurrentUserWallet(data.newBalanceUsd);
         } else {
-          setWalletUsd((prev) => Number((prev + createdReq.equivalentUsd).toFixed(2)));
+          updateCurrentUserWallet(Number((walletUsd + createdReq.equivalentUsd).toFixed(2)));
         }
       }
 
@@ -1251,6 +1351,8 @@ export default function App() {
         return {
           ok: true,
           isAutoVerified: true,
+          topUp: createdReq,
+          newBalanceUsd: data.newBalanceUsd,
           message: `تم التحقق الفوري من الحوالة (#${cleanRef}) وإضافة $${createdReq.equivalentUsd.toFixed(2)} USD إلى محفظتك بنجاح!`,
         };
       }
@@ -1268,15 +1370,18 @@ export default function App() {
     pushNotification(
       'wallet',
       `تم إرسال طلب شحن ($${equivalentUsd.toFixed(2)})`,
-      `بوابة ${gateway.nameAr} · رقم العملية #${cleanRef} قيد المراجعة.`,
+      `بوابة ${gateway.nameAr} · رقم العملية #${cleanRef} بانتظار المطابقة.`,
       'success'
     );
-    showToast('success', `تم إرسال طلب الشحن ($${equivalentUsd.toFixed(2)}) للمراجعة!`);
+    showToast('success', `تم إرسال طلب الشحن ($${equivalentUsd.toFixed(2)})!`);
     return {
       ok: true,
       isAutoVerified: false,
+      topUp: createdReq,
       message: routedFromStrictAuto
-        ? `نظام الحماية الصارم مفعّل — تم تحويل عملية #${cleanRef} بقيمة $${equivalentUsd.toFixed(2)} USD تلقائياً للمراجعة السريعة من الإدارة واعتماد الرصيد بأمان.`
+        ? `تم تحويل عملية #${cleanRef} بقيمة $${equivalentUsd.toFixed(2)} USD للمراجعة من الإدارة واعتماد الرصيد بأمان.`
+        : gateway.code === 'shamcash'
+        ? `تم استلام طلب الشحن (#${cleanRef}) بقيمة $${equivalentUsd.toFixed(2)} USD — جاري المراقبة والمطابقة التلقائية الفورية عبر شام كاش.`
         : `تم تسجيل طلب الشحن (#${cleanRef}) بقيمة $${equivalentUsd.toFixed(2)} USD بنجاح.`,
     };
   };
@@ -1304,6 +1409,34 @@ export default function App() {
       )
     );
 
+    const applyApprovedCreditLocally = (explicitBalance?: number) => {
+      const isTargetCurrentSession =
+        !target.userId ||
+        target.userId === 'guest' ||
+        target.userId === authUser?.id ||
+        target.userNameAr === authUser?.nameAr;
+      if (isTargetCurrentSession) {
+        const nextWallet =
+          typeof explicitBalance === 'number'
+            ? explicitBalance
+            : Number((walletUsd + target.equivalentUsd).toFixed(2));
+        updateCurrentUserWallet(nextWallet);
+      } else {
+        setManagedUsers((prev) =>
+          prev.map((u) => {
+            if (u.id === target.userId || u.nameAr === target.userNameAr) {
+              const nextBal =
+                typeof explicitBalance === 'number'
+                  ? explicitBalance
+                  : Number((u.balanceUsd + target.equivalentUsd).toFixed(2));
+              return { ...u, balanceUsd: nextBal };
+            }
+            return u;
+          })
+        );
+      }
+    };
+
     // Persist review decision server-side (supports both Admin & Moderator via Bearer token)
     if (authToken) {
       fetch(`/api/topups/${encodeURIComponent(requestId)}/review`, {
@@ -1318,7 +1451,9 @@ export default function App() {
           if (r.ok) {
             const data = await r.json();
             if (action === 'APPROVE') {
-              updateCurrentUserWallet(walletUsd + target.equivalentUsd);
+              applyApprovedCreditLocally(
+                typeof data?.newBalanceUsd === 'number' ? data.newBalanceUsd : undefined
+              );
             }
             if (data?.transaction) {
               setPaymentHistory((prev) =>
@@ -1331,16 +1466,16 @@ export default function App() {
           }
           // Fallback credit if this was a local-only topup not yet present on the server
           if (action === 'APPROVE') {
-            updateCurrentUserWallet(walletUsd + target.equivalentUsd);
+            applyApprovedCreditLocally();
           }
         })
         .catch(() => {
           if (action === 'APPROVE') {
-            updateCurrentUserWallet(walletUsd + target.equivalentUsd);
+            applyApprovedCreditLocally();
           }
         });
     } else if (action === 'APPROVE') {
-      updateCurrentUserWallet(walletUsd + target.equivalentUsd);
+      applyApprovedCreditLocally();
     }
 
     if (action === 'APPROVE') {
@@ -1424,14 +1559,61 @@ export default function App() {
 
   const handleAdjustUserWallet = (userId: string, deltaUsd: number, reasonAr: string) => {
     const targetUser = managedUsers.find((u) => u.id === userId);
+    const currentBal = Number(targetUser?.balanceUsd ?? 0);
+    const computedNextBal = Math.max(0, Number((currentBal + deltaUsd).toFixed(2)));
+    const isCurrentLoggedUser =
+      Boolean(targetUser?.isCurrentSession) ||
+      userId === authUser?.id ||
+      (Boolean(targetUser?.emailOrPhone) &&
+        Boolean(authUser?.emailOrPhone) &&
+        targetUser!.emailOrPhone.toLowerCase() === authUser!.emailOrPhone.toLowerCase());
+
+    if (isCurrentLoggedUser) {
+      setWalletUsd(computedNextBal);
+      setAuthUser((prev) => (prev ? { ...prev, balanceUsd: computedNextBal } : prev));
+    }
+
     setManagedUsers((prev) =>
       prev.map((u) => {
         if (u.id !== userId) return u;
-        const nextBal = Math.max(0, Number((u.balanceUsd + deltaUsd).toFixed(2)));
-        if (u.isCurrentSession) setWalletUsd(nextBal);
-        return { ...u, balanceUsd: nextBal };
+        return { ...u, balanceUsd: computedNextBal };
       })
     );
+
+    if (authToken) {
+      fetch(`/api/admin/staff/${encodeURIComponent(userId)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          deltaUsd,
+          balanceUsd: computedNextBal,
+          reason: reasonAr,
+        }),
+      })
+        .then(async (r) => {
+          if (r.ok) {
+            const data = await r.json();
+            const serverBal =
+              typeof data?.balanceUsd === 'number'
+                ? data.balanceUsd
+                : typeof data?.user?.balanceUsd === 'number'
+                ? data.user.balanceUsd
+                : computedNextBal;
+            if (isCurrentLoggedUser) {
+              setWalletUsd(serverBal);
+              setAuthUser((prev) => (prev ? { ...prev, balanceUsd: serverBal } : prev));
+            }
+            setManagedUsers((prev) =>
+              prev.map((u) => (u.id === userId ? { ...u, balanceUsd: serverBal } : u))
+            );
+          }
+        })
+        .catch(() => {});
+    }
+
     logStaffAuditEvent(
       'WALLET_ADJUST',
       `${targetUser?.nameAr || userId} (${deltaUsd >= 0 ? '+' : ''}$${deltaUsd.toFixed(2)})`,
@@ -1450,6 +1632,12 @@ export default function App() {
       detailsAr: `${reasonAr} (${deltaUsd >= 0 ? '+' : ''}$${deltaUsd.toFixed(2)})`,
       amountUsd: Math.abs(deltaUsd),
     });
+    showToast(
+      'success',
+      deltaUsd >= 0
+        ? `تمت إضافة $${deltaUsd.toFixed(2)} إلى رصيد ${targetUser?.nameAr || 'المستخدم'} وحفظها في قاعدة البيانات!`
+        : `تم خصم $${Math.abs(deltaUsd).toFixed(2)} من رصيد ${targetUser?.nameAr || 'المستخدم'} وحفظها في قاعدة البيانات!`
+    );
   };
 
   const handleAdminCancelOrder = (
@@ -2163,23 +2351,49 @@ export default function App() {
             </button>
           )}
 
-          {/* Notification Bell with Sound, Web Push & Unread Badge */}
-          <NotificationBellMenu
-            lang={lang}
-            authToken={authToken}
-            notifications={notifications}
-            isMuted={isNotifMuted}
-            onToggleMute={handleToggleNotifMute}
-            onMarkAllRead={() =>
-              setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })))
-            }
-            onMarkOneRead={(id) =>
-              setNotifications((prev) =>
-                prev.map((n) => (n.id === id ? { ...n, isRead: true } : n))
-              )
-            }
-            onClearAll={() => setNotifications([])}
-          />
+          {/* Notification Bell with Sound, Web Push & Unread Badge (Logged-In Users Only) */}
+          {authUser && authToken && (
+            <NotificationBellMenu
+              lang={lang}
+              authToken={authToken}
+              platformLogoUrl={resolvedLogoUrl}
+              platformName={resolvedAppShortName}
+              notifications={notifications}
+              isMuted={isNotifMuted}
+              onToggleMute={handleToggleNotifMute}
+              onMarkAllRead={() => {
+                setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+                fetch('/api/notifications/read', {
+                  method: 'PATCH',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${authToken}`,
+                  },
+                  body: JSON.stringify({ all: true }),
+                }).catch(() => {});
+              }}
+              onMarkOneRead={(id) => {
+                setNotifications((prev) =>
+                  prev.map((n) => (n.id === id ? { ...n, isRead: true } : n))
+                );
+                fetch('/api/notifications/read', {
+                  method: 'PATCH',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${authToken}`,
+                  },
+                  body: JSON.stringify({ id }),
+                }).catch(() => {});
+              }}
+              onClearAll={() => {
+                setNotifications([]);
+                fetch('/api/notifications', {
+                  method: 'DELETE',
+                  headers: { Authorization: `Bearer ${authToken}` },
+                }).catch(() => {});
+              }}
+            />
+          )}
 
           <PWAInstallModalAndButton
             lang={lang}
@@ -2504,6 +2718,7 @@ export default function App() {
                 onSelectCountry={setSelectedCountryId}
                 services={smsServices}
                 sourceMode={smsSourceMode}
+                loadingCountries={loadingBootstrap}
                 loadingCatalog={loadingSmsCatalog}
                 onRefreshCatalog={() => fetchSmsCatalog(selectedCountryId)}
                 currency={currency}
@@ -2553,6 +2768,7 @@ export default function App() {
               <WalletWorkspace
                 lang={lang}
                 authToken={authToken}
+                authUser={authUser}
                 walletUsd={walletUsd}
                 currency={currency}
                 rates={exchangeRates}
@@ -2561,21 +2777,54 @@ export default function App() {
                 topUpRequests={topUpRequests}
                 paymentHistory={paymentHistory}
                 onSubmitTopUpRequest={handleSubmitTopUpRequest}
-                onInvoicePaid={({ transaction, walletUsd: newBal, message }) => {
+                onKycUpdated={(status: KycStatus, rejectionReason?: string | null) => {
+                  setAuthUser((prev) =>
+                    prev
+                      ? { ...prev, kycStatus: status, kycRejectionReason: rejectionReason ?? null }
+                      : prev
+                  );
+                }}
+                onShamCashAutoCredited={(matchedReq: TopUpOrderRequest, newBal: number) => {
                   updateCurrentUserWallet(newBal);
-                  setPaymentHistory((prev) => [transaction, ...prev]);
+                  setTopUpRequests((prev) =>
+                    prev.map((r) => (r.id === matchedReq.id ? matchedReq : r))
+                  );
                   pushNotification(
                     'wallet',
-                    `تم شحن رصيدك عبر ${transaction.gatewayLabelAr}`,
-                    `تمت إضافة $${transaction.creditedUsd.toFixed(2)} إلى محفظتك فوراً (عملية #${transaction.referenceId}).`,
+                    `تم شحن رصيدك عبر شام كاش (+$${matchedReq.equivalentUsd.toFixed(2)})`,
+                    `تمت مطابقة حوالتك #${matchedReq.referenceId} تلقائياً وإضافة الرصيد لمحفظتك فوراً.`,
                     'otp'
                   );
-                  appendActivityLog({
-                    type: 'TOPUP_APPROVE',
-                    titleAr: `شحن فوري مؤكد عبر ${transaction.gatewayLabelAr}`,
-                    detailsAr: `رقم العملية #${transaction.referenceId} · تمت إضافة $${transaction.creditedUsd.toFixed(2)}`,
-                    amountUsd: transaction.creditedUsd,
-                  });
+                  showToast(
+                    'success',
+                    `تم التحقق التلقائي من حوالة شام كاش وإضافة $${matchedReq.equivalentUsd.toFixed(2)} إلى محفظتك!`
+                  );
+                }}
+                onInvoicePaid={({ transaction, walletUsd: newBal, message, pendingReview }) => {
+                  if (!pendingReview) {
+                    updateCurrentUserWallet(newBal);
+                    setPaymentHistory((prev) => [transaction, ...prev]);
+                    pushNotification(
+                      'wallet',
+                      `تم شحن رصيدك عبر ${transaction.gatewayLabelAr}`,
+                      `تمت إضافة $${transaction.creditedUsd.toFixed(2)} إلى محفظتك فوراً (عملية #${transaction.referenceId}).`,
+                      'otp'
+                    );
+                    appendActivityLog({
+                      type: 'TOPUP_APPROVE',
+                      titleAr: `شحن فوري مؤكد عبر ${transaction.gatewayLabelAr}`,
+                      detailsAr: `رقم العملية #${transaction.referenceId} · تمت إضافة $${transaction.creditedUsd.toFixed(2)}`,
+                      amountUsd: transaction.creditedUsd,
+                    });
+                  } else {
+                    fetchBootstrap();
+                    pushNotification(
+                      'wallet',
+                      `تم إرسال طلب شحن (${transaction.gatewayLabelAr})`,
+                      `رقم العملية #${transaction.referenceId} بانتظار المراجعة السريعة.`,
+                      'success'
+                    );
+                  }
                   showToast('success', message);
                 }}
                 onRedeemVoucher={handleRedeemVoucher}

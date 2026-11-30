@@ -22,6 +22,13 @@ import {
   calculateEffectiveESimPriceUsd,
 } from '../services/hybridSyncEngine';
 import { useAutoTranslateBatch } from '../services/dynamicTranslator';
+import {
+  ESimPlansSkeleton,
+  WaitingSignalOrb,
+  CatalogPagination,
+} from './LoadingVisuals';
+
+const ESIM_PAGE_SIZE = 8;
 
 interface ESimWorkspaceProps {
   lang?: AppLanguage;
@@ -390,7 +397,7 @@ export const ESimWorkspace: React.FC<ESimWorkspaceProps> = ({
 
   const [regionTab, setRegionTab] = useState<'all' | 'local' | 'regional' | 'global'>('all');
   const [searchQuery, setSearchQuery] = useState('');
-  const [visiblePlansLimit, setVisiblePlansLimit] = useState<number>(10);
+  const [esimPage, setEsimPage] = useState<number>(1);
   const [selectedESimId, setSelectedESimId] = useState<string | null>(
     activeESims[0]?.id || null
   );
@@ -430,6 +437,21 @@ export const ESimWorkspace: React.FC<ESimWorkspaceProps> = ({
       );
     });
   }, [allMergedPlans, regionTab, searchQuery]);
+
+  React.useEffect(() => {
+    setEsimPage(1);
+  }, [regionTab, searchQuery, selectedCountryFilter, selectedValidityFilter]);
+
+  const totalEsimPages = Math.max(1, Math.ceil(filteredPlans.length / ESIM_PAGE_SIZE));
+  const safeEsimPage = Math.min(esimPage, totalEsimPages);
+  const paginatedPlans = useMemo(
+    () =>
+      filteredPlans.slice(
+        (safeEsimPage - 1) * ESIM_PAGE_SIZE,
+        safeEsimPage * ESIM_PAGE_SIZE
+      ),
+    [filteredPlans, safeEsimPage]
+  );
 
   const activeSelectedESim = useMemo(() => {
     return activeESims.find((e) => e.id === selectedESimId) || activeESims[0] || null;
@@ -669,15 +691,63 @@ export const ESimWorkspace: React.FC<ESimWorkspaceProps> = ({
               ))}
             </div>
 
-            {/* Plans Cards Grid */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
-              {filteredPlans.slice(0, visiblePlansLimit).map((plan) => {
-                const isBuying = buyingPlanId === plan.id;
-                return (
-                  <div
-                    key={plan.id}
-                    className="cyber-card-3d p-4 rounded-xl bg-[#090D18]/90 border border-white/10 flex flex-col justify-between gap-4"
-                  >
+            {/* Buying / Provisioning Waiting Indicator */}
+            {buyingPlanId && (
+              <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between gap-2">
+                <WaitingSignalOrb
+                  size="sm"
+                  tone="emerald"
+                  label={c.issuing}
+                  sublabel={
+                    lang === 'tr'
+                      ? 'QR ve kurulum profili hazırlanıyor...'
+                      : lang === 'en'
+                      ? 'Preparing QR code and installation profile...'
+                      : 'جاري تجهيز رمز QR وملف التثبيت...'
+                  }
+                />
+              </div>
+            )}
+
+            {/* Plans Cards Grid (Fixed min-height so switching numbered tabs stays visually balanced) */}
+            <div className="min-h-[520px] flex flex-col justify-between">
+              {loadingESim ? (
+                <div className="space-y-3">
+                  <div className="p-2.5 rounded-xl bg-cyan-500/10 border border-cyan-500/25">
+                    <WaitingSignalOrb
+                      size="sm"
+                      tone="cyan"
+                      label={
+                        lang === 'tr'
+                          ? 'eSIM veri paketleri güncelleniyor...'
+                          : lang === 'en'
+                          ? 'Loading live eSIM data packages...'
+                          : 'جاري تحميل باقات eSIM المتاحة...'
+                      }
+                    />
+                  </div>
+                  <ESimPlansSkeleton cards={6} />
+                </div>
+              ) : filteredPlans.length === 0 ? (
+                <div className="py-16 text-center space-y-2 rounded-xl bg-[#070A12]/60 border border-white/10">
+                  <Globe2 className="w-8 h-8 text-slate-500 mx-auto" />
+                  <p className="text-xs font-bold text-slate-300">
+                    {lang === 'tr'
+                      ? 'Bu filtreye uygun paket bulunamadı.'
+                      : lang === 'en'
+                      ? 'No eSIM packages match your filter.'
+                      : 'لا توجد باقات مطابقة لبحثك حالياً.'}
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 content-start">
+                  {paginatedPlans.map((plan) => {
+                    const isBuying = buyingPlanId === plan.id;
+                    return (
+                      <div
+                        key={plan.id}
+                        className="cyber-card-3d p-4 rounded-xl bg-[#090D18]/90 border border-white/10 flex flex-col justify-between gap-4"
+                      >
                     <div>
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-3 min-w-0">
@@ -752,20 +822,22 @@ export const ESimWorkspace: React.FC<ESimWorkspaceProps> = ({
                         {isBuying ? c.issuing : c.buyActivate}
                       </button>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
 
-            {filteredPlans.length > visiblePlansLimit && (
-              <button
-                type="button"
-                onClick={() => setVisiblePlansLimit((v) => v + 10)}
-                className="w-full py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-extrabold text-cyan-300 cursor-pointer"
-              >
-                {c.showMore(filteredPlans.length - visiblePlansLimit)}
-              </button>
-            )}
+              {!loadingESim && filteredPlans.length > 0 && (
+                <CatalogPagination
+                  lang={lang}
+                  totalItems={filteredPlans.length}
+                  currentPage={safeEsimPage}
+                  pageSize={ESIM_PAGE_SIZE}
+                  onPageChange={setEsimPage}
+                />
+              )}
+            </div>
           </section>
         </div>
 

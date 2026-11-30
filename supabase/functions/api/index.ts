@@ -1,17 +1,56 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 
-const corsHeaders: Record<string, string> = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-webhook-secret",
-  "Access-Control-Allow-Methods": "GET, POST, PATCH, PUT, DELETE, OPTIONS",
-};
+const MAX_SESSION_TTL_SEC = 400 * 24 * 60 * 60; // 400 days browser cap
+const SESSION_COOKIE_NAME = "alisim_session";
 
-function jsonResponse(body: unknown, status = 200) {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { ...corsHeaders, "Content-Type": "application/json; charset=utf-8" },
-  });
+function buildCorsHeaders(req?: Request): Record<string, string> {
+  const origin = req?.headers.get("origin")?.trim();
+  const headers: Record<string, string> = {
+    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-webhook-secret, x-requested-with",
+    "Access-Control-Allow-Methods": "GET, POST, PATCH, PUT, DELETE, OPTIONS",
+  };
+  if (
+    origin &&
+    (origin.startsWith("https://") ||
+      origin.startsWith("http://localhost") ||
+      origin.startsWith("http://127.0.0.1"))
+  ) {
+    headers["Access-Control-Allow-Origin"] = origin;
+    headers["Access-Control-Allow-Credentials"] = "true";
+    headers["Vary"] = "Origin";
+  } else {
+    headers["Access-Control-Allow-Origin"] = "*";
+  }
+  return headers;
+}
+
+function parseCookiesEdge(cookieHeader: string | null): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq <= 0) continue;
+    const key = part.slice(0, eq).trim();
+    const val = part.slice(eq + 1).trim();
+    if (key) {
+      try {
+        out[key] = decodeURIComponent(val);
+      } catch {
+        out[key] = val;
+      }
+    }
+  }
+  return out;
+}
+
+function buildSessionSetCookie(token: string): string {
+  const exp = new Date(Date.now() + MAX_SESSION_TTL_SEC * 1000).toUTCString();
+  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=${MAX_SESSION_TTL_SEC}; Expires=${exp}; HttpOnly; SameSite=None; Secure; Partitioned`;
+}
+
+function buildSessionClearCookie(): string {
+  return `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=None; Secure; Partitioned`;
 }
 
 const OWNER_ADMIN_EMAIL = "3lishops@gmail.com";
@@ -239,17 +278,17 @@ const OFFICIAL_GRIZZLY_GUIDES = [
     id: "guide-sms-activation",
     category: "sms",
     titleAr: "دليل تفعيل الأرقام الافتراضية (SMS OTP)",
-    summaryAr: "الخطوات الرسمية المعتمدة لاستلام كود التفعيل بنجاح وتفادي حظر المنصات.",
+    summaryAr: "الخطوات المعتمدة لاستلام كود التفعيل بنجاح وتفادي قيود التطبيقات دون الكشف عن أي منصات وسيطة.",
     stepsAr: [
-      "اختر الدولة المناسبة والخدمة المطلوبة (واتساب، تيليجرام، جوجل، إلخ) ثم اختر الفئة السعرية المناسبة.",
+      "اختر الدولة المناسبة والتطبيق المطلوب بدقة ثم اختر الفئة السعرية المناسبة.",
       "انسخ الرقم المخصص فور ظهوره في نافذة التفعيل وأدخله في التطبيق المستهدف مع رمز الدولة الصحيح.",
-      "يصل الكود عادة خلال ثوانٍ، ويُوصى بالانتظار ما بين 7 إلى 10 دقائق (بحد أقصى 20 دقيقة هي مدة صلاحية الرقم).",
-      "في حال عدم وصول الكود خلال الدقائق الأولى، اضغط «إلغاء واسترداد» لإرجاع الرصيد لمحفظتك فوراً وتجربة رقم آخر.",
-      "يُفضل استخدام VPN مطابق لدولة الرقم المشتَرى عند التسجيل في التطبيقات الحساسة (مثل واتساب أو جوجل) لرفع نسبة الاستلام.",
-      "إذا كنت بحاجة لرسالة تحقق ثانية على نفس الرقم خلال نافذة الـ 20 دقيقة، استخدم زر «طلب رسالة أخرى» وسيتم حفظ جميع الأكواد المستلمة دون حذف الكود السابق.",
+      "يصل الكود عادة خلال ثوانٍ، وتبقى نافذة استقبال الرسائل فعّالة لمدة 20 دقيقة.",
+      "يتفعّل زر «إلغاء واسترداد» تلقائياً بعد مرور دقيقتين على الأقل من وقت شراء الرقم لضمان استقرار الشبكة، وفي حال الإلغاء قبل وصول أي كود يُعاد كامل المبلغ لمحفظتك فوراً.",
+      "يُفضل استخدام شبكة اتصال مطابقة لدولة الرقم المشتَرى عند التسجيل في التطبيقات الحساسة لرفع نسبة وصول الرسالة.",
+      "إذا كنت بحاجة لرسالة تحقق ثانية على نفس الرقم خلال نافذة الـ 20 دقيقة، استخدم زر «طلب كود إضافي» وسيتم حفظ جميع الأكواد المستلمة دون حذف الكود السابق.",
     ],
     warningAr:
-      "تنبيه هام: الأرقام الافتراضية مخصصة لإنشاء وتفعيل حسابات جديدة فقط. نظراً لقيود بعض التطبيقات، لا يمكن ضمان وصول الكود بنسبة 100% من المحاولة الأولى، وفي حال الإلغاء قبل وصول الكود لا يتم خصم أي مبلغ.",
+      "تنبيه هام: الأرقام الافتراضية مخصصة لإنشاء وتفعيل حسابات جديدة فقط. في حال إلغاء الرقم بعد انتهاء مدة الانتظار دون وصول أي كود لا يتم خصم أي مبلغ من رصيدك.",
   },
   {
     id: "guide-esim-setup",
@@ -257,25 +296,25 @@ const OFFICIAL_GRIZZLY_GUIDES = [
     titleAr: "دليل تثبيت وتفعيل شرائح الإنترنت (eSIM)",
     summaryAr: "إرشادات تشغيل باقات البيانات الدولية (Data-Only eSIM) على أجهزة iOS وAndroid.",
     stepsAr: [
-      "تأكد قبل الشراء أن هاتفك غير مقفل على شبكة معينة (Unlocked) ويدعم تقنية eSIM عبر فاحص التوافق.",
+      "تأكد قبل الشراء أن هاتفك غير مقفل على شبكة معينة (Unlocked) ويدعم تقنية eSIM عبر طلب الرمز *#06# والتأكد من ظهور معرف EID.",
       "بعد الشراء، امسح رمز الـ QR الظاهر في نافذة التفعيل، أو انسخ عنوان SM-DP+ وكود التفعيل لإدخالهما يدوياً من إعدادات الشبكة الخلوية.",
       "على أجهزة iPhone: الإعدادات ← خلوي (Cellular) ← إضافة eSIM ← استخدام رمز QR أو إدخال التفاصيل يدوياً.",
       "على أجهزة Android: الإعدادات ← الاتصالات ← مدير بطاقة SIM ← إضافة eSIM ← مسح رمز QR.",
       "عند الوصول للوجهة، تأكد من تفعيل خيار «تجوال البيانات (Data Roaming)» لخط الـ eSIM وإعادة تشغيل الهاتف إذا لم يتصل بالإنترنت خلال دقيقتين.",
     ],
     warningAr:
-      "شرائح eSIM مخصصة لبيانات الإنترنت فقط (Data-Only 5G/LTE) ولا تدعم المكالمات الصوتية التقليدية أو رسائل SMS الشبكية، ولكن يمكنك استخدام تطبيقات الاتصال عبر الإنترنت (واتساب، تيليجرام) بحرية.",
+      "شرائح eSIM مخصصة لبيانات الإنترنت فقط (Data-Only 5G/LTE) ولا تدعم المكالمات الصوتية التقليدية أو رسائل SMS الشبكية، ولكن يمكنك استخدام تطبيقات الاتصال عبر الإنترنت بحرية.",
   },
   {
     id: "guide-legal-disclaimer",
     category: "disclaimer",
     titleAr: "سياسة الاستخدام وإخلاء المسؤولية القانونية",
-    summaryAr: "إخلاء مسؤولية شفاف متوافق مع سياسة الخدمة المعتمدة في منصة AliSMS لتفعيل الأرقام وشرائح eSIM.",
+    summaryAr: "سياسة الخدمة المعتمدة في منصة alisim لتفعيل الأرقام وشرائح eSIM.",
     stepsAr: [
       "الأرقام المؤقتة صالحة لفترة التفعيل المحددة (20 دقيقة) ولا يمكن إعادة استئجار نفس الرقم لاحقاً بعد انتهاء الجلسة؛ لذا تجنب ربطها بحسابات بنكية أو أصول مالية حرجة دون تفعيل التحقق بخطوتين عبر بريدك.",
-      "منصة AliSMS وسيط تقني مؤتمت لتوفير أرقام التحقق وباقات eSIM، وتخلي مسؤوليتها الكاملة عن أي استخدام غير قانوني أو مخالف لشروط التطبيقات والمنصات الخارجية.",
+      "منصة alisim منصة رقمية مؤتمتة لتوفير أرقام التحقق وباقات eSIM، وتخلي مسؤوليتها الكاملة عن أي استخدام غير قانوني أو مخالف لشروط التطبيقات.",
       "عند استلام كود الـ SMS بنجاح تُعتبر الخدمة مُنفّذة ومكتملة ولا يمكن استرداد قيمة الرقم بعدها.",
-      "في حال عدم استلام أي رسالة خلال صلاحية الرقم أو عند الإلغاء المبكر، يتم إعادة كامل تكلفة الرقم إلى محفظتك داخل المنصة تلقائياً.",
+      "في حال عدم استلام أي رسالة خلال صلاحية الرقم أو عند الإلغاء بعد مرور دقيقتين على الأقل، يتم إعادة كامل تكلفة الرقم إلى محفظتك داخل المنصة تلقائياً.",
       "شرائح eSIM لا يمكن استردادها بعد إصدار ملف الـ LPA / QR Code وتفعيله على الجهاز.",
     ],
     warningAr: "باستخدامك للمنصة وشراء أي رقم أو شريحة eSIM فإنك تقرّ بقراءة والموافقة على شروط الاستخدام وإخلاء المسؤولية المذكورة أعلاه.",
@@ -341,6 +380,101 @@ function normalizeCanonicalEmail(rawEmail: string): string {
 
 function maskKey(k: string | undefined): string {
   return k && k.trim() ? "••••••••••••••••" : "";
+}
+
+const MIN_SMS_CANCEL_LOCK_SEC = 120;
+
+function parseGrizzlyTimestampMs(val: unknown): number | null {
+  if (val === null || val === undefined || val === "") return null;
+  if (typeof val === "number" && Number.isFinite(val)) {
+    return val > 1e12 ? val : val > 1e9 ? val * 1000 : null;
+  }
+  const s = String(val).trim();
+  if (!s) return null;
+  if (/^\d+$/.test(s)) {
+    const n = Number(s);
+    return n > 1e12 ? n : n > 1e9 ? n * 1000 : null;
+  }
+  const isoCandidate = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(s)
+    ? s.replace(" ", "T") + "Z"
+    : s;
+  const parsed = Date.parse(isoCandidate);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function resolveGrizzlyCancelWindow(
+  rawObj: Record<string, any> | null | undefined,
+  createdAtMs: number,
+  existingCancelAvailableAt?: number
+): { cancelLockSec: number; cancelAvailableAt: number; canBeCancelled: boolean } {
+  const nowMs = Date.now();
+  const safeCreatedAt = Number.isFinite(createdAtMs) && createdAtMs > 0 ? createdAtMs : nowMs;
+  const minAllowedAt = safeCreatedAt + MIN_SMS_CANCEL_LOCK_SEC * 1000;
+  let candidateAt = Math.max(minAllowedAt, Number(existingCancelAvailableAt || 0));
+
+  const obj = rawObj && typeof rawObj === "object" ? rawObj : {};
+  const activationTimeMs = parseGrizzlyTimestampMs(obj.activationTime) ?? safeCreatedAt;
+  candidateAt = Math.max(candidateAt, activationTimeMs + MIN_SMS_CANCEL_LOCK_SEC * 1000);
+
+  const explicitCancelAt = parseGrizzlyTimestampMs(obj.cancelTime ?? obj.canCancelAt);
+  if (explicitCancelAt && explicitCancelAt > candidateAt) {
+    candidateAt = explicitCancelAt;
+  }
+
+  const rawSec = Number(obj.cancelAfter ?? obj.minCancelSec ?? obj.cancelTimeout ?? 0);
+  if (Number.isFinite(rawSec) && rawSec > 0) {
+    const secClamped = Math.max(MIN_SMS_CANCEL_LOCK_SEC, Math.min(900, Math.round(rawSec)));
+    candidateAt = Math.max(candidateAt, activationTimeMs + secClamped * 1000);
+  }
+
+  const hasFlag = obj.canBeCancelled !== undefined || obj.canCancel !== undefined;
+  const rawFlag = obj.canBeCancelled ?? obj.canCancel;
+  const upstreamSaysBlocked =
+    hasFlag &&
+    (rawFlag === false ||
+      rawFlag === 0 ||
+      String(rawFlag).toLowerCase() === "false" ||
+      String(rawFlag) === "0");
+  const upstreamSaysAllowed =
+    hasFlag &&
+    (rawFlag === true ||
+      rawFlag === 1 ||
+      String(rawFlag).toLowerCase() === "true" ||
+      String(rawFlag) === "1");
+
+  if (upstreamSaysBlocked) {
+    candidateAt = Math.max(candidateAt, nowMs + 25_000);
+  } else if (upstreamSaysAllowed) {
+    candidateAt = Math.max(minAllowedAt, activationTimeMs + MIN_SMS_CANCEL_LOCK_SEC * 1000);
+  }
+
+  const cancelLockSec = Math.max(
+    MIN_SMS_CANCEL_LOCK_SEC,
+    Math.min(900, Math.round((candidateAt - safeCreatedAt) / 1000))
+  );
+  return {
+    cancelLockSec,
+    cancelAvailableAt: candidateAt,
+    canBeCancelled: nowMs >= candidateAt && !upstreamSaysBlocked,
+  };
+}
+
+async function fetchGrizzlyActiveActivations(): Promise<any[]> {
+  if (!(Deno.env.get("GRIZZLY_API_KEY") || "").trim()) return [];
+  try {
+    const raw = await callGrizzlyApi({ action: "getActiveActivations" });
+    if (raw.startsWith("{") || raw.startsWith("[")) {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed.activeActivations)
+        ? parsed.activeActivations
+        : Array.isArray(parsed.data)
+        ? parsed.data
+        : [];
+    }
+  } catch {}
+  return [];
 }
 
 async function callGrizzlyApi(params: Record<string, string>): Promise<string> {
@@ -441,7 +575,314 @@ async function ensureAdminSeeded(supabase: any) {
   }
 }
 
-function sanitizeDbUser(u: any) {
+const USDT_TRC20_CONTRACT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t";
+const USDT_BEP20_CONTRACT = "0x55d398326f99059ff775485246999027b3197955";
+const ERC20_TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+const BSC_RPC_ENDPOINTS = [
+  "https://bsc-dataseed.binance.org",
+  "https://bsc-dataseed1.binance.org",
+  "https://bsc-rpc.publicnode.com",
+];
+
+function isSafeHttpUrl(val: string): boolean {
+  try {
+    const u = new URL(val);
+    return u.protocol === "https:" || u.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+function isSafeUploadedImageDataUrl(val: string): boolean {
+  return (
+    /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(val) &&
+    val.length <= 2_500_000
+  );
+}
+
+function normalizePaymentRef(ref: string): string {
+  return String(ref || "")
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, "");
+}
+
+function timingSafeEqualString(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const ab = enc.encode(a);
+  const bb = enc.encode(b);
+  const max = Math.max(ab.length, bb.length);
+  let diff = ab.length ^ bb.length;
+  for (let i = 0; i < max; i++) diff |= (ab[i] ?? 0) ^ (bb[i] ?? 0);
+  return diff === 0;
+}
+
+function toBase64Url(bytes: Uint8Array): string {
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function fromBase64Url(input: string): string {
+  const padded = input.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((input.length + 3) % 4);
+  const bin = atob(padded);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+async function signOAuthStateEdge(secret: string, redirectUri: string): Promise<string> {
+  const json = JSON.stringify({
+    nonce: randomHex(12),
+    exp: Date.now() + 10 * 60_000,
+    redirectUri,
+  });
+  const payload = toBase64Url(new TextEncoder().encode(json));
+  const sig = await hmacSha256Hex(secret, payload);
+  return `${payload}.${sig}`;
+}
+
+async function verifyOAuthStateEdge(
+  secret: string,
+  stateRaw: string
+): Promise<{ valid: boolean; redirectUri?: string }> {
+  const parts = String(stateRaw || "").split(".");
+  if (parts.length !== 2) return { valid: false };
+  const [payload, sig] = parts;
+  const expected = await hmacSha256Hex(secret, payload);
+  if (!timingSafeEqualString(sig, expected)) return { valid: false };
+  try {
+    const parsed = JSON.parse(fromBase64Url(payload));
+    if (!parsed?.exp || Date.now() > Number(parsed.exp)) return { valid: false };
+    return { valid: true, redirectUri: String(parsed.redirectUri || "") };
+  } catch {
+    return { valid: false };
+  }
+}
+
+async function loadKycMap(supabase: any): Promise<Record<string, any>> {
+  const mapObj = await getKvValue<Record<string, any>>(supabase, "kyc_verifications_map", {});
+  return mapObj && typeof mapObj === "object" ? mapObj : {};
+}
+
+async function saveKycRecord(supabase: any, rec: any) {
+  const mapObj = await loadKycMap(supabase);
+  mapObj[String(rec.userId)] = rec;
+  await setKvValue(supabase, "kyc_verifications_map", mapObj);
+}
+
+function getKycForUser(kycMap: Record<string, any>, userId: string): {
+  kycStatus: "NOT_SUBMITTED" | "PENDING" | "APPROVED" | "REJECTED";
+  kycRejectionReason: string | null;
+} {
+  const rec = kycMap[userId];
+  if (!rec) return { kycStatus: "NOT_SUBMITTED", kycRejectionReason: null };
+  return {
+    kycStatus: rec.status || "PENDING",
+    kycRejectionReason: rec.rejectionReason || null,
+  };
+}
+
+async function loadUserNotifications(supabase: any, userId: string): Promise<any[]> {
+  if (!userId) return [];
+  const rows = await getKvValue<any[]>(supabase, `user_notifications::${userId}`, []);
+  return Array.isArray(rows) ? rows : [];
+}
+
+async function saveUserNotifications(supabase: any, userId: string, list: any[]) {
+  if (!userId) return;
+  await setKvValue(supabase, `user_notifications::${userId}`, list.slice(0, 80));
+}
+
+async function pushAccountNotificationToDb(
+  supabase: any,
+  userId: string,
+  category: string,
+  titleAr: string,
+  bodyAr: string
+) {
+  if (!userId) return null;
+  const current = await loadUserNotifications(supabase, userId);
+  const item = {
+    id: `ntf-${Date.now().toString(36)}-${randomHex(2)}`,
+    category: category || "system",
+    titleAr,
+    bodyAr,
+    createdAt: Date.now(),
+    isRead: false,
+  };
+  await saveUserNotifications(supabase, userId, [item, ...current].slice(0, 80));
+  return item;
+}
+
+async function getEffectiveShamCashWebhookSecret(supabase: any): Promise<string> {
+  const envSec = (Deno.env.get("SHAMCASH_WEBHOOK_SECRET") || "").trim();
+  if (envSec) return envSec;
+  const kvSec = await getKvValue<string>(supabase, "shamcash_webhook_secret_cfg", "");
+  return typeof kvSec === "string" ? kvSec.trim() : "";
+}
+
+async function callBscJsonRpc(method: string, params: unknown[]): Promise<any> {
+  let lastErr: unknown = null;
+  for (const rpcUrl of BSC_RPC_ENDPOINTS) {
+    try {
+      const resp = await fetch(rpcUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!resp.ok) continue;
+      const json: any = await resp.json();
+      if (json && !json.error) return json.result;
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr || new Error("BSC_RPC_FAILED");
+}
+
+function normalizeDigitsEdge(input: string): string {
+  const ar = "٠١٢٣٤٥٦٧٨٩";
+  const fa = "۰۱۲۳۴۵۶۷۸۹";
+  let out = "";
+  for (const ch of input) {
+    const ia = ar.indexOf(ch);
+    if (ia !== -1) { out += String(ia); continue; }
+    const ifa = fa.indexOf(ch);
+    if (ifa !== -1) { out += String(ifa); continue; }
+    if (ch === "٫") { out += "."; continue; }
+    if (ch === "٬") { out += ","; continue; }
+    out += ch;
+  }
+  return out;
+}
+
+function parseNumericAmountEdge(rawNum: string): number | null {
+  const cleaned = rawNum.trim().replace(/\s+/g, "");
+  if (!cleaned) return null;
+  let normalized = cleaned;
+  if (/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(cleaned)) {
+    normalized = cleaned.replace(/,/g, "");
+  } else if (/^\d+,\d{1,2}$/.test(cleaned)) {
+    normalized = cleaned.replace(",", ".");
+  } else {
+    normalized = cleaned.replace(/,/g, "");
+  }
+  const val = Number(normalized);
+  if (!Number.isFinite(val) || val <= 0 || val > 100_000_000) return null;
+  return val;
+}
+
+function detectCurrencyEdge(raw: string): "USD" | "SYP" | "TRY" {
+  const upper = raw.toUpperCase();
+  if (/SYP|ل\.?\s*س|ليرة\s*سوري|ليره\s*سوري|سوري/i.test(raw) || upper.includes("SYP")) return "SYP";
+  if (/TRY|TL|₺|ل\.?\s*ت|ليرة\s*تركي|ليره\s*تركي|تركي/i.test(raw) || upper.includes("TRY")) return "TRY";
+  return "USD";
+}
+
+function parseShamCashPayloadEdge(payload: Record<string, unknown>) {
+  const title = typeof payload.title === "string" ? payload.title.trim() : "";
+  const rawInput =
+    typeof payload.raw_text === "string"
+      ? payload.raw_text.trim()
+      : typeof payload.text === "string"
+      ? payload.text.trim()
+      : "";
+  const sourceApp =
+    typeof payload.app_name === "string" && payload.app_name.trim()
+      ? payload.app_name.trim().slice(0, 120)
+      : "AutoRelay";
+  const combinedRaw = [title, rawInput].filter(Boolean).join(" | ").slice(0, 2000);
+  const normText = normalizeDigitsEdge(combinedRaw);
+
+  let txId =
+    typeof payload.transaction_id === "string"
+      ? normalizeDigitsEdge(payload.transaction_id).trim()
+      : typeof payload.reference_id === "string"
+      ? normalizeDigitsEdge(payload.reference_id).trim()
+      : typeof payload.referenceId === "string"
+      ? normalizeDigitsEdge(payload.referenceId).trim()
+      : "";
+
+  let amount: number | null = null;
+  if (typeof payload.amount === "number" && Number.isFinite(payload.amount) && payload.amount > 0) {
+    amount = payload.amount;
+  } else if (typeof payload.amount === "string" && payload.amount.trim()) {
+    amount = parseNumericAmountEdge(normalizeDigitsEdge(payload.amount));
+  }
+
+  let currency: "USD" | "SYP" | "TRY" =
+    typeof payload.currency === "string" && payload.currency.trim()
+      ? detectCurrencyEdge(payload.currency)
+      : detectCurrencyEdge(normText);
+
+  if (!txId && amount === null && normText && /(تم\s+إرسال\s+حوالة|تم\s+ارسال\s+حوالة|قمت\s+بتحويل|رمز\s+التحقق|كود\s+التحقق|OTP\s+code|you\s+sent\s+)/i.test(normText)) {
+    return { ok: false as const, code: "IGNORED_NON_CREDIT_NOTIFICATION", error: "Notification is outgoing or OTP; ignored." };
+  }
+
+  if (!txId && normText) {
+    const patterns = [
+      /(?:رقم\s*(?:العملية|الحوالة|التحويل|المرجع|الاشعار|الإشعار|المعاملة)|المرجع|العملية)\s*[:：#\-]?\s*([A-Z0-9][A-Z0-9_-]{3,40})/i,
+      /(?:transaction\s*(?:id|no|number|#)?|tx\s*(?:id|#)?|ref(?:erence)?\s*(?:id|no|#)?|order\s*(?:id|#)?)\s*[:：#\-]?\s*([A-Z0-9][A-Z0-9_-]{3,40})/i,
+      /#([A-Z0-9][A-Z0-9_-]{4,40})/i,
+    ];
+    for (const p of patterns) {
+      const m = normText.match(p);
+      if (m?.[1]) { txId = m[1].trim(); break; }
+    }
+  }
+
+  if (amount === null && normText) {
+    const amountPatterns = [
+      /(\d[\d,]*(?:\.\d{1,4})?)\s*(USD|USDT|\$|دولار|د\.?\s*أ|SYP|ل\.?\s*س|ليرة\s*سوري(?:ة)?|ليره\s*سوري(?:ة)?|TRY|TL|₺|ل\.?\s*ت|ليرة\s*تركي(?:ة)?)/i,
+      /(USD|USDT|\$|SYP|TRY|TL|₺)\s*(\d[\d,]*(?:\.\d{1,4})?)/i,
+      /(?:بمبلغ|بقيمة|مبلغ|قيمة|amount|received|استلام|تحويل)\s*[:：]?\s*(\d[\d,]*(?:\.\d{1,4})?)/i,
+    ];
+    for (const p of amountPatterns) {
+      const m = normText.match(p);
+      if (!m) continue;
+      const numCandidate = /^\d/.test(m[1]) ? m[1] : m[2];
+      const currCandidate = /^\d/.test(m[1]) ? m[2] : m[1];
+      const parsed = numCandidate ? parseNumericAmountEdge(numCandidate) : null;
+      if (parsed !== null) {
+        amount = parsed;
+        if (currCandidate) currency = detectCurrencyEdge(currCandidate);
+        break;
+      }
+    }
+  }
+
+  if (!txId && normText) {
+    const amtDigits = amount !== null ? String(Math.trunc(amount)) : "";
+    const candidates = normText.match(/\b[A-Z]{0,4}\d{6,20}\b/gi) || [];
+    for (const c of candidates) {
+      const clean = c.trim();
+      if (clean !== amtDigits && !/^09\d{8}$/.test(clean) && !/^9639\d{8}$/.test(clean)) {
+        txId = clean;
+        break;
+      }
+    }
+  }
+
+  const normalizedTxId = normalizePaymentRef(txId);
+  if (!normalizedTxId || normalizedTxId.length < 4 || normalizedTxId.length > 64) {
+    return { ok: false as const, code: "MISSING_TRANSACTION_ID", error: "Could not extract a valid transaction_id." };
+  }
+  if (amount === null || !Number.isFinite(amount) || amount <= 0) {
+    return { ok: false as const, code: "MISSING_AMOUNT", error: "Could not extract a valid amount." };
+  }
+
+  return {
+    ok: true as const,
+    data: { transactionId: txId.trim(), normalizedTxId, amount, currency, rawText: combinedRaw, sourceApp },
+  };
+}
+
+function sanitizeDbUser(
+  u: any,
+  kycMeta?: { kycStatus: "NOT_SUBMITTED" | "PENDING" | "APPROVED" | "REJECTED"; kycRejectionReason: string | null }
+) {
   const memo = u.transfer_memo_tag || generateTransferMemoTag(String(u.id));
   return {
     id: String(u.id),
@@ -463,14 +904,45 @@ function sanitizeDbUser(u: any) {
     ordersCount: Number(u.orders_count || 0),
     isSuspended: Boolean(u.is_suspended),
     lastActiveAt: Number(u.last_active_at || Date.now()),
+    kycStatus: kycMeta?.kycStatus || "NOT_SUBMITTED",
+    kycRejectionReason: kycMeta?.kycRejectionReason ?? null,
   };
 }
 
-async function getAuthUser(req: Request, supabase: any): Promise<any | null> {
+async function getAuthUserWithToken(
+  req: Request,
+  supabase: any
+): Promise<{ user: any; token: string } | null> {
   const header = req.headers.get("authorization") || "";
-  if (!header.startsWith("Bearer ")) return null;
-  const token = header.slice(7).trim();
-  if (!token || token.startsWith("sb_publishable_") || token.startsWith("eyJ")) return null;
+  let token = "";
+  let viaCookie = false;
+  if (header.startsWith("Bearer ")) {
+    const t = header.slice(7).trim();
+    if (t && !t.startsWith("sb_publishable_") && !t.startsWith("eyJ")) {
+      token = t;
+    }
+  }
+  if (!token) {
+    const cookies = parseCookiesEdge(req.headers.get("cookie"));
+    const ct = cookies[SESSION_COOKIE_NAME];
+    if (ct) {
+      token = ct;
+      viaCookie = true;
+    }
+  }
+  if (!token) return null;
+
+  const method = req.method.toUpperCase();
+  if (viaCookie && !["GET", "HEAD", "OPTIONS"].includes(method)) {
+    const hasCustomHeader = (req.headers.get("x-requested-with") || "").trim() === "alisim";
+    const origin = (req.headers.get("origin") || "").trim();
+    const isTrustedOrigin =
+      origin.startsWith("https://") ||
+      origin.startsWith("http://localhost") ||
+      origin.startsWith("http://127.0.0.1");
+    if (!hasCustomHeader && !isTrustedOrigin) return null;
+  }
+
   const { data: sess } = await supabase
     .from("auth_sessions")
     .select("*")
@@ -495,7 +967,12 @@ async function getAuthUser(req: Request, supabase: any): Promise<any | null> {
   if (w && w.balance_usd !== undefined) {
     usr.balance_usd = Number(w.balance_usd || 0);
   }
-  return usr;
+  return { user: usr, token };
+}
+
+async function getAuthUser(req: Request, supabase: any): Promise<any | null> {
+  const res = await getAuthUserWithToken(req, supabase);
+  return res?.user || null;
 }
 
 async function createSession(supabase: any, userId: string, role: string): Promise<string> {
@@ -504,7 +981,7 @@ async function createSession(supabase: any, userId: string, role: string): Promi
     token,
     user_id: userId,
     role,
-    expires_at: Date.now() + 7 * 24 * 60 * 60 * 1000,
+    expires_at: Date.now() + MAX_SESSION_TTL_SEC * 1000,
   });
   return token;
 }
@@ -529,8 +1006,15 @@ async function insertActivityLog(
 }
 
 Deno.serve(async (req: Request) => {
+  const reqCorsHeaders = buildCorsHeaders(req);
+  const jsonResponse = (body: unknown, status = 200, extraHeaders?: Record<string, string>) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { ...reqCorsHeaders, "Content-Type": "application/json; charset=utf-8", ...extraHeaders },
+    });
+
   if (req.method === "OPTIONS") {
-    return new Response("ok", { headers: corsHeaders });
+    return new Response("ok", { headers: reqCorsHeaders });
   }
 
   const supabaseUrl = (Deno.env.get("SUPABASE_URL") || "").trim();
@@ -543,11 +1027,13 @@ Deno.serve(async (req: Request) => {
   // Normalize path whether called as /functions/v1/api/bootstrap or /api/bootstrap
   let path = url.pathname
     .replace(/^\/functions\/v1\/api/, "/api")
-    .replace(/^\/api\/api\//, "/api/");
+    .replace(/^\/api\/api\//, "/api/")
+    .replace(/\/+$/, "") || "/";
   if (!path.startsWith("/api")) {
     path = `/api${path.startsWith("/") ? "" : "/"}${path}`;
   }
   const method = req.method.toUpperCase();
+  const stateSigningSecret = (Deno.env.get("OAUTH_STATE_SECRET") || serviceRoleKey).trim();
 
   let body: any = {};
   if (["POST", "PATCH", "PUT"].includes(method)) {
@@ -581,6 +1067,10 @@ Deno.serve(async (req: Request) => {
         actRes,
         lpaRes,
         favRes,
+        authUsersRes,
+        kycMap,
+        userNotifications,
+        shamcashSecretVal,
       ] = await Promise.all([
         getAppSettings(supabase),
         getProviderBalance(),
@@ -598,6 +1088,12 @@ Deno.serve(async (req: Request) => {
           ? supabase.from("esim_lpa_inventory").select("*").order("added_at", { ascending: false }).limit(200)
           : Promise.resolve({ data: [] }),
         supabase.from("user_favorites").select("*").limit(1),
+        isStaff
+          ? supabase.from("auth_users").select("*").order("last_active_at", { ascending: false })
+          : Promise.resolve({ data: [] }),
+        loadKycMap(supabase),
+        authUser ? loadUserNotifications(supabase, String(authUser.id)) : Promise.resolve([]),
+        getEffectiveShamCashWebhookSecret(supabase),
       ]);
 
       const gatewayRows = gwRes.data || [];
@@ -675,6 +1171,7 @@ Deno.serve(async (req: Request) => {
         });
 
       const walletRows = walletsRes.data || [];
+      const authUserRows = authUsersRes.data || [];
       let liveWalletUsd = 0;
       if (authUser) {
         const matched = walletRows.find(
@@ -682,43 +1179,76 @@ Deno.serve(async (req: Request) => {
             String(w.user_id) === String(authUser.id) ||
             (w.email_or_phone && String(w.email_or_phone).toLowerCase() === String(authUser.email).toLowerCase())
         );
-        liveWalletUsd = matched ? Number(Number(matched.balance_usd || 0).toFixed(2)) : Number(authUser.balance_usd || 0);
+        liveWalletUsd = matched
+          ? Number(Number(matched.balance_usd ?? authUser.balance_usd ?? 0).toFixed(2))
+          : Number(Number(authUser.balance_usd || 0).toFixed(2));
       }
 
-      const managedUsers = isStaff
-        ? walletRows.map((w: any) => ({
-            id: String(w.user_id),
-            nameAr: String(w.user_name_ar || "عميل المنصة"),
-            emailOrPhone: String(w.email_or_phone || w.user_id),
-            balanceUsd: Number(Number(w.balance_usd || 0).toFixed(2)),
-            totalSpentUsd: Number(Number(w.total_spent_usd || 0).toFixed(2)),
-            ordersCount: Number(w.orders_count || 0),
-            role: ["ADMIN", "MODERATOR", "RESELLER", "USER"].includes(String(w.role).toUpperCase())
-              ? String(w.role).toUpperCase()
-              : "USER",
-            vipDiscountPercent: Number(w.vip_discount_percent || 0),
-            lastActiveAt: w.updated_at ? new Date(w.updated_at).getTime() : Date.now(),
-          }))
-        : [];
+      const managedUsersMap = new Map<string, any>();
+      if (isStaff) {
+        for (const u of authUserRows) {
+          const w = walletRows.find(
+            (wr: any) =>
+              String(wr.user_id) === String(u.id) ||
+              (wr.email_or_phone && String(wr.email_or_phone).toLowerCase() === String(u.email).toLowerCase())
+          );
+          const bal = w && w.balance_usd !== undefined ? Number(w.balance_usd) : Number(u.balance_usd || 0);
+          const sanitized = sanitizeDbUser({ ...u, balance_usd: bal }, getKycForUser(kycMap, String(u.id)));
+          managedUsersMap.set(String(u.id), {
+            ...sanitized,
+            isCurrentSession: Boolean(authUser && String(u.id) === String(authUser.id)),
+          });
+        }
+        for (const w of walletRows) {
+          const uid = String(w.user_id);
+          if (!managedUsersMap.has(uid)) {
+            const kycMeta = getKycForUser(kycMap, uid);
+            managedUsersMap.set(uid, {
+              id: uid,
+              nameAr: String(w.user_name_ar || "عميل المنصة"),
+              emailOrPhone: String(w.email_or_phone || uid),
+              balanceUsd: Number(Number(w.balance_usd || 0).toFixed(2)),
+              totalSpentUsd: Number(Number(w.total_spent_usd || 0).toFixed(2)),
+              ordersCount: Number(w.orders_count || 0),
+              role: ["ADMIN", "MODERATOR", "RESELLER", "USER"].includes(String(w.role).toUpperCase())
+                ? String(w.role).toUpperCase()
+                : "USER",
+              isProtectedAdmin: String(w.role).toUpperCase() === "ADMIN" || String(w.email_or_phone).toLowerCase() === OWNER_ADMIN_EMAIL,
+              vipDiscountPercent: Number(w.vip_discount_percent || 0),
+              isCurrentSession: Boolean(authUser && uid === String(authUser.id)),
+              lastActiveAt: w.updated_at ? new Date(w.updated_at).getTime() : Date.now(),
+              kycStatus: kycMeta.kycStatus,
+              kycRejectionReason: kycMeta.kycRejectionReason,
+            });
+          }
+        }
+      }
+      const managedUsers = Array.from(managedUsersMap.values());
 
-      const activeSmsOrders = (smsRes.data || []).map((s: any) => ({
-        id: String(s.id),
-        activationId: String(s.activation_id),
-        serviceCode: String(s.service_code),
-        serviceNameAr: String(s.service_name_ar),
-        countryId: String(s.country_id),
-        countryNameAr: String(s.country_name_ar),
-        iso2: String(s.iso2 || "un"),
-        phoneNumber: String(s.phone_number),
-        priceUsd: Number(s.price_usd || 0),
-        priceSyp: Number(s.price_syp || 0),
-        status: String(s.status || "WAITING_SMS"),
-        smsCode: s.sms_code || null,
-        fullSmsText: s.full_sms_text || null,
-        createdAt: s.created_at ? new Date(s.created_at).getTime() : Date.now(),
-        expiresAt: s.expires_at ? new Date(s.expires_at).getTime() : Date.now(),
-        isLiveApi: true,
-      }));
+      const activeSmsOrders = (smsRes.data || []).map((s: any) => {
+        const createdAtMs = s.created_at ? new Date(s.created_at).getTime() : Date.now();
+        const minCancelAt = createdAtMs + MIN_SMS_CANCEL_LOCK_SEC * 1000;
+        return {
+          id: String(s.id),
+          activationId: String(s.activation_id),
+          serviceCode: String(s.service_code),
+          serviceNameAr: String(s.service_name_ar),
+          countryId: String(s.country_id),
+          countryNameAr: String(s.country_name_ar),
+          iso2: String(s.iso2 || "un"),
+          phoneNumber: String(s.phone_number),
+          priceUsd: Number(s.price_usd || 0),
+          priceSyp: Number(s.price_syp || 0),
+          status: String(s.status || "WAITING_SMS"),
+          smsCode: s.sms_code || null,
+          fullSmsText: s.full_sms_text || null,
+          createdAt: createdAtMs,
+          expiresAt: s.expires_at ? new Date(s.expires_at).getTime() : Date.now(),
+          cancelLockSec: MIN_SMS_CANCEL_LOCK_SEC,
+          cancelAvailableAt: minCancelAt,
+          isLiveApi: true,
+        };
+      });
 
       const activeESimOrders = (esimRes.data || []).map((e: any) => ({
         id: String(e.id),
@@ -844,9 +1374,11 @@ Deno.serve(async (req: Request) => {
           binanceUsdtTrc20,
           binanceUsdtBep20,
           hasBinanceApiKeys: Boolean(Deno.env.get("BINANCE_API_KEY") && Deno.env.get("BINANCE_API_SECRET")),
+          hasGoogleOAuth: Boolean(Deno.env.get("GOOGLE_CLIENT_ID") && Deno.env.get("GOOGLE_CLIENT_SECRET")),
+          hasShamCashWebhookSecret: Boolean(shamcashSecretVal),
           hasSupabaseConfig: true,
           supabaseTablesReady: true,
-          supabaseStatusMessage: "متصل بقاعدة بيانات Supabase السحابية مباشرة ✓",
+          supabaseStatusMessage: "متصل بقاعدة البيانات السحابية وجميع الجداول جاهزة ✓",
           autoVerifyPayments: true,
           lowProviderBalanceThresholdUsd: 10,
           isProviderBalanceLow: balanceUsd !== null && balanceUsd < 10,
@@ -854,6 +1386,7 @@ Deno.serve(async (req: Request) => {
         activeSmsOrders,
         activeESimOrders,
         paymentHistory,
+        notifications: userNotifications,
       });
     }
 
@@ -892,22 +1425,46 @@ Deno.serve(async (req: Request) => {
               const vObj = val as any;
               const cost = Number(vObj.price ?? vObj.cost ?? 0);
               const count = Number(vObj.count ?? 0);
-              const rawTiers: { providerId: string; count: number; priceRub: number }[] = [];
+              const byPrice = new Map<number, { providerIds: string[]; count: number; priceRub: number }>();
               if (vObj.providers && typeof vObj.providers === "object") {
                 for (const [pId, pData] of Object.entries(vObj.providers)) {
                   const pd = pData as any;
                   const pPrices = Array.isArray(pd.price) ? pd.price.map(Number) : [Number(pd.price || cost)];
+                  const pid = String(pd.provider_id || pId);
+                  const pCount = Number(pd.count || 0);
                   for (const pr of pPrices) {
                     if (pr > 0) {
-                      rawTiers.push({
-                        providerId: String(pd.provider_id || pId),
-                        count: Number(pd.count || 0),
-                        priceRub: pr,
-                      });
+                      const priceKey = Number(pr.toFixed(4));
+                      const existing = byPrice.get(priceKey);
+                      if (existing) {
+                        if (!existing.providerIds.includes(pid)) existing.providerIds.push(pid);
+                        existing.count += pCount;
+                      } else {
+                        byPrice.set(priceKey, {
+                          providerIds: [pid],
+                          count: pCount,
+                          priceRub: priceKey,
+                        });
+                      }
                     }
                   }
                 }
               }
+              const basePriceKey = Number(cost.toFixed(4));
+              if (basePriceKey > 0 && !byPrice.has(basePriceKey)) {
+                byPrice.set(basePriceKey, {
+                  providerIds: ["direct"],
+                  count,
+                  priceRub: basePriceKey,
+                });
+              }
+              const rawTiers = Array.from(byPrice.values())
+                .sort((a, b) => a.priceRub - b.priceRub)
+                .map((item) => ({
+                  providerId: item.providerIds.join(","),
+                  count: item.count > 0 ? item.count : count,
+                  priceRub: item.priceRub,
+                }));
               if (cost > 0 && count > 0) {
                 livePricesObj[serviceCode] = { cost, count, rawTiers };
               }
@@ -1009,18 +1566,36 @@ Deno.serve(async (req: Request) => {
         let priceTiers = [];
         if (liveItem.rawTiers && liveItem.rawTiers.length > 0) {
           const sorted = [...liveItem.rawTiers].sort((a, b) => a.priceRub - b.priceRub);
-          priceTiers = sorted.map((t, idx) => {
+          const byFinalUsd = new Map<number, ReturnType<typeof calcTier>>();
+          for (const t of sorted) {
+            const c = calcTier(t.priceRub, t.providerId, "", 90, t.count || liveItem.count);
+            const existing = byFinalUsd.get(c.finalPriceUsd);
+            if (existing) {
+              existing.count += c.count;
+              if (c.providerId !== "direct" && !existing.providerId.split(",").includes(c.providerId)) {
+                existing.providerId = existing.providerId === "direct" ? c.providerId : `${existing.providerId},${c.providerId}`;
+              }
+            } else {
+              byFinalUsd.set(c.finalPriceUsd, c);
+            }
+          }
+          const deduped = Array.from(byFinalUsd.values()).sort((a, b) => a.finalPriceUsd - b.finalPriceUsd);
+          priceTiers = deduped.map((t, idx) => {
             const label =
               idx === 0
-                ? `المزود #${t.providerId} (أقل سعر)`
-                : idx === sorted.length - 1 && sorted.length >= 3
-                ? `المزود #${t.providerId} (أعلى جودة وأسرع وصول)`
-                : `المزود #${t.providerId} (فئة ${idx + 1})`;
-            const rate = Math.min(99, 84 + Math.round((idx / Math.max(1, sorted.length - 1)) * 15));
-            return calcTier(t.priceRub, t.providerId, label, rate, t.count || liveItem.count);
+                ? "الفئة السعرية 1 (السعر الأدنى)"
+                : idx === deduped.length - 1 && deduped.length >= 2
+                ? `الفئة السعرية ${idx + 1} (أعلى أولوية ووصول فوري)`
+                : `الفئة السعرية ${idx + 1}`;
+            const rate = Math.min(99, 86 + Math.round((idx / Math.max(1, deduped.length - 1)) * 13));
+            return {
+              ...t,
+              providerLabelAr: label,
+              deliveryRate: rate,
+            };
           });
         } else {
-          priceTiers = [calcTier(liveItem.cost, "direct", "التسعيرة المباشرة الحية", 92, liveItem.count)];
+          priceTiers = [calcTier(liveItem.cost, "direct", "الفئة السعرية 1 (السعر المباشر)", 92, liveItem.count)];
         }
         const lowest = priceTiers[0];
         return {
@@ -1132,26 +1707,40 @@ Deno.serve(async (req: Request) => {
       const apiResp = await callGrizzlyApi(apiParams);
       let activationId = "";
       let phoneNumber = "";
-      let cancelLockSec = 120;
+      const purchaseTimeMs = Date.now();
+      let orderCreatedAtMs = purchaseTimeMs;
+      let cancelLockSec = Math.max(
+        MIN_SMS_CANCEL_LOCK_SEC,
+        finalPriceUsd >= 1.5 ? 180 : finalPriceUsd >= 0.7 ? 150 : 120
+      );
+      let cancelAvailableAtMs = purchaseTimeMs + cancelLockSec * 1000;
 
       if (apiResp.startsWith("{")) {
         const parsed = JSON.parse(apiResp);
         if (parsed.activationId && parsed.phoneNumber) {
           activationId = String(parsed.activationId);
           phoneNumber = String(parsed.phoneNumber).startsWith("+") ? String(parsed.phoneNumber) : `+${parsed.phoneNumber}`;
+          const parsedCreatedAt = parseGrizzlyTimestampMs(parsed.activationTime) ?? purchaseTimeMs;
+          orderCreatedAtMs = Math.min(purchaseTimeMs, parsedCreatedAt);
+          const win = resolveGrizzlyCancelWindow(parsed, orderCreatedAtMs, cancelAvailableAtMs);
+          const originCost = Number(parsed.activationCost || baseCostRub);
+          cancelLockSec = Math.max(MIN_SMS_CANCEL_LOCK_SEC, win.cancelLockSec, originCost >= 80 ? 180 : 120);
+          cancelAvailableAtMs = Math.max(orderCreatedAtMs + cancelLockSec * 1000, win.cancelAvailableAt);
         }
       } else if (apiResp.startsWith("ACCESS_NUMBER:")) {
         const parts = apiResp.split(":");
         activationId = parts[1];
         phoneNumber = parts[2].startsWith("+") ? parts[2] : `+${parts[2]}`;
+        cancelLockSec = Math.max(MIN_SMS_CANCEL_LOCK_SEC, cancelLockSec);
+        cancelAvailableAtMs = purchaseTimeMs + cancelLockSec * 1000;
       } else if (apiResp === "NO_NUMBERS") {
         return jsonResponse({ error: "لم يتم العثور على رقم متاح بهذا السعر حالياً. اختر فئة سعرية أعلى وحاول مجدداً.", code: "NO_NUMBERS" }, 400);
       } else if (apiResp === "NO_BALANCE") {
-        return jsonResponse({ error: "رصيد مزود الأرقام الأساسي غير كافٍ حالياً. يرجى إبلاغ الإدارة لتعبئة رصيد المزود.", code: "NO_BALANCE" }, 400);
+        return jsonResponse({ error: "الخدمة مشغولة حالياً ولا تتوفر أرقام كافية، يرجى المحاولة بعد قليل أو التواصل مع الدعم.", code: "NO_BALANCE" }, 400);
       }
 
       if (!activationId || !phoneNumber) {
-        return jsonResponse({ error: "لم يتمكن مزود الأرقام من إصدار رقم حي حالياً.", code: "UPSTREAM_ACTIVATION_FAILED" }, 400);
+        return jsonResponse({ error: "تعذر إصدار رقم جديد حالياً، يرجى اختيار دولة أو فئة سعرية أخرى والمحاولة مجدداً.", code: "UPSTREAM_ACTIVATION_FAILED" }, 400);
       }
 
       const nextBal = Number(Math.max(0, liveBal - finalPriceUsd).toFixed(2));
@@ -1171,10 +1760,10 @@ Deno.serve(async (req: Request) => {
         status: "WAITING_SMS",
         smsCode: null,
         fullSmsText: null,
-        createdAt: nowMs,
+        createdAt: orderCreatedAtMs,
         expiresAt: nowMs + 20 * 60 * 1000,
         cancelLockSec,
-        cancelAvailableAt: nowMs + cancelLockSec * 1000,
+        cancelAvailableAt: Math.max(orderCreatedAtMs + MIN_SMS_CANCEL_LOCK_SEC * 1000, cancelAvailableAtMs),
         isLiveApi: true,
       };
 
@@ -1192,7 +1781,7 @@ Deno.serve(async (req: Request) => {
           price_usd: finalPriceUsd,
           price_syp: finalPriceSyp,
           status: "WAITING_SMS",
-          created_at: new Date(nowMs).toISOString(),
+          created_at: new Date(orderCreatedAtMs).toISOString(),
           expires_at: new Date(newOrder.expiresAt).toISOString(),
         }),
         supabase.from("user_wallets").upsert({
@@ -1224,6 +1813,14 @@ Deno.serve(async (req: Request) => {
         .limit(50);
 
       const list = rows || [];
+      const hasWaiting = list.some((r: any) => ["WAITING_SMS", "READY_SENT", "WAIT_RETRY", "WAIT_RESEND"].includes(String(r.status)));
+      const liveActs = hasWaiting ? await fetchGrizzlyActiveActivations() : [];
+      const actById = new Map<string, any>();
+      for (const item of liveActs) {
+        const idStr = String(item?.activationId || item?.id || "");
+        if (idStr) actById.set(idStr, item);
+      }
+
       for (const r of list) {
         if (!["WAITING_SMS", "READY_SENT", "WAIT_RETRY", "WAIT_RESEND"].includes(String(r.status))) continue;
         try {
@@ -1245,24 +1842,31 @@ Deno.serve(async (req: Request) => {
         } catch {}
       }
 
-      const mapped = list.map((s: any) => ({
-        id: String(s.id),
-        activationId: String(s.activation_id),
-        serviceCode: String(s.service_code),
-        serviceNameAr: String(s.service_name_ar),
-        countryId: String(s.country_id),
-        countryNameAr: String(s.country_name_ar),
-        iso2: String(s.iso2 || "un"),
-        phoneNumber: String(s.phone_number),
-        priceUsd: Number(s.price_usd || 0),
-        priceSyp: Number(s.price_syp || 0),
-        status: String(s.status || "WAITING_SMS"),
-        smsCode: s.sms_code || null,
-        fullSmsText: s.full_sms_text || null,
-        createdAt: s.created_at ? new Date(s.created_at).getTime() : Date.now(),
-        expiresAt: s.expires_at ? new Date(s.expires_at).getTime() : Date.now(),
-        isLiveApi: true,
-      }));
+      const mapped = list.map((s: any) => {
+        const createdAtMs = s.created_at ? new Date(s.created_at).getTime() : Date.now();
+        const actItem = actById.get(String(s.activation_id || ""));
+        const win = resolveGrizzlyCancelWindow(actItem, createdAtMs);
+        return {
+          id: String(s.id),
+          activationId: String(s.activation_id),
+          serviceCode: String(s.service_code),
+          serviceNameAr: String(s.service_name_ar),
+          countryId: String(s.country_id),
+          countryNameAr: String(s.country_name_ar),
+          iso2: String(s.iso2 || "un"),
+          phoneNumber: String(s.phone_number),
+          priceUsd: Number(s.price_usd || 0),
+          priceSyp: Number(s.price_syp || 0),
+          status: String(s.status || "WAITING_SMS"),
+          smsCode: s.sms_code || null,
+          fullSmsText: s.full_sms_text || null,
+          createdAt: createdAtMs,
+          expiresAt: s.expires_at ? new Date(s.expires_at).getTime() : Date.now(),
+          cancelLockSec: win.cancelLockSec,
+          cancelAvailableAt: win.cancelAvailableAt,
+          isLiveApi: true,
+        };
+      });
 
       const walletUsd = authUser ? Number(authUser.balance_usd || 0) : 0;
       return jsonResponse({
@@ -1282,6 +1886,9 @@ Deno.serve(async (req: Request) => {
       const authUser = await getAuthUser(req, supabase);
       const cfg = await getAppSettings(supabase);
 
+      const createdAtMs = r.created_at ? new Date(r.created_at).getTime() : Date.now();
+      let cancelWin = resolveGrizzlyCancelWindow(null, createdAtMs);
+
       let nextStatus = String(r.status);
       if (action === "READY_1") {
         try { await callGrizzlyApi({ action: "setStatus", status: "1", id: String(r.activation_id) }); } catch {}
@@ -1293,13 +1900,55 @@ Deno.serve(async (req: Request) => {
         try { await callGrizzlyApi({ action: "setStatus", status: "6", id: String(r.activation_id) }); } catch {}
         nextStatus = "COMPLETED";
       } else if (action === "CANCEL_8" || action === "CANCEL") {
-        if (r.status === "SMS_RECEIVED" || r.status === "COMPLETED") {
-          return jsonResponse({ error: "لا يمكن إلغاء الرقم بعد استلام كود التفعيل." }, 400);
+        if (r.status === "SMS_RECEIVED" || r.status === "COMPLETED" || r.status === "CANCELLED") {
+          return jsonResponse(
+            {
+              error:
+                r.status === "CANCELLED"
+                  ? "تم إلغاء هذا الرقم واسترداد رصيده مسبقاً."
+                  : "لا يمكن إلغاء الرقم بعد استلام كود التفعيل.",
+            },
+            400
+          );
         }
+
+        // Strict minimum 2-minute (120s) cooldown + live upstream cancel eligibility check
+        const liveActs = await fetchGrizzlyActiveActivations();
+        const actItem = liveActs.find((x: any) => String(x?.activationId || x?.id || "") === String(r.activation_id));
+        cancelWin = resolveGrizzlyCancelWindow(actItem, createdAtMs);
+
+        if (Date.now() < cancelWin.cancelAvailableAt) {
+          const remainingSec = Math.max(1, Math.ceil((cancelWin.cancelAvailableAt - Date.now()) / 1000));
+          return jsonResponse(
+            {
+              code: "EARLY_CANCEL_DENIED",
+              cancelAvailableAt: cancelWin.cancelAvailableAt,
+              remainingSec,
+              error: `لا يمكن إلغاء الرقم واسترداد الرصيد قبل انتهاء مدة التقييد (${remainingSec} ثانية متبقية، بحد أدنى دقيقتين من وقت الشراء).`,
+            },
+            400
+          );
+        }
+
         try {
           const cancelResp = await callGrizzlyApi({ action: "setStatus", status: "8", id: String(r.activation_id) });
-          if (cancelResp.includes("EARLY_CANCEL_DENIED") || cancelResp.includes("CANT_CANCEL")) {
-            return jsonResponse({ error: "لا يمكن إلغاء الرقم قبل انتهاء المدة المحددة من المزود (دقيقتين)." }, 400);
+          if (
+            cancelResp.includes("EARLY_CANCEL_DENIED") ||
+            cancelResp.includes("CANT_CANCEL") ||
+            cancelResp.includes("WAIT_CANCEL")
+          ) {
+            const matchSec = cancelResp.match(/(\d+)/);
+            const extraSec = matchSec ? Math.min(300, Math.max(20, Number(matchSec[1]))) : 45;
+            const lockedUntil = Date.now() + extraSec * 1000;
+            return jsonResponse(
+              {
+                code: "EARLY_CANCEL_DENIED",
+                cancelAvailableAt: lockedUntil,
+                remainingSec: extraSec,
+                error: `يتطلب النظام الانتظار ${extraSec} ثانية إضافية قبل إتاحة إلغاء هذا الرقم واسترداد رصيده.`,
+              },
+              400
+            );
           }
         } catch {}
         nextStatus = "CANCELLED";
@@ -1330,8 +1979,10 @@ Deno.serve(async (req: Request) => {
           status: nextStatus,
           smsCode: r.sms_code || null,
           fullSmsText: r.full_sms_text || null,
-          createdAt: r.created_at ? new Date(r.created_at).getTime() : Date.now(),
+          createdAt: createdAtMs,
           expiresAt: r.expires_at ? new Date(r.expires_at).getTime() : Date.now(),
+          cancelLockSec: cancelWin.cancelLockSec,
+          cancelAvailableAt: cancelWin.cancelAvailableAt,
           isLiveApi: true,
         },
         walletUsd,
@@ -1347,7 +1998,7 @@ Deno.serve(async (req: Request) => {
 
     if (method === "GET" && path === "/api/grizzly/guides") {
       return jsonResponse({
-        source: "دليل AliSMS الرسمي",
+        source: "دليل alisim الرسمي",
         grizzlyConnected: Boolean(Deno.env.get("GRIZZLY_API_KEY")),
         guides: OFFICIAL_GRIZZLY_GUIDES,
       });
@@ -1563,9 +2214,8 @@ Deno.serve(async (req: Request) => {
         autoSuspendScoreThreshold: 100,
       });
       return jsonResponse({
-        adminEmail: OWNER_ADMIN_EMAIL,
-        adminClaimed: Boolean(adminRow?.password_hash || Deno.env.get("ADMIN_PASSCODE")),
-        hasEnvAdminPasscode: Boolean(Deno.env.get("ADMIN_PASSCODE")),
+        adminClaimed: Boolean(adminRow?.password_hash),
+        hasEnvAdminPasscode: false,
         enforceEmailWhitelist: policy.enforceEmailWhitelist,
         allowedEmailDomains: policy.allowedEmailDomains,
       });
@@ -1591,16 +2241,6 @@ Deno.serve(async (req: Request) => {
       }
 
       const { data: existing } = await supabase.from("auth_users").select("*").eq("email", email).maybeSingle();
-      if (existing && existing.role === "ADMIN" && !existing.password_hash) {
-        const { salt, hash } = await hashPassword(password);
-        await supabase
-          .from("auth_users")
-          .update({ name_ar: nameAr, password_salt: salt, password_hash: hash, last_active_at: Date.now() })
-          .eq("id", existing.id);
-        existing.name_ar = nameAr;
-        const token = await createSession(supabase, existing.id, existing.role);
-        return jsonResponse({ token, user: sanitizeDbUser(existing) });
-      }
       if (existing) {
         return jsonResponse({ error: "هذا البريد الإلكتروني مسجل مسبقاً. يرجى تسجيل الدخول." }, 409);
       }
@@ -1630,12 +2270,17 @@ Deno.serve(async (req: Request) => {
           user_name_ar: nameAr,
           email_or_phone: email,
           balance_usd: 0,
+          total_spent_usd: 0,
+          orders_count: 0,
           role: newRow.role,
+          vip_discount_percent: 0,
           updated_at: new Date().toISOString(),
-        }),
+        }, { onConflict: "user_id" }),
       ]);
       const token = await createSession(supabase, newUserId, newRow.role);
-      return jsonResponse({ token, user: sanitizeDbUser(newRow) });
+      return jsonResponse({ token, user: sanitizeDbUser(newRow) }, 200, {
+        "Set-Cookie": buildSessionSetCookie(token),
+      });
     }
 
     if (method === "POST" && path === "/api/auth/login") {
@@ -1647,49 +2292,67 @@ Deno.serve(async (req: Request) => {
       if (!user) return jsonResponse({ error: "بيانات الدخول غير صحيحة." }, 401);
       if (user.is_suspended) return jsonResponse({ error: "هذا الحساب موقوف حالياً من الإدارة." }, 403);
 
-      const envPass = Deno.env.get("ADMIN_PASSCODE");
-      if (user.role === "ADMIN" && envPass) {
-        if (password !== envPass) return jsonResponse({ error: "كلمة مرور المدير غير صحيحة." }, 401);
-        const token = await createSession(supabase, user.id, user.role);
-        return jsonResponse({ token, user: sanitizeDbUser(user) });
-      }
-
-      if (user.role === "ADMIN" && !user.password_hash) {
-        if (password.length < 6) {
-          return jsonResponse({ error: "لأول تسجيل دخول للمدير، اختر كلمة مرور من 6 محارف على الأقل لتأمين الحساب." }, 400);
-        }
-        const { salt, hash } = await hashPassword(password);
-        await supabase.from("auth_users").update({ password_salt: salt, password_hash: hash, last_active_at: Date.now() }).eq("id", user.id);
-        const token = await createSession(supabase, user.id, user.role);
-        return jsonResponse({ token, user: sanitizeDbUser(user), adminJustClaimed: true });
-      }
-
+      // Verify strictly against the password_hash & password_salt stored in the database
       const { hash } = await hashPassword(password, user.password_salt || "");
       if (!user.password_hash || hash !== user.password_hash) {
         return jsonResponse({ error: "البريد الإلكتروني أو كلمة المرور غير صحيحة." }, 401);
       }
 
+      const { data: w } = await supabase.from("user_wallets").select("balance_usd").eq("user_id", user.id).maybeSingle();
+      if (w && w.balance_usd !== undefined) {
+        user.balance_usd = Number(w.balance_usd || 0);
+      }
+
+      const kycMap = await loadKycMap(supabase);
       await supabase.from("auth_users").update({ last_active_at: Date.now() }).eq("id", user.id);
       const token = await createSession(supabase, user.id, user.role);
-      return jsonResponse({ token, user: sanitizeDbUser(user) });
+      return jsonResponse(
+        { token, user: sanitizeDbUser(user, getKycForUser(kycMap, String(user.id))) },
+        200,
+        { "Set-Cookie": buildSessionSetCookie(token) }
+      );
     }
 
-    if (method === "POST" && path === "/api/auth/google") {
-      const email = String(body?.email || "").trim().toLowerCase();
-      const nameAr = String(body?.nameAr || "").trim() || email.split("@")[0] || "مستخدم جوجل";
-      const avatarUrl = String(body?.avatarUrl || "").trim();
-      if (!email || !email.includes("@")) return jsonResponse({ error: "تعذر التحقق من بريد حساب Google." }, 400);
+    if (method === "GET" && path === "/api/auth/me") {
+      const resolved = await getAuthUserWithToken(req, supabase);
+      if (!resolved) return jsonResponse({ error: "غير مسجل الدخول." }, 401);
+      const { user, token } = resolved;
+      const newExp = Date.now() + MAX_SESSION_TTL_SEC * 1000;
+      const [kycMap] = await Promise.all([
+        loadKycMap(supabase),
+        supabase.from("auth_sessions").update({ expires_at: newExp }).eq("token", token),
+      ]);
+      return jsonResponse(
+        { user: sanitizeDbUser(user, getKycForUser(kycMap, String(user.id))), token },
+        200,
+        { "Set-Cookie": buildSessionSetCookie(token) }
+      );
+    }
+
+    const upsertGoogleVerifiedUserEdge = async (profile: { email: string; name: string; picture?: string }) => {
+      const email = profile.email.trim().toLowerCase();
+      const nameAr = profile.name.trim() || email.split("@")[0] || "مستخدم Google";
+      const avatarUrl = profile.picture && isSafeHttpUrl(profile.picture) ? profile.picture : null;
 
       let { data: user } = await supabase.from("auth_users").select("*").eq("email", email).maybeSingle();
+      if (user && (user.role === "ADMIN" || user.role === "MODERATOR" || user.password_hash)) {
+        return {
+          ok: false as const,
+          status: 403,
+          error: "هذا الحساب محمي بكلمة مرور في قاعدة البيانات. يرجى تسجيل الدخول بالبريد الإلكتروني وكلمة المرور.",
+        };
+      }
+
       if (!user) {
-        const newId = `usr-g-${Date.now().toString(36)}`;
+        const newId = `usr-g-${Date.now().toString(36)}-${randomHex(2)}`;
         user = {
           id: newId,
           name_ar: nameAr,
           email,
-          avatar_url: avatarUrl || null,
-          role: email === OWNER_ADMIN_EMAIL ? "ADMIN" : "USER",
-          is_protected_admin: email === OWNER_ADMIN_EMAIL,
+          canonical_email: normalizeCanonicalEmail(email),
+          avatar_url: avatarUrl,
+          role: "USER",
+          is_protected_admin: false,
           transfer_memo_tag: generateTransferMemoTag(newId),
           auth_provider: "google",
           balance_usd: 0,
@@ -1704,13 +2367,319 @@ Deno.serve(async (req: Request) => {
             user_name_ar: nameAr,
             email_or_phone: email,
             balance_usd: 0,
-            role: user.role,
+            total_spent_usd: 0,
+            orders_count: 0,
+            role: "USER",
+            vip_discount_percent: 0,
             updated_at: new Date().toISOString(),
-          }),
+          }, { onConflict: "user_id" }),
+        ]);
+      } else {
+        if (user.is_suspended) {
+          return { ok: false as const, status: 403, error: "تم إيقاف هذا الحساب من قبل الإدارة." };
+        }
+        await supabase.from("auth_users").update({
+          last_active_at: Date.now(),
+          ...(avatarUrl ? { avatar_url: avatarUrl } : {}),
+        }).eq("id", user.id);
+        if (avatarUrl) user.avatar_url = avatarUrl;
+      }
+
+      const [kycMap, token] = await Promise.all([
+        loadKycMap(supabase),
+        createSession(supabase, user.id, user.role || "USER"),
+      ]);
+      return { ok: true as const, token, user: sanitizeDbUser(user, getKycForUser(kycMap, String(user.id))) };
+    };
+
+    if (method === "GET" && path === "/api/auth/google/url") {
+      const clientId = (Deno.env.get("GOOGLE_CLIENT_ID") || "").trim();
+      const clientSecret = (Deno.env.get("GOOGLE_CLIENT_SECRET") || "").trim();
+      if (!clientId || !clientSecret) {
+        return jsonResponse({
+          code: "GOOGLE_OAUTH_NOT_CONFIGURED",
+          error: "تسجيل الدخول بحساب Google غير مفعّل بعد: يرجى إضافة GOOGLE_CLIENT_ID و GOOGLE_CLIENT_SECRET في Supabase Edge Secrets.",
+        }, 503);
+      }
+
+      let redirectUri = `${supabaseUrl.replace(/\/+$/, "")}/functions/v1/api/auth/google/callback`;
+      const reqRedirect = String(url.searchParams.get("redirectUri") || "").trim();
+      if (reqRedirect) {
+        try {
+          const parsed = new URL(reqRedirect);
+          if (parsed.protocol === "https:" && parsed.pathname.endsWith("/api/auth/google/callback")) {
+            redirectUri = parsed.toString();
+          }
+        } catch {}
+      }
+
+      const state = await signOAuthStateEdge(stateSigningSecret, redirectUri);
+      const params = new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        response_type: "code",
+        scope: "openid email profile",
+        access_type: "online",
+        prompt: "select_account",
+        state,
+      });
+
+      return jsonResponse({
+        url: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
+        redirectUri,
+      });
+    }
+
+    if (method === "GET" && path === "/api/auth/google/callback") {
+      const renderPopupHtml = (payload: Record<string, unknown>, fallbackMsg: string, setCookie?: string) => {
+        const safeJson = JSON.stringify(payload).replace(/</g, "\\u003c");
+        const headers: Record<string, string> = { "Content-Type": "text/html; charset=utf-8" };
+        if (setCookie) headers["Set-Cookie"] = setCookie;
+        return new Response(
+          `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>تسجيل الدخول عبر Google</title></head><body style="background:#06080E;color:#f8fafc;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;text-align:center;padding:20px;"><div><p>${fallbackMsg}</p></div><script>try{if(window.opener){window.opener.postMessage(${safeJson},'*');setTimeout(function(){window.close();},120);}}catch(e){}</script></body></html>`,
+          { status: 200, headers }
+        );
+      };
+
+      if (url.searchParams.get("error")) {
+        return renderPopupHtml({ type: "GOOGLE_OAUTH_ERROR", error: "تم إلغاء تسجيل الدخول عبر حساب Google." }, "تم إلغاء عملية الدخول.");
+      }
+
+      const code = String(url.searchParams.get("code") || "").trim();
+      const state = String(url.searchParams.get("state") || "").trim();
+      const stateCheck = await verifyOAuthStateEdge(stateSigningSecret, state);
+      if (!code || !stateCheck.valid) {
+        return renderPopupHtml({ type: "GOOGLE_OAUTH_ERROR", error: "انتهت صلاحية جلسة التحقق من Google." }, "انتهت صلاحية الجلسة.");
+      }
+
+      const clientId = (Deno.env.get("GOOGLE_CLIENT_ID") || "").trim();
+      const clientSecret = (Deno.env.get("GOOGLE_CLIENT_SECRET") || "").trim();
+      if (!clientId || !clientSecret) {
+        return renderPopupHtml({ type: "GOOGLE_OAUTH_ERROR", error: "إعدادات Google OAuth غير مكتملة." }, "إعدادات Google OAuth غير مكتملة.");
+      }
+
+      const redirectUri = stateCheck.redirectUri || `${supabaseUrl.replace(/\/+$/, "")}/functions/v1/api/auth/google/callback`;
+      const tokenResp = await fetch("https://oauth2.googleapis.com/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          code,
+          client_id: clientId,
+          client_secret: clientSecret,
+          redirect_uri: redirectUri,
+          grant_type: "authorization_code",
+        }).toString(),
+        signal: AbortSignal.timeout(10000),
+      });
+      const tokenJson: any = await tokenResp.json().catch(() => ({}));
+      if (!tokenResp.ok || !tokenJson?.access_token) {
+        return renderPopupHtml({ type: "GOOGLE_OAUTH_ERROR", error: "فشل استبدال رمز الدخول مع خوادم Google." }, "فشل التحقق من Google.");
+      }
+
+      const infoResp = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
+        headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+        signal: AbortSignal.timeout(10000),
+      });
+      const info: any = await infoResp.json().catch(() => ({}));
+      if (!infoResp.ok || !info?.email || info?.email_verified !== true) {
+        return renderPopupHtml({ type: "GOOGLE_OAUTH_ERROR", error: "يجب أن يكون البريد موثقاً في Google." }, "تعذر التحقق من بريد Google.");
+      }
+
+      const authRes = await upsertGoogleVerifiedUserEdge({
+        email: String(info.email),
+        name: String(info.name || info.given_name || ""),
+        picture: info.picture ? String(info.picture) : undefined,
+      });
+      if (!authRes.ok) {
+        return renderPopupHtml({ type: "GOOGLE_OAUTH_ERROR", error: authRes.error }, authRes.error);
+      }
+      return renderPopupHtml(
+        { type: "GOOGLE_OAUTH_SUCCESS", token: authRes.token, user: authRes.user },
+        "تم تسجيل الدخول بنجاح!",
+        buildSessionSetCookie(authRes.token)
+      );
+    }
+
+    if (method === "POST" && path === "/api/auth/google") {
+      const credential = String(body?.credential || body?.idToken || "").trim();
+      const accessToken = String(body?.accessToken || "").trim();
+      if (!credential && !accessToken) {
+        return jsonResponse({ error: "مطلوب رمز تحقق رسمي من Google (OAuth Token)." }, 400);
+      }
+      let email = "";
+      let name = "";
+      let picture = "";
+      if (credential) {
+        const r = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`, {
+          signal: AbortSignal.timeout(8000),
+        });
+        const data: any = await r.json().catch(() => ({}));
+        const expectedCid = (Deno.env.get("GOOGLE_CLIENT_ID") || "").trim();
+        if (!r.ok || !data?.email || String(data.email_verified) !== "true") {
+          return jsonResponse({ error: "تعذر التحقق من توكن Google." }, 401);
+        }
+        if (expectedCid && String(data.aud || "") !== expectedCid) {
+          return jsonResponse({ error: "تطبيق Google OAuth غير مطابق." }, 401);
+        }
+        email = String(data.email);
+        name = String(data.name || "");
+        picture = String(data.picture || "");
+      } else {
+        const r = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
+          headers: { Authorization: `Bearer ${accessToken}` },
+          signal: AbortSignal.timeout(8000),
+        });
+        const data: any = await r.json().catch(() => ({}));
+        if (!r.ok || !data?.email || data?.email_verified !== true) {
+          return jsonResponse({ error: "تعذر التحقق من جلسة Google." }, 401);
+        }
+        email = String(data.email);
+        name = String(data.name || "");
+        picture = String(data.picture || "");
+      }
+
+      const authRes = await upsertGoogleVerifiedUserEdge({ email, name, picture });
+      if (!authRes.ok) return jsonResponse({ error: authRes.error }, authRes.status);
+      return jsonResponse({ token: authRes.token, user: authRes.user }, 200, {
+        "Set-Cookie": buildSessionSetCookie(authRes.token),
+      });
+    }
+
+    // Account-bound Notifications Routes (Database-backed, strictly authenticated)
+    if (method === "GET" && path === "/api/notifications") {
+      const user = await getAuthUser(req, supabase);
+      if (!user) return jsonResponse({ error: "يرجى تسجيل الدخول أولاً." }, 401);
+      const list = await loadUserNotifications(supabase, String(user.id));
+      return jsonResponse({ notifications: list });
+    }
+
+    if (method === "POST" && path === "/api/notifications") {
+      const user = await getAuthUser(req, supabase);
+      if (!user) return jsonResponse({ error: "يرجى تسجيل الدخول أولاً." }, 401);
+      const category = String(body?.category || "system");
+      const titleAr = String(body?.titleAr || "").trim();
+      const bodyAr = String(body?.bodyAr || "").trim();
+      if (!titleAr || !bodyAr) return jsonResponse({ error: "عنوان ونص الإشعار مطلوبان." }, 400);
+      const item = await pushAccountNotificationToDb(supabase, String(user.id), category, titleAr, bodyAr);
+      return jsonResponse({ notification: item }, 201);
+    }
+
+    if (method === "PATCH" && path === "/api/notifications/read") {
+      const user = await getAuthUser(req, supabase);
+      if (!user) return jsonResponse({ error: "يرجى تسجيل الدخول أولاً." }, 401);
+      const list = await loadUserNotifications(supabase, String(user.id));
+      const markAll = Boolean(body?.all);
+      const targetId = String(body?.id || "").trim();
+      const updated = list.map((n: any) => (markAll || (targetId && n.id === targetId) ? { ...n, isRead: true } : n));
+      await saveUserNotifications(supabase, String(user.id), updated);
+      return jsonResponse({ notifications: updated });
+    }
+
+    if (method === "DELETE" && path === "/api/notifications") {
+      const user = await getAuthUser(req, supabase);
+      if (!user) return jsonResponse({ error: "يرجى تسجيل الدخول أولاً." }, 401);
+      await saveUserNotifications(supabase, String(user.id), []);
+      return jsonResponse({ ok: true, notifications: [] });
+    }
+
+    // KYC Verification Routes (Required before ShamCash top-ups)
+    if (method === "GET" && path === "/api/kyc/me") {
+      const user = await getAuthUser(req, supabase);
+      if (!user) return jsonResponse({ error: "يرجى تسجيل الدخول أولاً." }, 401);
+      const kycMap = await loadKycMap(supabase);
+      const rec = kycMap[String(user.id)] || null;
+      return jsonResponse({
+        status: rec ? rec.status : "NOT_SUBMITTED",
+        rejectionReason: rec?.rejectionReason || null,
+        record: rec,
+      });
+    }
+
+    if (method === "POST" && path === "/api/kyc/submit") {
+      const user = await getAuthUser(req, supabase);
+      if (!user) return jsonResponse({ error: "يرجى تسجيل الدخول أولاً." }, 401);
+      const fullName = String(body?.fullName || "").trim();
+      const documentNumber = String(body?.documentNumber || "").trim();
+      const idFrontImageUrl = String(body?.idFrontImageUrl || "").trim();
+      const idBackImageUrl = String(body?.idBackImageUrl || "").trim();
+      const selfieWithIdImageUrl = String(body?.selfieWithIdImageUrl || "").trim();
+
+      if (fullName.length < 3 || documentNumber.length < 4) {
+        return jsonResponse({ error: "يرجى إدخال الاسم الكامل ورقم الهوية/الجواز بشكل صحيح." }, 400);
+      }
+      if (
+        !isSafeUploadedImageDataUrl(idFrontImageUrl) ||
+        !isSafeUploadedImageDataUrl(idBackImageUrl) ||
+        !isSafeUploadedImageDataUrl(selfieWithIdImageUrl)
+      ) {
+        return jsonResponse({ error: "يرجى رفع الصور الثلاث المطلوبة (الهوية من الأمام، من الخلف، وسيلفي مع الهوية) بصيغة صالحة." }, 400);
+      }
+
+      const rec = {
+        id: `kyc-${user.id}`,
+        userId: String(user.id),
+        userNameAr: String(user.name_ar),
+        userEmail: String(user.email),
+        fullName: fullName.slice(0, 120),
+        documentNumber: documentNumber.slice(0, 60),
+        idFrontImageUrl,
+        idBackImageUrl,
+        selfieWithIdImageUrl,
+        status: "PENDING",
+        submittedAt: Date.now(),
+      };
+      await saveKycRecord(supabase, rec);
+      await Promise.all([
+        insertActivityLog(supabase, "KYC_SUBMIT", `طلب توثيق هوية جديد — ${user.name_ar}`, `الاسم: ${rec.fullName} · الوثيقة: ${rec.documentNumber}`),
+        pushAccountNotificationToDb(supabase, String(user.id), "system", "تم استلام طلب توثيق الهوية بنجاح", "ملفك قيد المراجعة الآن، وسيتم تفعيل الشحن عبر شام كاش فور اعتماد الإدارة."),
+      ]);
+      return jsonResponse({ ok: true, status: "PENDING", record: rec, user: sanitizeDbUser(user, { kycStatus: "PENDING", kycRejectionReason: null }) }, 201);
+    }
+
+    if (method === "GET" && path === "/api/admin/kyc") {
+      const reviewer = await getAuthUser(req, supabase);
+      if (!reviewer || (reviewer.role !== "ADMIN" && reviewer.role !== "MODERATOR")) {
+        return jsonResponse({ error: "صلاحيات الإدارة مطلوبة." }, 403);
+      }
+      const kycMap = await loadKycMap(supabase);
+      const records = Object.values(kycMap).sort((a: any, b: any) => Number(b.submittedAt || 0) - Number(a.submittedAt || 0));
+      return jsonResponse({ records });
+    }
+
+    if (method === "POST" && path.startsWith("/api/admin/kyc/") && path.endsWith("/review")) {
+      const reviewer = await getAuthUser(req, supabase);
+      if (!reviewer || (reviewer.role !== "ADMIN" && reviewer.role !== "MODERATOR")) {
+        return jsonResponse({ error: "صلاحيات الإدارة مطلوبة." }, 403);
+      }
+      const targetUserId = decodeURIComponent(path.split("/")[4] || "");
+      const action = String(body?.action || "").toUpperCase();
+      const reason = String(body?.reason || "").trim().slice(0, 240);
+      const kycMap = await loadKycMap(supabase);
+      const rec = kycMap[targetUserId];
+      if (!rec) return jsonResponse({ error: "طلب توثيق الهوية غير موجود." }, 404);
+
+      if (action === "APPROVE") {
+        rec.status = "APPROVED";
+        rec.rejectionReason = undefined;
+        rec.reviewedAt = Date.now();
+        rec.reviewedBy = `${reviewer.name_ar} (${reviewer.role})`;
+        await saveKycRecord(supabase, rec);
+        await Promise.all([
+          insertActivityLog(supabase, "KYC_APPROVE", `اعتماد توثيق الهوية — ${rec.userNameAr}`, `المراجع: ${reviewer.name_ar}`),
+          pushAccountNotificationToDb(supabase, targetUserId, "system", "تم توثيق هويتك بنجاح ✓", "أصبح بإمكانك الآن استخدام الشحن التلقائي عبر شام كاش."),
+        ]);
+      } else {
+        rec.status = "REJECTED";
+        rec.rejectionReason = reason || "الصور غير واضحة أو البيانات غير متطابقة.";
+        rec.reviewedAt = Date.now();
+        rec.reviewedBy = `${reviewer.name_ar} (${reviewer.role})`;
+        await saveKycRecord(supabase, rec);
+        await Promise.all([
+          insertActivityLog(supabase, "KYC_REJECT", `رفض توثيق الهوية — ${rec.userNameAr}`, `السبب: ${rec.rejectionReason}`),
+          pushAccountNotificationToDb(supabase, targetUserId, "system", "تم رفض طلب توثيق الهوية", `السبب: ${rec.rejectionReason}`),
         ]);
       }
-      const token = await createSession(supabase, user.id, user.role);
-      return jsonResponse({ token, user: sanitizeDbUser(user) });
+      return jsonResponse({ ok: true, record: rec });
     }
 
     if (method === "POST" && path === "/api/auth/forgot-password") {
@@ -1746,19 +2715,31 @@ Deno.serve(async (req: Request) => {
       await supabase.from("auth_users").update({ name_ar: nameAr, avatar_url: avatarUrl }).eq("id", user.id);
       user.name_ar = nameAr;
       user.avatar_url = avatarUrl;
-      return jsonResponse({ user: sanitizeDbUser(user) });
+      const kycMap = await loadKycMap(supabase);
+      return jsonResponse({ user: sanitizeDbUser(user, getKycForUser(kycMap, String(user.id))) });
     }
 
     if (method === "POST" && path === "/api/auth/logout") {
       const header = req.headers.get("authorization") || "";
+      const cookies = parseCookiesEdge(req.headers.get("cookie"));
+      const tokens = new Set<string>();
       if (header.startsWith("Bearer ")) {
-        await supabase.from("auth_sessions").delete().eq("token", header.slice(7).trim());
+        const t = header.slice(7).trim();
+        if (t) tokens.add(t);
       }
-      return jsonResponse({ success: true });
+      if (cookies[SESSION_COOKIE_NAME]) {
+        tokens.add(cookies[SESSION_COOKIE_NAME]);
+      }
+      for (const t of tokens) {
+        await supabase.from("auth_sessions").delete().eq("token", t);
+      }
+      return jsonResponse({ success: true }, 200, {
+        "Set-Cookie": buildSessionClearCookie(),
+      });
     }
 
     // ------------------------------------------------------------------------
-    // 5. TOP-UPS & AUTOMATED INVOICES (Binance Pay / TRC20 / BEP20 / ShamCash)
+    // 5. TOP-UPS, SHAMCASH MACRODROID & DIRECT REAL VERIFICATION
     // ------------------------------------------------------------------------
     if (method === "GET" && path === "/api/topups") {
       const { data: rows } = await supabase.from("topup_requests").select("*").order("created_at", { ascending: false }).limit(200);
@@ -1792,6 +2773,27 @@ Deno.serve(async (req: Request) => {
         return jsonResponse({ error: "بيانات طلب الشحن غير مكتملة." }, 400);
       }
 
+      const isShamCash = /sham|شام/i.test(String(gatewayId)) || /sham|شام/i.test(String(gatewayNameAr || ""));
+      if (isShamCash) {
+        if (!authUser) {
+          return jsonResponse({ code: "AUTH_REQUIRED", error: "يرجى تسجيل الدخول أولاً لاستخدام الشحن عبر شام كاش." }, 401);
+        }
+        const kycMap = await loadKycMap(supabase);
+        const kycMeta = getKycForUser(kycMap, String(authUser.id));
+        if (kycMeta.kycStatus !== "APPROVED") {
+          return jsonResponse({
+            code: "KYC_REQUIRED",
+            kycStatus: kycMeta.kycStatus,
+            error:
+              kycMeta.kycStatus === "PENDING"
+                ? "طلب توثيق هويتك قيد المراجعة حالياً. يتفعّل الشحن عبر شام كاش فور اعتماد الهوية."
+                : kycMeta.kycStatus === "REJECTED"
+                ? `تم رفض توثيق الهوية (${kycMeta.kycRejectionReason || "بيانات غير مطابقة"}). يرجى إعادة إرسال الوثائق الصحيحة.`
+                : "الشحن عبر شام كاش غير متاح قبل توثيق الهوية (صورة الهوية أمام/خلف + سيلفي مع الهوية).",
+          }, 403);
+        }
+      }
+
       const { data: dup } = await supabase
         .from("topup_requests")
         .select("id")
@@ -1819,13 +2821,33 @@ Deno.serve(async (req: Request) => {
         created_at: nowIso,
       });
 
-      // Re-query row in case PostgreSQL ShamCash trigger auto-approved it!
-      const { data: checkRow } = await supabase.from("topup_requests").select("*").eq("id", topUpId).maybeSingle();
+      // Check PostgreSQL ShamCash trigger or call claim_shamcash_topup RPC
+      let { data: checkRow } = await supabase.from("topup_requests").select("*").eq("id", topUpId).maybeSingle();
+      if (checkRow && checkRow.status === "PENDING" && isShamCash) {
+        try {
+          await supabase.rpc("claim_shamcash_topup", { p_topup_id: topUpId });
+          const refreshed = await supabase.from("topup_requests").select("*").eq("id", topUpId).maybeSingle();
+          if (refreshed.data) checkRow = refreshed.data;
+        } catch {}
+      }
+
       const autoApproved = checkRow?.status === "APPROVED";
       let newBalanceUsd: number | undefined;
       if (autoApproved && authUser) {
         const { data: w } = await supabase.from("user_wallets").select("balance_usd").eq("user_id", authUser.id).maybeSingle();
-        if (w) newBalanceUsd = Number(w.balance_usd || 0);
+        if (w) {
+          newBalanceUsd = Number(w.balance_usd || 0);
+          await Promise.all([
+            supabase.from("auth_users").update({ balance_usd: newBalanceUsd }).eq("id", authUser.id),
+            pushAccountNotificationToDb(
+              supabase,
+              String(authUser.id),
+              "wallet",
+              `تم شحن رصيدك فوراً عبر شام كاش (+$${Number(checkRow?.equivalent_usd ?? eqUsd).toFixed(2)})`,
+              `تمت مطابقة الحوالة #${cleanRef} تلقائياً وإضافة الرصيد لمحفظتك فوراً.`
+            ),
+          ]);
+        }
       }
 
       return jsonResponse({
@@ -1848,6 +2870,53 @@ Deno.serve(async (req: Request) => {
       });
     }
 
+    if (method === "GET" && path.startsWith("/api/topups/") && path.endsWith("/status")) {
+      const authUser = await getAuthUser(req, supabase);
+      if (!authUser) return jsonResponse({ error: "يرجى تسجيل الدخول أولاً." }, 401);
+      const topUpId = decodeURIComponent(path.split("/")[3] || "");
+      let { data: row } = await supabase.from("topup_requests").select("*").eq("id", topUpId).maybeSingle();
+      if (!row) return jsonResponse({ error: "طلب الشحن غير موجود." }, 404);
+      if (String(row.user_id) !== String(authUser.id) && authUser.role !== "ADMIN" && authUser.role !== "MODERATOR") {
+        return jsonResponse({ error: "غير مصرح." }, 403);
+      }
+
+      if (row.status === "PENDING" && /sham|شام/i.test(`${row.gateway_id} ${row.gateway_name_ar}`)) {
+        try {
+          await supabase.rpc("claim_shamcash_topup", { p_topup_id: topUpId });
+          const refreshed = await supabase.from("topup_requests").select("*").eq("id", topUpId).maybeSingle();
+          if (refreshed.data) row = refreshed.data;
+        } catch {}
+      }
+
+      let newBalanceUsd: number | undefined;
+      if (row.status === "APPROVED") {
+        const { data: w } = await supabase.from("user_wallets").select("balance_usd").eq("user_id", row.user_id).maybeSingle();
+        if (w) newBalanceUsd = Number(w.balance_usd || 0);
+      }
+
+      return jsonResponse({
+        status: row.status,
+        autoApproved: row.status === "APPROVED",
+        newBalanceUsd,
+        topUp: {
+          id: String(row.id),
+          userId: String(row.user_id),
+          userNameAr: String(row.user_name_ar || "عميل المنصة"),
+          gatewayId: String(row.gateway_id),
+          gatewayNameAr: String(row.gateway_name_ar || row.gateway_id),
+          referenceId: String(row.reference_id),
+          amountOriginal: Number(row.amount_original || 0),
+          currencyOriginal: row.currency_original || "USD",
+          equivalentUsd: Number(row.equivalent_usd || 0),
+          equivalentSyp: Number(row.equivalent_syp || 0),
+          status: row.status,
+          rejectionReason: row.rejection_reason || undefined,
+          createdAt: row.created_at ? new Date(row.created_at).getTime() : Date.now(),
+          processedAt: row.processed_at ? new Date(row.processed_at).getTime() : undefined,
+        },
+      });
+    }
+
     if (method === "POST" && path.startsWith("/api/topups/") && path.endsWith("/review")) {
       const reviewer = await getAuthUser(req, supabase);
       if (!reviewer || (reviewer.role !== "ADMIN" && reviewer.role !== "MODERATOR")) {
@@ -1860,31 +2929,59 @@ Deno.serve(async (req: Request) => {
       if (!item) return jsonResponse({ error: "طلب الشحن غير موجود." }, 404);
       if (item.status !== "PENDING") return jsonResponse({ error: "تمت معالجة هذا الطلب مسبقاً." }, 400);
 
+      let nextBal: number | undefined;
       if (action === "APPROVE") {
-        const { data: w } = await supabase.from("user_wallets").select("*").eq("user_id", item.user_id).maybeSingle();
-        const nextBal = Number((Number(w?.balance_usd || 0) + Number(item.equivalent_usd || 0)).toFixed(2));
+        const [{ data: w }, { data: uRow }] = await Promise.all([
+          supabase.from("user_wallets").select("*").eq("user_id", item.user_id).maybeSingle(),
+          supabase.from("auth_users").select("*").eq("id", item.user_id).maybeSingle(),
+        ]);
+        const currentBal = Number(w?.balance_usd ?? uRow?.balance_usd ?? 0);
+        nextBal = Number((currentBal + Number(item.equivalent_usd || 0)).toFixed(2));
         await Promise.all([
           supabase.from("topup_requests").update({ status: "APPROVED", processed_at: new Date().toISOString() }).eq("id", id),
           supabase.from("user_wallets").upsert({
             user_id: item.user_id,
-            user_name_ar: item.user_name_ar,
+            user_name_ar: uRow?.name_ar || item.user_name_ar || "عميل المنصة",
+            email_or_phone: uRow?.email || w?.email_or_phone || item.user_id,
             balance_usd: nextBal,
+            total_spent_usd: Number(w?.total_spent_usd ?? uRow?.total_spent_usd ?? 0),
+            orders_count: Number(w?.orders_count ?? uRow?.orders_count ?? 0),
+            role: uRow?.role || w?.role || "USER",
+            vip_discount_percent: Number(w?.vip_discount_percent ?? uRow?.reseller_discount_percent ?? 0),
             updated_at: new Date().toISOString(),
-          }),
+          }, { onConflict: "user_id" }),
           supabase.from("auth_users").update({ balance_usd: nextBal }).eq("id", item.user_id),
           insertActivityLog(supabase, "TOPUP_APPROVE", `اعتماد شحن رصيد #${item.reference_id}`, `اعتماد $${item.equivalent_usd}`, Number(item.equivalent_usd || 0), 0),
+          pushAccountNotificationToDb(
+            supabase,
+            String(item.user_id),
+            "wallet",
+            `تم اعتماد شحن رصيدك (+$${Number(item.equivalent_usd || 0).toFixed(2)})`,
+            `تمت إضافة الرصيد من طلب ${item.gateway_name_ar} (#${item.reference_id}) بنجاح.`
+          ),
         ]);
         item.status = "APPROVED";
       } else {
-        await supabase
-          .from("topup_requests")
-          .update({ status: "REJECTED", rejection_reason: reason || "تعذر التحقق من الإشعار", processed_at: new Date().toISOString() })
-          .eq("id", id);
+        const finalReason = reason || "تعذر التحقق من الإشعار";
+        await Promise.all([
+          supabase
+            .from("topup_requests")
+            .update({ status: "REJECTED", rejection_reason: finalReason, processed_at: new Date().toISOString() })
+            .eq("id", id),
+          pushAccountNotificationToDb(
+            supabase,
+            String(item.user_id),
+            "wallet",
+            `تم رفض طلب الشحن (#${item.reference_id})`,
+            `البوابة: ${item.gateway_name_ar} — السبب: ${finalReason}`
+          ),
+        ]);
         item.status = "REJECTED";
-        item.rejection_reason = reason || "تعذر التحقق من الإشعار";
+        item.rejection_reason = finalReason;
       }
 
       return jsonResponse({
+        newBalanceUsd: nextBal,
         topUp: {
           id: String(item.id),
           userId: String(item.user_id),
@@ -1901,6 +2998,377 @@ Deno.serve(async (req: Request) => {
           createdAt: new Date(item.created_at).getTime(),
           processedAt: Date.now(),
         },
+      });
+    }
+
+    if (method === "POST" && path === "/api/webhooks/shamcash") {
+      const secret = await getEffectiveShamCashWebhookSecret(supabase);
+      if (!secret) {
+        return jsonResponse({ ok: false, error: "SHAMCASH_WEBHOOK_SECRET is not configured on the server." }, 503);
+      }
+      const provided = String(req.headers.get("x-webhook-secret") || url.searchParams.get("secret") || "").trim();
+      if (!provided || !timingSafeEqualString(provided, secret)) {
+        return jsonResponse({ ok: false, error: "Unauthorized: invalid x-webhook-secret." }, 401);
+      }
+
+      const parsed = parseShamCashPayloadEdge((body || {}) as Record<string, unknown>);
+      if (!parsed.ok) {
+        return jsonResponse({ ok: false, code: parsed.code, error: parsed.error }, parsed.code === "IGNORED_NON_CREDIT_NOTIFICATION" ? 202 : 422);
+      }
+
+      const { data: rpcData, error: rpcErr } = await supabase.rpc("process_shamcash_webhook", {
+        p_transaction_id: parsed.data.normalizedTxId,
+        p_amount: parsed.data.amount,
+        p_currency: parsed.data.currency,
+        p_raw_text: parsed.data.rawText,
+        p_source_app: parsed.data.sourceApp,
+      });
+      if (rpcErr) {
+        return jsonResponse({ ok: false, error: "Database error while processing transfer." }, 500);
+      }
+      const resObj = (rpcData ?? {}) as Record<string, any>;
+      if (resObj.outcome === "DUPLICATE") {
+        return jsonResponse({ ok: false, outcome: "DUPLICATE", transaction_id: parsed.data.normalizedTxId, error: "رقم العملية مسجل مسبقاً." }, 409);
+      }
+      if (resObj.outcome === "MATCHED_AND_CREDITED" && resObj.user_id) {
+        const uid = String(resObj.user_id);
+        const newBal = Number(Number(resObj.new_balance_usd || 0).toFixed(2));
+        const eqUsd = Number(Number(resObj.equivalent_usd || 0).toFixed(2));
+        await Promise.all([
+          supabase.from("auth_users").update({ balance_usd: newBal }).eq("id", uid),
+          pushAccountNotificationToDb(
+            supabase,
+            uid,
+            "wallet",
+            `تم شحن رصيدك تلقائياً عبر شام كاش (+$${eqUsd.toFixed(2)})`,
+            `تمت مطابقة الحوالة #${parsed.data.normalizedTxId} تلقائياً وإضافة الرصيد لمحفظتك بنجاح.`
+          ),
+        ]);
+      }
+      return jsonResponse({ ok: true, ...resObj });
+    }
+
+    if (method === "GET" && path === "/api/admin/shamcash-transfers") {
+      const staff = await getAuthUser(req, supabase);
+      if (!staff || (staff.role !== "ADMIN" && staff.role !== "MODERATOR")) {
+        return jsonResponse({ error: "صلاحيات الإدارة مطلوبة." }, 403);
+      }
+      const [secretVal, { data: rows }] = await Promise.all([
+        getEffectiveShamCashWebhookSecret(supabase),
+        supabase.from("shamcash_incoming_transfers").select("*").order("received_at", { ascending: false }).limit(50),
+      ]);
+      const transfers = (rows || []).map((r: any) => ({
+        id: String(r.id),
+        transactionId: String(r.transaction_id),
+        normalizedTxId: String(r.normalized_tx_id),
+        amount: Number(r.amount || 0),
+        currency: r.currency || "USD",
+        equivalentUsd: Number(r.equivalent_usd || 0),
+        rawText: r.raw_text || undefined,
+        sourceApp: r.source_app || "AutoRelay",
+        status: r.status || "UNCLAIMED",
+        matchedTopUpId: r.matched_topup_id || undefined,
+        claimedByUserId: r.claimed_by_user_id || undefined,
+        receivedAt: r.received_at ? new Date(r.received_at).getTime() : Date.now(),
+        claimedAt: r.claimed_at ? new Date(r.claimed_at).getTime() : undefined,
+      }));
+      return jsonResponse({
+        transfers,
+        hasSecret: Boolean(secretVal),
+        envSecretConfigured: Boolean((Deno.env.get("SHAMCASH_WEBHOOK_SECRET") || "").trim()),
+      });
+    }
+
+    if (method === "POST" && path === "/api/admin/shamcash-webhook-secret") {
+      const admin = await getAuthUser(req, supabase);
+      if (!admin || admin.role !== "ADMIN") return jsonResponse({ error: "صلاحيات المدير العام مطلوبة." }, 403);
+      if ((Deno.env.get("SHAMCASH_WEBHOOK_SECRET") || "").trim()) {
+        return jsonResponse({ error: "المفتاح مضبوط بالفعل عبر متغير البيئة SHAMCASH_WEBHOOK_SECRET." }, 400);
+      }
+      const secret = String(body?.secret || "").trim();
+      if (secret.length < 12) return jsonResponse({ error: "يرجى إدخال مفتاح أمان قوي بطول 12 محرفاً على الأقل." }, 400);
+      await setKvValue(supabase, "shamcash_webhook_secret_cfg", secret);
+      return jsonResponse({ ok: true, hasSecret: true });
+    }
+
+    if (method === "POST" && path === "/api/payments/direct-verify") {
+      const authUser = await getAuthUser(req, supabase);
+      if (!authUser) return jsonResponse({ error: "يرجى تسجيل الدخول إلى حسابك أولاً لإتمام عملية الشحن." }, 401);
+
+      const gateway = String(body?.gateway || "").trim().toLowerCase();
+      const cleanRef = String(body?.referenceId || body?.txHash || "").trim();
+      const requestedAmount = Number(body?.amountUsd || body?.amount || 0);
+      const receiptImageUrl = body?.receiptImageUrl ? String(body.receiptImageUrl).trim() : undefined;
+
+      if (!["binance", "usdt_trc20", "usdt_bep20"].includes(gateway)) {
+        return jsonResponse({ error: "هذه البوابة لا تدعم التحقق المباشر عبر الشبكات الرقمية أو Binance." }, 400);
+      }
+      if (!cleanRef || cleanRef.length < 6) {
+        return jsonResponse({ error: "يرجى إدخال رمز العملية (Order ID / TxHash) الصحيح." }, 400);
+      }
+
+      const { data: dup } = await supabase
+        .from("topup_requests")
+        .select("id")
+        .ilike("reference_id", cleanRef)
+        .in("status", ["PENDING", "APPROVED"])
+        .limit(1);
+      if (dup && dup.length > 0) {
+        return jsonResponse({ code: "DUPLICATE_REFERENCE_ID", error: "رمز العملية / TxHash هذا مستخدم مسبقاً في عملية أخرى ولا يمكن تكراره." }, 409);
+      }
+
+      const [{ data: gwRow }, cfg] = await Promise.all([
+        supabase.from("payment_gateways").select("*").eq("code", gateway).maybeSingle(),
+        getAppSettings(supabase),
+      ]);
+      const walletAddress = String(gwRow?.account_address || "").trim();
+      const minTopUp = Math.max(0.5, Number(gwRow?.min_topup_amount || 1));
+      if (!walletAddress) {
+        return jsonResponse({ error: "عنوان محفظة الاستلام غير مضبوط لهذه البوابة في لوحة الإدارة." }, 400);
+      }
+
+      const lookbackMs = Date.now() - 48 * 3600_000;
+      let verifiedUsd: number | null = null;
+      let verificationMode = "";
+
+      if (gateway === "usdt_trc20") {
+        if (!/^[a-fA-F0-9]{64}$/.test(cleanRef)) {
+          return jsonResponse({ error: "صيغة TxHash لشبكة TRON TRC20 يجب أن تكون 64 محرفاً سداسياً بدون 0x." }, 400);
+        }
+        const resp = await fetch(
+          `https://api.trongrid.io/v1/accounts/${encodeURIComponent(walletAddress)}/transactions/trc20?only_confirmed=true&only_to=true&limit=50&contract_address=${USDT_TRC20_CONTRACT}`,
+          { signal: AbortSignal.timeout(12000) }
+        );
+        if (!resp.ok) {
+          return jsonResponse({ error: `تعذر الاستعلام من شبكة TRON حالياً (${resp.status}). حاول بعد ثوانٍ.` }, 502);
+        }
+        const json: any = await resp.json().catch(() => ({}));
+        const list: any[] = Array.isArray(json?.data) ? json.data : [];
+        const matched = list.find(
+          (tx) =>
+            String(tx?.transaction_id || "").trim().toLowerCase() === cleanRef.toLowerCase() &&
+            String(tx?.to || "").trim() === walletAddress &&
+            String(tx?.token_info?.address || "").trim() === USDT_TRC20_CONTRACT
+        );
+        if (!matched) {
+          return jsonResponse({ error: "لم يتم تأكيد هذه المعاملة الواردة إلى محفظة TRC20 بعد. انتظر دقيقة بعد الإرسال وحاول مجدداً." }, 400);
+        }
+        if (Number(matched?.block_timestamp || 0) > 0 && Number(matched.block_timestamp) < lookbackMs) {
+          return jsonResponse({ error: "هذه المعاملة قديمة جداً (أكثر من 48 ساعة) ولا يمكن استخدامها." }, 400);
+        }
+        const decimals = Number(matched?.token_info?.decimals ?? 6);
+        const actualUsdt = Number(matched?.value || 0) / Math.pow(10, decimals);
+        if (actualUsdt < minTopUp) {
+          return jsonResponse({ error: `المبلغ الواصل (${actualUsdt.toFixed(2)} USDT) أقل من الحد الأدنى (${minTopUp} USDT).` }, 400);
+        }
+        verifiedUsd = Number(actualUsdt.toFixed(2));
+        verificationMode = "LIVE_TRONGRID_TRC20";
+      } else if (gateway === "usdt_bep20") {
+        if (!/^0x[a-fA-F0-9]{64}$/.test(cleanRef)) {
+          return jsonResponse({ error: "صيغة TxHash لشبكة BSC BEP20 يجب أن تبدأ بـ 0x وطولها 66 محرفاً." }, 400);
+        }
+        const receipt = await callBscJsonRpc("eth_getTransactionReceipt", [cleanRef]).catch(() => null);
+        if (!receipt) {
+          return jsonResponse({ error: "لم يتم العثور على المعاملة على شبكة BNB Smart Chain بعد. انتظر تأكيد البلوك ثم أعد المحاولة." }, 400);
+        }
+        if (String(receipt.status || "").toLowerCase() !== "0x1") {
+          return jsonResponse({ error: "هذه المعاملة فاشلة (Failed) على شبكة BEP20." }, 400);
+        }
+        const expectedToTopic = `0x${walletAddress.toLowerCase().replace(/^0x/, "").padStart(64, "0")}`;
+        const transferLog = (Array.isArray(receipt.logs) ? receipt.logs : []).find((log: any) => {
+          const contract = String(log?.address || "").toLowerCase();
+          const topics: string[] = Array.isArray(log?.topics) ? log.topics : [];
+          return (
+            contract === USDT_BEP20_CONTRACT &&
+            topics.length >= 3 &&
+            String(topics[0]).toLowerCase() === ERC20_TRANSFER_TOPIC &&
+            String(topics[2]).toLowerCase() === expectedToTopic
+          );
+        });
+        if (!transferLog) {
+          return jsonResponse({ error: "المعاملة لا تحتوي على تحويل USDT (BEP20) وارد إلى عنوان محفظة المنصة." }, 400);
+        }
+        if (receipt.blockNumber) {
+          const block = await callBscJsonRpc("eth_getBlockByNumber", [receipt.blockNumber, false]).catch(() => null);
+          if (block?.timestamp && parseInt(String(block.timestamp), 16) * 1000 < lookbackMs) {
+            return jsonResponse({ error: "هذه المعاملة قديمة جداً (أكثر من 48 ساعة) ولا يمكن استخدامها." }, 400);
+          }
+        }
+        const actualUsdt = Number(BigInt(String(transferLog.data || "0x0")) / BigInt(10 ** 12)) / 1_000_000;
+        if (actualUsdt < minTopUp) {
+          return jsonResponse({ error: `المبلغ الواصل (${actualUsdt.toFixed(2)} USDT) أقل من الحد الأدنى (${minTopUp} USDT).` }, 400);
+        }
+        verifiedUsd = Number(actualUsdt.toFixed(2));
+        verificationMode = "LIVE_BSC_BEP20_RPC";
+      } else if (gateway === "binance") {
+        const apiKey = (Deno.env.get("BINANCE_API_KEY") || "").trim();
+        const apiSecret = (Deno.env.get("BINANCE_API_SECRET") || "").trim();
+        let fallbackToReview = !apiKey || !apiSecret;
+        let binanceMatchedUsd: number | null = null;
+
+        if (apiKey && apiSecret) {
+          try {
+            const baseUrl = (Deno.env.get("BINANCE_API_BASE_URL") || "https://api.binance.com").trim().replace(/\/+$/, "");
+            const query = `timestamp=${Date.now()}&limit=50`;
+            const sig = await hmacSha256Hex(apiSecret, query);
+            const resp = await fetch(`${baseUrl}/sapi/v1/pay/transactions?${query}&signature=${sig}`, {
+              headers: { "X-MBX-APIKEY": apiKey },
+              signal: AbortSignal.timeout(10000),
+            });
+            if (resp.status === 451 || resp.status >= 500) {
+              fallbackToReview = true;
+            } else if (resp.ok) {
+              const json: any = await resp.json().catch(() => ({}));
+              const list: any[] = Array.isArray(json?.data) ? json.data : [];
+              const targetUpper = cleanRef.toUpperCase();
+              const matched = list.find(
+                (tx) =>
+                  String(tx?.orderId || "").trim().toUpperCase() === targetUpper ||
+                  String(tx?.transactionId || "").trim().toUpperCase() === targetUpper
+              );
+              if (!matched) {
+                return jsonResponse({ error: "لم يتم العثور على حوالة واردة في Binance Pay بهذا الرمز (Order ID)." }, 400);
+              }
+              const amt = Number(matched?.amount || 0);
+              if (!Number.isFinite(amt) || amt < minTopUp) {
+                return jsonResponse({ error: `المبلغ الواصل (${amt} USDT) أقل من الحد الأدنى.` }, 400);
+              }
+              binanceMatchedUsd = Number(amt.toFixed(2));
+            } else {
+              fallbackToReview = true;
+            }
+          } catch {
+            fallbackToReview = true;
+          }
+        }
+
+        if (fallbackToReview) {
+          if (!Number.isFinite(requestedAmount) || requestedAmount < minTopUp) {
+            return jsonResponse({ error: `يرجى إدخال المبلغ المحول (الحد الأدنى ${minTopUp} USDT) ليتم تسجيل الطلب ومراجعته.` }, 400);
+          }
+          const eqUsd = Number(requestedAmount.toFixed(2));
+          const eqSyp = Math.round(eqUsd * cfg.usdToSypRate);
+          const topUpId = `topup-${Date.now().toString(36)}-${randomHex(2)}`;
+          const nowIso = new Date().toISOString();
+          await Promise.all([
+            supabase.from("topup_requests").insert({
+              id: topUpId,
+              user_id: authUser.id,
+              user_name_ar: authUser.name_ar,
+              gateway_id: gwRow?.id || "gw-binance",
+              gateway_name_ar: gwRow?.name_ar || "Binance Pay",
+              reference_id: cleanRef,
+              amount_original: eqUsd,
+              currency_original: "USDT",
+              equivalent_usd: eqUsd,
+              equivalent_syp: eqSyp,
+              status: "PENDING",
+              created_at: nowIso,
+            }),
+            pushAccountNotificationToDb(
+              supabase,
+              String(authUser.id),
+              "wallet",
+              `تم تسجيل طلب شحن Binance Pay (#${cleanRef})`,
+              `تم إرسال طلبك بقيمة ${eqUsd.toFixed(2)} USDT للمراجعة والاعتماد السريع.`
+            ),
+          ]);
+          return jsonResponse({
+            ok: true,
+            pendingReview: true,
+            topUp: {
+              id: topUpId,
+              userId: String(authUser.id),
+              userNameAr: String(authUser.name_ar),
+              gatewayId: gwRow?.id || "gw-binance",
+              gatewayNameAr: gwRow?.name_ar || "Binance Pay",
+              referenceId: cleanRef,
+              amountOriginal: eqUsd,
+              currencyOriginal: "USDT",
+              equivalentUsd: eqUsd,
+              equivalentSyp: eqSyp,
+              receiptImageUrl: receiptImageUrl && isSafeUploadedImageDataUrl(receiptImageUrl) ? receiptImageUrl : undefined,
+              status: "PENDING",
+              createdAt: Date.now(),
+            },
+            message: "تم استلام طلب الشحن عبر Binance Pay برقم العملية المرجعي وإرساله للاعتماد السريع!",
+          });
+        }
+
+        verifiedUsd = binanceMatchedUsd;
+        verificationMode = "LIVE_BINANCE_API";
+      }
+
+      if (!verifiedUsd || verifiedUsd <= 0) {
+        return jsonResponse({ error: "تعذر التحقق من قيمة الحوالة." }, 400);
+      }
+
+      const creditedUsd = Number(verifiedUsd.toFixed(2));
+      const creditedSyp = Math.round(creditedUsd * cfg.usdToSypRate);
+      const { data: w } = await supabase.from("user_wallets").select("*").eq("user_id", authUser.id).maybeSingle();
+      const prevBal = Number(w?.balance_usd ?? authUser.balance_usd ?? 0);
+      const newBalanceUsd = Number((prevBal + creditedUsd).toFixed(2));
+      const gatewayLabelAr = gwRow?.name_ar || gateway;
+      const txId = `PAY-${Date.now().toString().slice(-5)}-${randomHex(2)}`;
+      const nowMs = Date.now();
+      const tx = {
+        id: txId,
+        gateway,
+        gatewayLabelAr,
+        referenceId: cleanRef,
+        amountOriginal: creditedUsd,
+        currencyOriginal: "USDT",
+        creditedUsd,
+        creditedSyp,
+        status: "VERIFIED",
+        verificationMode,
+        createdAt: nowMs,
+      };
+
+      await Promise.all([
+        supabase.from("topup_requests").insert({
+          id: txId,
+          user_id: authUser.id,
+          user_name_ar: authUser.name_ar,
+          gateway_id: gwRow?.id || gateway,
+          gateway_name_ar: gatewayLabelAr,
+          reference_id: cleanRef,
+          amount_original: creditedUsd,
+          currency_original: "USDT",
+          equivalent_usd: creditedUsd,
+          equivalent_syp: creditedSyp,
+          status: "APPROVED",
+          created_at: new Date(nowMs).toISOString(),
+          processed_at: new Date(nowMs).toISOString(),
+        }),
+        supabase.from("user_wallets").upsert({
+          user_id: authUser.id,
+          user_name_ar: authUser.name_ar,
+          email_or_phone: authUser.email,
+          balance_usd: newBalanceUsd,
+          total_spent_usd: Number(w?.total_spent_usd ?? authUser.total_spent_usd ?? 0),
+          orders_count: Number(w?.orders_count ?? authUser.orders_count ?? 0),
+          role: authUser.role || "USER",
+          vip_discount_percent: Number(w?.vip_discount_percent ?? authUser.reseller_discount_percent ?? 0),
+          updated_at: new Date().toISOString(),
+        }, { onConflict: "user_id" }),
+        supabase.from("auth_users").update({ balance_usd: newBalanceUsd }).eq("id", authUser.id),
+        insertActivityLog(supabase, "TOPUP_APPROVE", `شحن آلي مؤكد عبر ${gatewayLabelAr}`, `عملية #${cleanRef} بقيمة $${creditedUsd.toFixed(2)}`, creditedUsd, 0),
+        pushAccountNotificationToDb(
+          supabase,
+          String(authUser.id),
+          "wallet",
+          `تم شحن رصيدك عبر ${gatewayLabelAr} (+$${creditedUsd.toFixed(2)})`,
+          `تم تأكيد المعاملة #${cleanRef} وإضافة الرصيد لمحفظتك فوراً.`
+        ),
+      ]);
+
+      return jsonResponse({
+        ok: true,
+        transaction: tx,
+        walletUsd: newBalanceUsd,
+        walletSyp: Math.round(newBalanceUsd * cfg.usdToSypRate),
+        message: `تم التحقق المباشر بنجاح وإضافة $${creditedUsd.toFixed(2)} إلى رصيد محفظتك فوراً!`,
       });
     }
 
@@ -2043,7 +3511,7 @@ Deno.serve(async (req: Request) => {
       } else if (invoice.gateway === "usdt_trc20") {
         const cleanWallet = String(invoice.recipientAddress || "").trim();
         const resp = await fetch(
-          `https://api.trongrid.io/v1/accounts/${encodeURIComponent(cleanWallet)}/transactions/trc20?only_confirmed=true&only_to=true&limit=30&contract_address=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t`,
+          `https://api.trongrid.io/v1/accounts/${encodeURIComponent(cleanWallet)}/transactions/trc20?only_confirmed=true&only_to=true&limit=30&contract_address=${USDT_TRC20_CONTRACT}`,
           { signal: AbortSignal.timeout(10000) }
         );
         const json: any = await resp.json().catch(() => ({}));
@@ -2062,7 +3530,32 @@ Deno.serve(async (req: Request) => {
           return jsonResponse({ error: `لم تصل بعد حوالة مؤكدة بمبلغ ${invoice.exactAmountUsd} USDT على شبكة TRC20.` }, 400);
         }
       } else {
-        return jsonResponse({ error: "لم يتم العثور على المعاملة المؤكدة على شبكة BEP20 بعد." }, 400);
+        if (!/^0x[a-fA-F0-9]{64}$/.test(rawRef)) {
+          return jsonResponse({ error: "يرجى إدخال رمز المعاملة (TxHash) الصحيح لشبكة BEP20." }, 400);
+        }
+        const receipt = await callBscJsonRpc("eth_getTransactionReceipt", [rawRef]).catch(() => null);
+        if (!receipt || String(receipt.status || "").toLowerCase() !== "0x1") {
+          return jsonResponse({ error: "لم يتم العثور على المعاملة المؤكدة على شبكة BEP20 بعد." }, 400);
+        }
+        const cleanWallet = String(invoice.recipientAddress || "").trim().toLowerCase();
+        const expectedToTopic = `0x${cleanWallet.replace(/^0x/, "").padStart(64, "0")}`;
+        const transferLog = (Array.isArray(receipt.logs) ? receipt.logs : []).find((log: any) => {
+          const contract = String(log?.address || "").toLowerCase();
+          const topics: string[] = Array.isArray(log?.topics) ? log.topics : [];
+          return (
+            contract === USDT_BEP20_CONTRACT &&
+            topics.length >= 3 &&
+            String(topics[0]).toLowerCase() === ERC20_TRANSFER_TOPIC &&
+            String(topics[2]).toLowerCase() === expectedToTopic
+          );
+        });
+        if (!transferLog) {
+          return jsonResponse({ error: "المعاملة لا تحتوي على تحويل USDT (BEP20) وارد لمحفظة المنصة." }, 400);
+        }
+        const actualUsdt = Number(BigInt(String(transferLog.data || "0x0")) / BigInt(10 ** 12)) / 1_000_000;
+        if (Math.abs(actualUsdt - Number(invoice.exactAmountUsd)) > 0.005) {
+          return jsonResponse({ error: `المبلغ الواصل (${actualUsdt.toFixed(2)} USDT) لا يطابق المطلوب (${invoice.exactAmountUsd} USDT).` }, 400);
+        }
       }
 
       const creditedUsd = Number(invoice.exactAmountUsd);
@@ -2162,28 +3655,34 @@ Deno.serve(async (req: Request) => {
     // ------------------------------------------------------------------------
     // 7. VOUCHERS, STAFF, RESELLERS, SECURITY, SETTINGS, SUPABASE SYNC
     // ------------------------------------------------------------------------
+    const mapDbVoucher = (v: any) => ({
+      id: String(v.id),
+      code: String(v.code),
+      amountUsd: Number(v.amount_usd ?? v.amountUsd ?? 0),
+      maxUses: Number(v.max_uses ?? v.maxUses ?? 1),
+      usedCount: Number(v.used_count ?? v.usedCount ?? 0),
+      isActive: v.is_active !== undefined ? Boolean(v.is_active) : Boolean(v.isActive ?? true),
+      note: v.note_ar || v.note || undefined,
+      expiresAt: v.expires_at ? Number(v.expires_at) : null,
+      createdBy: "المدير العام",
+      createdAt: Number(v.created_at ?? v.createdAt ?? Date.now()),
+      redemptions: Array.isArray(v.used_by) ? v.used_by : Array.isArray(v.redemptions) ? v.redemptions : [],
+    });
+
     if (method === "GET" && path === "/api/admin/vouchers") {
       const { data: rows } = await supabase.from("vouchers").select("*").order("created_at", { ascending: false });
-      const vouchers = (rows || []).map((v: any) => ({
-        id: String(v.id),
-        code: String(v.code),
-        amountUsd: Number(v.amount_usd),
-        maxUses: Number(v.max_uses),
-        usedCount: Number(v.used_count),
-        isActive: Boolean(v.is_active),
-        note: v.note_ar || undefined,
-        expiresAt: v.expires_at ? Number(v.expires_at) : null,
-        createdBy: "المدير العام",
-        createdAt: Number(v.created_at),
-        redemptions: Array.isArray(v.used_by) ? v.used_by : [],
-      }));
+      const vouchers = (rows || []).map(mapDbVoucher);
       return jsonResponse({ vouchers });
     }
 
     if (method === "POST" && path === "/api/admin/vouchers") {
       const amountUsd = Number(body?.amountUsd || 0);
+      if (!Number.isFinite(amountUsd) || amountUsd <= 0) {
+        return jsonResponse({ error: "يرجى إدخال قيمة صحيحة للقسيمة بالدولار." }, 400);
+      }
       const quantity = Math.min(50, Math.max(1, Number(body?.quantity || 1)));
       const maxUses = Math.max(1, Number(body?.maxUses || 1));
+      const expiryDays = Math.max(0, Number(body?.expiryDays || 0));
       const prefix = String(body?.prefix || "ALIS").toUpperCase().slice(0, 6);
       const customCode = String(body?.customCode || "").trim().toUpperCase();
       const note = String(body?.note || "").trim();
@@ -2200,23 +3699,16 @@ Deno.serve(async (req: Request) => {
           is_active: true,
           note_ar: note || null,
           created_at: Date.now(),
+          expires_at: expiryDays > 0 ? Date.now() + expiryDays * 86400_000 : null,
         };
-        await supabase.from("vouchers").insert(row);
-        created.push({
-          id: row.id,
-          code: row.code,
-          amountUsd: row.amount_usd,
-          maxUses: row.max_uses,
-          usedCount: 0,
-          isActive: true,
-          note: row.note_ar || undefined,
-          createdBy: "المدير العام",
-          createdAt: row.created_at,
-          redemptions: [],
-        });
+        const { error: insErr } = await supabase.from("vouchers").insert(row);
+        if (insErr) {
+          return jsonResponse({ error: insErr.message || "تعذر حفظ القسيمة في قاعدة البيانات." }, 400);
+        }
+        created.push(mapDbVoucher(row));
       }
       const { data: all } = await supabase.from("vouchers").select("*").order("created_at", { ascending: false });
-      return jsonResponse({ created, vouchers: all || [] });
+      return jsonResponse({ created, vouchers: (all || []).map(mapDbVoucher) });
     }
 
     if (method === "PATCH" && path.startsWith("/api/admin/vouchers/")) {
@@ -2237,16 +3729,29 @@ Deno.serve(async (req: Request) => {
       const rawCode = String(body?.code || "").trim().toUpperCase();
       const { data: v } = await supabase.from("vouchers").select("*").eq("code", rawCode).maybeSingle();
       if (!v || !v.is_active) return jsonResponse({ error: "كود قسيمة الشحن غير صحيح أو غير مفعّل." }, 404);
+      if (v.expires_at && Date.now() > Number(v.expires_at)) return jsonResponse({ error: "انتهت صلاحية هذه القسيمة." }, 400);
       if (Number(v.used_count) >= Number(v.max_uses)) return jsonResponse({ error: "تم استخدام هذه القسيمة بالكامل مسبقاً." }, 400);
       const usedBy: any[] = Array.isArray(v.used_by) ? v.used_by : [];
       if (usedBy.some((r) => r.userId === user.id)) return jsonResponse({ error: "لقد قمت باستخدام هذه القسيمة مسبقاً." }, 400);
 
       usedBy.unshift({ userId: user.id, userNameAr: user.name_ar, redeemedAt: Date.now() });
       const creditedUsd = Number(v.amount_usd);
-      const nextBal = Number((Number(user.balance_usd || 0) + creditedUsd).toFixed(2));
+      const { data: w } = await supabase.from("user_wallets").select("*").eq("user_id", user.id).maybeSingle();
+      const currentBal = Number(w?.balance_usd ?? user.balance_usd ?? 0);
+      const nextBal = Number((currentBal + creditedUsd).toFixed(2));
       await Promise.all([
         supabase.from("vouchers").update({ used_count: Number(v.used_count) + 1, used_by: usedBy }).eq("id", v.id),
-        supabase.from("user_wallets").update({ balance_usd: nextBal }).eq("user_id", user.id),
+        supabase.from("user_wallets").upsert({
+          user_id: user.id,
+          user_name_ar: user.name_ar || "عميل المنصة",
+          email_or_phone: user.email,
+          balance_usd: nextBal,
+          total_spent_usd: Number(w?.total_spent_usd ?? user.total_spent_usd ?? 0),
+          orders_count: Number(w?.orders_count ?? user.orders_count ?? 0),
+          role: user.role || "USER",
+          vip_discount_percent: Number(w?.vip_discount_percent ?? user.reseller_discount_percent ?? 0),
+          updated_at: new Date().toISOString(),
+        }, { onConflict: "user_id" }),
         supabase.from("auth_users").update({ balance_usd: nextBal }).eq("id", user.id),
       ]);
       return jsonResponse({
@@ -2258,8 +3763,17 @@ Deno.serve(async (req: Request) => {
     }
 
     if (method === "GET" && path === "/api/admin/staff") {
-      const { data: rows } = await supabase.from("auth_users").select("*").order("last_active_at", { ascending: false });
-      const users = (rows || []).map(sanitizeDbUser);
+      const [{ data: rows }, { data: wRows }] = await Promise.all([
+        supabase.from("auth_users").select("*").order("last_active_at", { ascending: false }),
+        supabase.from("user_wallets").select("*"),
+      ]);
+      const walletMap = new Map<string, any>();
+      (wRows || []).forEach((w: any) => walletMap.set(String(w.user_id), w));
+      const users = (rows || []).map((u: any) => {
+        const w = walletMap.get(String(u.id));
+        const bal = w && w.balance_usd !== undefined ? Number(w.balance_usd) : Number(u.balance_usd || 0);
+        return sanitizeDbUser({ ...u, balance_usd: bal });
+      });
       return jsonResponse({ users, accounts: users });
     }
 
@@ -2284,20 +3798,36 @@ Deno.serve(async (req: Request) => {
         password_salt: salt,
         password_hash: hash,
         balance_usd: 0,
+        total_spent_usd: 0,
+        orders_count: 0,
         last_active_at: Date.now(),
       };
       await Promise.all([
         supabase.from("auth_users").insert(row),
-        supabase.from("user_wallets").upsert({ user_id: newId, user_name_ar: nameAr, email_or_phone: email, balance_usd: 0, role }),
+        supabase.from("user_wallets").upsert({
+          user_id: newId,
+          user_name_ar: nameAr,
+          email_or_phone: email,
+          balance_usd: 0,
+          total_spent_usd: 0,
+          orders_count: 0,
+          role,
+          vip_discount_percent: 0,
+          updated_at: new Date().toISOString(),
+        }, { onConflict: "user_id" }),
       ]);
       return jsonResponse({ user: sanitizeDbUser(row) });
     }
 
     if (method === "PATCH" && path.startsWith("/api/admin/staff/")) {
-      const id = path.split("/")[4];
-      const { data: target } = await supabase.from("auth_users").select("*").eq("id", id).maybeSingle();
-      if (!target) return jsonResponse({ error: "المستخدم غير موجود." }, 404);
-      if (target.role === "ADMIN" || target.is_protected_admin) {
+      const id = decodeURIComponent(path.split("/")[4] || "");
+      const [{ data: target }, { data: wRow }] = await Promise.all([
+        supabase.from("auth_users").select("*").eq("id", id).maybeSingle(),
+        supabase.from("user_wallets").select("*").eq("user_id", id).maybeSingle(),
+      ]);
+      if (!target && !wRow) return jsonResponse({ error: "المستخدم غير موجود." }, 404);
+      const effectiveRole = target?.role || wRow?.role || "USER";
+      if (effectiveRole === "ADMIN" || target?.is_protected_admin) {
         if (body?.role && String(body.role).toUpperCase() !== "ADMIN") {
           return jsonResponse({ error: "دور المدير العام محمي أمنياً وغير قابل للتغيير نهائياً." }, 403);
         }
@@ -2307,9 +3837,59 @@ Deno.serve(async (req: Request) => {
       if (typeof body?.isSuspended === "boolean") patch.is_suspended = body.isSuspended;
       if (typeof body?.resellerDiscountPercent === "number") patch.reseller_discount_percent = body.resellerDiscountPercent;
       if (body?.resellerTier) patch.reseller_tier = body.resellerTier;
-      await supabase.from("auth_users").update(patch).eq("id", id);
+
+      const currentBal = Number(wRow?.balance_usd ?? target?.balance_usd ?? 0);
+      let nextBal = currentBal;
+      let balanceChanged = false;
+      if (typeof body?.balanceUsd === "number" && Number.isFinite(body.balanceUsd)) {
+        nextBal = Math.max(0, Number(body.balanceUsd.toFixed(2)));
+        patch.balance_usd = nextBal;
+        balanceChanged = true;
+      } else if (typeof body?.deltaUsd === "number" && Number.isFinite(body.deltaUsd)) {
+        nextBal = Math.max(0, Number((currentBal + Number(body.deltaUsd)).toFixed(2)));
+        patch.balance_usd = nextBal;
+        balanceChanged = true;
+      }
+
+      if (target && Object.keys(patch).length > 0) {
+        await supabase.from("auth_users").update(patch).eq("id", id);
+      }
+      if (balanceChanged || patch.role || typeof body?.resellerDiscountPercent === "number") {
+        await supabase.from("user_wallets").upsert({
+          user_id: id,
+          user_name_ar: target?.name_ar || wRow?.user_name_ar || "عميل المنصة",
+          email_or_phone: target?.email || wRow?.email_or_phone || id,
+          balance_usd: nextBal,
+          total_spent_usd: Number(wRow?.total_spent_usd ?? target?.total_spent_usd ?? 0),
+          orders_count: Number(wRow?.orders_count ?? target?.orders_count ?? 0),
+          role: patch.role || effectiveRole,
+          vip_discount_percent: Number(patch.reseller_discount_percent ?? wRow?.vip_discount_percent ?? target?.reseller_discount_percent ?? 0),
+          updated_at: new Date().toISOString(),
+        }, { onConflict: "user_id" });
+      }
+      if (balanceChanged) {
+        const delta = Number((nextBal - currentBal).toFixed(2));
+        await insertActivityLog(
+          supabase,
+          "WALLET_ADJUST",
+          delta >= 0 ? "إضافة رصيد إدارية" : "خصم رصيد إداري",
+          `${body?.reason || "تعديل رصيد من الإدارة"} (${delta >= 0 ? "+" : ""}$${delta.toFixed(2)})`,
+          Math.abs(delta),
+          0
+        );
+      }
+
       const { data: updated } = await supabase.from("auth_users").select("*").eq("id", id).maybeSingle();
-      return jsonResponse({ user: sanitizeDbUser(updated || target) });
+      const baseObj = updated || target || {
+        id,
+        name_ar: wRow?.user_name_ar || "عميل المنصة",
+        email: wRow?.email_or_phone || id,
+        role: patch.role || effectiveRole,
+      };
+      return jsonResponse({
+        user: sanitizeDbUser({ ...baseObj, balance_usd: nextBal }),
+        balanceUsd: nextBal,
+      });
     }
 
     if (method === "DELETE" && path.startsWith("/api/admin/staff/")) {
@@ -2488,7 +4068,7 @@ Deno.serve(async (req: Request) => {
           hasBinanceApiKeys: Boolean(Deno.env.get("BINANCE_API_KEY") && Deno.env.get("BINANCE_API_SECRET")),
           hasSupabaseConfig: true,
           supabaseTablesReady: true,
-          supabaseStatusMessage: "متصل بقاعدة بيانات Supabase السحابية مباشرة ✓",
+          supabaseStatusMessage: "متصل بقاعدة البيانات السحابية وجميع الجداول جاهزة ✓",
           isLiveMode: syncStatus.isLive,
           providerBalanceRub: syncStatus.balanceRub,
           providerBalanceUsd: syncStatus.balanceRub !== null ? Number(syncStatus.balanceRub.toFixed(2)) : null,
@@ -2544,7 +4124,7 @@ Deno.serve(async (req: Request) => {
         ok: true,
         syncedTables,
         tablesReady: true,
-        message: `تمت المزامنة السحابية مع Supabase بنجاح (${syncedTables} جداول محدثة).`,
+        message: `تمت المزامنة السحابية الآمنة بنجاح (${syncedTables} جداول محدثة).`,
       });
     }
 

@@ -129,7 +129,7 @@ export const PWAInstallModalAndButton: React.FC<PWAInstallModalAndButtonProps> =
                 <img
                   src={resolvedLogoSrc}
                   alt={displayBrand}
-                  className="w-11 h-11 rounded-xl object-cover border border-cyan-400/50 shadow-md shrink-0"
+                  className="w-11 h-11 object-contain drop-shadow-[0_4px_10px_rgba(34,211,238,0.28)] shrink-0"
                 />
                 <div>
                   <h3 className="text-base font-extrabold text-white">{modalTitleText}</h3>

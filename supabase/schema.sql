@@ -372,6 +372,10 @@ BEGIN
       SET balance_usd = ROUND((public.user_wallets.balance_usd + EXCLUDED.balance_usd)::numeric, 4), updated_at = NOW()
       RETURNING balance_usd INTO v_new_balance;
 
+      UPDATE public.auth_users
+      SET balance_usd = v_new_balance
+      WHERE id = v_topup.user_id;
+
       INSERT INTO public.activity_logs (id, event_type, title_ar, details_ar, amount_usd, net_profit_usd)
       VALUES (
         'act-sc-' || REPLACE(v_transfer_id::text, '-', ''), 'TOPUP_AUTO_APPROVED',
@@ -457,6 +461,10 @@ BEGIN
   SET balance_usd = ROUND((public.user_wallets.balance_usd + EXCLUDED.balance_usd)::numeric, 4), updated_at = NOW()
   RETURNING balance_usd INTO v_new_balance;
 
+  UPDATE public.auth_users
+  SET balance_usd = v_new_balance
+  WHERE id = p_user_id;
+
   RETURN jsonb_build_object(
     'claimed', true, 'transaction_id', v_norm_tx, 'equivalent_usd', v_transfer.equivalent_usd, 'new_balance_usd', v_new_balance
   );
@@ -490,4 +498,35 @@ GRANT EXECUTE ON FUNCTION public.process_shamcash_webhook(TEXT, NUMERIC, TEXT, T
 
 REVOKE ALL ON FUNCTION public.claim_shamcash_topup(TEXT, TEXT, TEXT, NUMERIC) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.claim_shamcash_topup(TEXT, TEXT, TEXT, NUMERIC) TO service_role;
+
+-- 9. User Account Notifications & KYC Verifications
+CREATE TABLE IF NOT EXISTS public.user_notifications (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'system',
+  title_ar TEXT NOT NULL,
+  body_ar TEXT NOT NULL,
+  is_read BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_notifications_user_created
+  ON public.user_notifications (user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS public.kyc_verifications (
+  user_id TEXT PRIMARY KEY,
+  user_name_ar TEXT NOT NULL,
+  user_email TEXT NOT NULL,
+  full_name TEXT NOT NULL,
+  document_number TEXT NOT NULL,
+  id_front_image_url TEXT NOT NULL,
+  id_back_image_url TEXT NOT NULL,
+  selfie_with_id_image_url TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED')),
+  rejection_reason TEXT,
+  submitted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  reviewed_at TIMESTAMPTZ,
+  reviewed_by TEXT
+);
+
 

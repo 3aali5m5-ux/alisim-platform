@@ -99,6 +99,23 @@ export async function disableWebPush(authToken?: string | null): Promise<void> {
   }
 }
 
+let currentPlatformIconUrl = './pwa-192x192.png';
+
+export function setPlatformNotificationIcon(iconUrl: string): void {
+  const clean = (iconUrl || './pwa-192x192.png').trim() || './pwa-192x192.png';
+  currentPlatformIconUrl = clean.startsWith('/pwa-') ? `.${clean}` : clean;
+  try {
+    if (typeof window !== 'undefined' && 'serviceWorker' in navigator && navigator.serviceWorker.controller) {
+      navigator.serviceWorker.controller.postMessage({
+        type: 'SET_PLATFORM_ICON',
+        icon: currentPlatformIconUrl,
+      });
+    }
+  } catch {
+    // ignore SW message error
+  }
+}
+
 export async function dispatchSystemPushNotification(options: {
   title: string;
   body: string;
@@ -108,7 +125,8 @@ export async function dispatchSystemPushNotification(options: {
 }): Promise<void> {
   if (typeof window === 'undefined' || !isWebPushEnabledLocally()) return;
 
-  const icon = options.icon || './pwa-192x192.png';
+  const icon = options.icon || currentPlatformIconUrl || './pwa-192x192.png';
+  const badge = './notification-badge.png';
   const tag = options.tag || `alisim-${Date.now()}`;
 
   try {
@@ -118,7 +136,7 @@ export async function dispatchSystemPushNotification(options: {
         await reg.showNotification(options.title, {
           body: options.body,
           icon,
-          badge: './pwa-192x192.png',
+          badge,
           tag,
           data: { url: options.url || './' },
         });
@@ -130,6 +148,7 @@ export async function dispatchSystemPushNotification(options: {
           title: options.title,
           body: options.body,
           icon,
+          badge,
           tag,
           url: options.url || './',
         });
@@ -141,6 +160,7 @@ export async function dispatchSystemPushNotification(options: {
     new window.Notification(options.title, {
       body: options.body,
       icon,
+      badge,
       tag,
     });
   } catch {
