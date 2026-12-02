@@ -687,14 +687,23 @@ export default function App() {
     ]
   );
 
+  const bootstrapSeqRef = useRef<number>(0);
+
   const fetchBootstrap = useCallback(async () => {
+    const seq = ++bootstrapSeqRef.current;
+    const tokenAtStart = authToken || authTokenRef.current || null;
     try {
       const res = await fetch('/api/bootstrap', {
-        headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+        credentials: 'include',
+        headers: tokenAtStart ? { Authorization: `Bearer ${tokenAtStart}` } : undefined,
       });
       if (!res.ok) return;
       const data = await res.json();
-      setWalletUsd(typeof data.walletUsd === 'number' ? data.walletUsd : 0);
+      // Prevent stale unauthenticated bootstrap response from overwriting a newly restored/logged-in session
+      if (seq !== bootstrapSeqRef.current) return;
+      const effectiveToken = tokenAtStart || authTokenRef.current;
+      const isSignedIn = Boolean(effectiveToken);
+
       setCountries(data.countries || []);
       if (data.cmsConfig && typeof data.cmsConfig === 'object') {
         setCmsConfig((prev) => ({
@@ -711,17 +720,14 @@ export default function App() {
       if (Array.isArray(data.customESimPlans)) {
         setCustomESimPlans(data.customESimPlans);
       }
-      if (Array.isArray(data.topUpRequests)) {
-        setTopUpRequests(data.topUpRequests);
-      }
       if (Array.isArray(data.managedUsers)) {
-        setManagedUsers(data.managedUsers);
+        setManagedUsers(isSignedIn ? data.managedUsers : []);
       }
       if (Array.isArray(data.activityLogs)) {
-        setActivityLogs(data.activityLogs);
+        setActivityLogs(isSignedIn ? data.activityLogs : []);
       }
       if (Array.isArray(data.lpaInventory)) {
-        setLpaInventory(data.lpaInventory);
+        setLpaInventory(isSignedIn ? data.lpaInventory : []);
       }
       if (Array.isArray(data.pinnedCountries)) {
         setPinnedCountries(data.pinnedCountries);
@@ -740,18 +746,35 @@ export default function App() {
           syncStatusText: data.settings.supabaseStatusMessage || prev.syncStatusText,
         }));
       }
-      setActiveSmsOrders(data.activeSmsOrders || []);
-      setActiveESimOrders(data.activeESimOrders || []);
-      setPaymentHistory(data.paymentHistory || []);
-      if (authToken && Array.isArray(data.notifications)) {
-        setNotifications(data.notifications);
-      } else if (!authToken) {
+
+      if (isSignedIn) {
+        if (typeof data.walletUsd === 'number' && Number.isFinite(data.walletUsd)) {
+          setWalletUsd(data.walletUsd);
+        }
+        setActiveSmsOrders(Array.isArray(data.activeSmsOrders) ? data.activeSmsOrders : []);
+        setActiveESimOrders(Array.isArray(data.activeESimOrders) ? data.activeESimOrders : []);
+        setPaymentHistory(Array.isArray(data.paymentHistory) ? data.paymentHistory : []);
+        if (Array.isArray(data.topUpRequests)) {
+          setTopUpRequests(data.topUpRequests);
+        }
+        if (Array.isArray(data.notifications)) {
+          setNotifications(data.notifications);
+        }
+      } else {
+        // Strictly clear all account-specific balances, pending orders, and notifications in guest mode
+        setWalletUsd(0);
+        setActiveSmsOrders([]);
+        setActiveESimOrders([]);
+        setPaymentHistory([]);
+        setTopUpRequests([]);
         setNotifications([]);
       }
     } catch {
       // Ignore
     } finally {
-      setLoadingBootstrap(false);
+      if (seq === bootstrapSeqRef.current) {
+        setLoadingBootstrap(false);
+      }
     }
   }, [authToken]);
 
@@ -801,32 +824,29 @@ export default function App() {
 
   // Silently restore active HttpOnly persistent login session on page reload / browser reopen
   useEffect(() => {
-    const host = typeof window !== 'undefined' ? window.location.hostname : '';
-    const isStaticHost =
-      host.endsWith('.github.io') ||
-      host.endsWith('.pages.dev') ||
-      host.endsWith('.netlify.app') ||
-      host.endsWith('.vercel.app');
-    if (isStaticHost) return;
-
     let cancelled = false;
     (async () => {
       try {
-        const res = await fetch('/api/auth/me', { credentials: 'include' });
+        const res = await fetch('/api/auth/me', {
+          credentials: 'include',
+          cache: 'no-store',
+        });
         if (!res.ok || cancelled) return;
         const data = await res.json().catch(() => null);
         if (!data?.user || cancelled) return;
         const restoredUser: ManagedUserAccount = data.user;
-        const restoredToken: string | null = typeof data.token === 'string' && data.token ? data.token : null;
+        const restoredToken: string | null =
+          typeof data.token === 'string' && data.token ? data.token : null;
         if (restoredToken) {
-          setAuthToken(restoredToken);
           authTokenRef.current = restoredToken;
+          setAuthToken(restoredToken);
         }
         setAuthUser(restoredUser);
         if (typeof restoredUser.balanceUsd === 'number' && Number.isFinite(restoredUser.balanceUsd)) {
           setWalletUsd(restoredUser.balanceUsd);
         }
         fetch('/api/notifications', {
+          credentials: 'include',
           headers: restoredToken ? { Authorization: `Bearer ${restoredToken}` } : undefined,
         })
           .then((r) => (r.ok ? r.json() : null))
@@ -925,8 +945,9 @@ export default function App() {
     };
   }, [authToken, showToast]);
 
-  // Background polling for active & multi-code SMS orders
+  // Background polling for active & multi-code SMS orders (strictly while signed in)
   useEffect(() => {
+    if (!authToken || !authUser) return;
     const hasPollableOrder = activeSmsOrders.some((o) => {
       const notExpired = o.expiresAt > Date.now();
       if (!notExpired) return false;
@@ -937,14 +958,24 @@ export default function App() {
     });
     if (!hasPollableOrder) return;
 
+    let cancelled = false;
     const timer = setInterval(async () => {
+      if (cancelled || !authTokenRef.current) return;
       try {
-        const res = await fetch('/api/grizzly/sms/poll');
-        if (!res.ok) return;
+        const res = await fetch('/api/grizzly/sms/poll', {
+          credentials: 'include',
+          headers: { Authorization: `Bearer ${authTokenRef.current}` },
+        });
+        if (!res.ok || cancelled || !authTokenRef.current) return;
         const data = await res.json();
-        const updatedOrders: ActiveSmsOrder[] = data.activeSmsOrders || [];
+        if (cancelled || !authTokenRef.current) return;
+        const updatedOrders: ActiveSmsOrder[] = Array.isArray(data.activeSmsOrders)
+          ? data.activeSmsOrders
+          : [];
         setActiveSmsOrders(updatedOrders);
-        setWalletUsd(data.walletUsd);
+        if (typeof data.walletUsd === 'number' && Number.isFinite(data.walletUsd)) {
+          setWalletUsd(data.walletUsd);
+        }
 
         for (const ord of updatedOrders) {
           const allCodes = getAllCodesForOrder(ord);
@@ -971,18 +1002,28 @@ export default function App() {
       }
     }, 3500);
 
-    return () => clearInterval(timer);
-  }, [activeSmsOrders, showToast, pushNotification]);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [authToken, authUser, activeSmsOrders, showToast, pushNotification]);
 
   // Auth Handlers
   const handleAuthSuccess = (token: string, user: ManagedUserAccount) => {
-    setAuthToken(token);
     authTokenRef.current = token;
+    setAuthToken(token);
     setAuthUser(user);
     if (typeof user.balanceUsd === 'number' && Number.isFinite(user.balanceUsd)) {
       setWalletUsd(user.balanceUsd);
     }
+    // Bind HttpOnly persistent session cookie into this browsing context (crucial after Google OAuth popup or iframe login)
+    fetch('/api/auth/me', {
+      credentials: 'include',
+      cache: 'no-store',
+      headers: { Authorization: `Bearer ${token}` },
+    }).catch(() => {});
     fetch('/api/notifications', {
+      credentials: 'include',
       headers: { Authorization: `Bearer ${token}` },
     })
       .then((r) => (r.ok ? r.json() : null))
@@ -1049,21 +1090,33 @@ export default function App() {
 
   const handleLogout = async () => {
     setProfileMenuOpen(false);
-    const host = typeof window !== 'undefined' ? window.location.hostname : '';
-    const isStaticHost =
-      host.endsWith('.github.io') ||
-      host.endsWith('.pages.dev') ||
-      host.endsWith('.netlify.app') ||
-      host.endsWith('.vercel.app');
+    const tokenToRevoke = authToken || authTokenRef.current;
     fetch('/api/auth/logout', {
       method: 'POST',
-      credentials: isStaticHost ? 'omit' : 'include',
-      headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+      credentials: 'include',
+      headers: {
+        'X-Requested-With': 'alisim',
+        ...(tokenToRevoke ? { Authorization: `Bearer ${tokenToRevoke}` } : {}),
+      },
     }).catch(() => {});
-    setAuthToken(null);
     authTokenRef.current = null;
+    setAuthToken(null);
     setAuthUser(null);
+    setWalletUsd(0);
     setNotifications([]);
+    setActiveSmsOrders([]);
+    setActiveESimOrders([]);
+    setPaymentHistory([]);
+    setTopUpRequests([]);
+    setManagedUsers([]);
+    setActivityLogs([]);
+    setLpaInventory([]);
+    setOtpModalOpen(false);
+    setSupportChatOpen(false);
+    setSupportUnreadCount(0);
+    notifiedOtpIdsRef.current.clear();
+    seenServerNotifIdsRef.current.clear();
+    notifPollingInitializedRef.current = false;
     if (activeSection === 'admin') {
       setActiveSection('sms');
     }
@@ -1180,8 +1233,19 @@ export default function App() {
   };
 
   const handleSyncActiveFromGrizzly = async () => {
+    if (!authToken) {
+      showToast('error', 'يرجى تسجيل الدخول أولاً لعرض تفعيلاتك النشطة.');
+      return;
+    }
     try {
-      const res = await fetch('/api/grizzly/sms/sync-active', { method: 'POST' });
+      const res = await fetch('/api/grizzly/sms/sync-active', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'X-Requested-With': 'alisim',
+          Authorization: `Bearer ${authToken}`,
+        },
+      });
       const data = await res.json();
       if (!res.ok) {
         showToast('error', data.error || 'تعذر مزامنة التفعيلات النشطة');
@@ -1843,12 +1907,16 @@ export default function App() {
     );
   };
 
-  const activeLiveOtpCount = activeSmsOrders.filter((o) => {
-    const notExpired = o.expiresAt > Date.now();
-    if (!notExpired) return false;
-    if (['WAITING_SMS', 'READY_SENT', 'WAIT_RETRY', 'WAIT_RESEND'].includes(o.status)) return true;
-    return o.status === 'SMS_RECEIVED' && o.canGetAnotherSms !== false;
-  }).length;
+  const activeLiveOtpCount =
+    !authUser || !authToken
+      ? 0
+      : activeSmsOrders.filter((o) => {
+          const notExpired = o.expiresAt > Date.now();
+          if (!notExpired) return false;
+          if (['WAITING_SMS', 'READY_SENT', 'WAIT_RETRY', 'WAIT_RESEND'].includes(o.status))
+            return true;
+          return o.status === 'SMS_RECEIVED' && o.canGetAnotherSms !== false;
+        }).length;
 
   const CURRENCY_ORDER: SupportedCurrency[] = ['USD', 'USDT', 'SYP', 'TRY'];
   const CURRENCY_BADGE: Record<SupportedCurrency, { label: string; symbol: string }> = {
@@ -2815,11 +2883,11 @@ export default function App() {
                 onTogglePinCountry={togglePinCountry}
                 pinnedServices={pinnedServices}
                 onTogglePinService={togglePinService}
-                activeLiveOtpCount={activeLiveOtpCount}
+                activeLiveOtpCount={authUser && authToken ? activeLiveOtpCount : 0}
                 onOpenOtpModal={() => setOtpModalOpen(true)}
                 onBuyNumber={handleBuySmsNumber}
                 buyingCode={buyingServiceCode}
-                activeSmsOrders={activeSmsOrders}
+                activeSmsOrders={authUser && authToken ? activeSmsOrders : []}
                 onSmsOrderAction={handleSmsOrderAction}
                 onSyncActiveFromGrizzly={handleSyncActiveFromGrizzly}
                 onOpenGuides={() => {
@@ -3047,9 +3115,9 @@ export default function App() {
       {/* OTP Activation Popup Modal (eSIM Modal Pattern) */}
       <OtpActivationModal
         lang={lang}
-        isOpen={otpModalOpen}
+        isOpen={Boolean(authUser && authToken && otpModalOpen)}
         onClose={() => setOtpModalOpen(false)}
-        orders={activeSmsOrders}
+        orders={authUser && authToken ? activeSmsOrders : []}
         currency={currency}
         rates={exchangeRates}
         onOrderAction={handleSmsOrderAction}

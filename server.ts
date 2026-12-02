@@ -10,6 +10,7 @@ import fs from 'fs';
 dotenv.config({ override: true });
 
 const app = express();
+app.set('trust proxy', 1);
 const PORT = Number(process.env.PORT) || 3000;
 
 app.use(express.json({ limit: '10mb' }));
@@ -657,19 +658,23 @@ async function loadLiveSnapshotFromSupabase(authUser: AuthRecord | null) {
     lpaRows,
     favRows,
     gatewayMetaMap,
+    smsOrderOwnersMap,
+    esimOrderOwnersMap,
   ] = await Promise.all([
     supabaseSelect<any>('app_settings', '?id=eq.global_config&limit=1'),
     supabaseSelect<any>('payment_gateways', '?select=*&order=id.asc'),
     supabaseSelect<any>('pricing_overrides', '?select=*&order=updated_at.desc'),
     supabaseSelect<any>('esim_custom_catalog', '?select=*&order=updated_at.desc'),
-    supabaseSelect<any>('user_wallets', '?select=*&order=updated_at.desc'),
-    supabaseSelect<any>('sms_activations_history', '?select=*&order=created_at.desc&limit=100'),
-    supabaseSelect<any>('esim_orders', '?select=*&order=purchased_at.desc&limit=100'),
-    supabaseSelect<any>('topup_requests', '?select=*&order=created_at.desc&limit=200'),
-    supabaseSelect<any>('activity_logs', '?select=*&order=created_at.desc&limit=150'),
+    authUser ? supabaseSelect<any>('user_wallets', '?select=*&order=updated_at.desc') : Promise.resolve([]),
+    authUser ? supabaseSelect<any>('sms_activations_history', '?select=*&order=created_at.desc&limit=100') : Promise.resolve([]),
+    authUser ? supabaseSelect<any>('esim_orders', '?select=*&order=purchased_at.desc&limit=100') : Promise.resolve([]),
+    authUser ? supabaseSelect<any>('topup_requests', '?select=*&order=created_at.desc&limit=200') : Promise.resolve([]),
+    isStaffUser ? supabaseSelect<any>('activity_logs', '?select=*&order=created_at.desc&limit=150') : Promise.resolve([]),
     isStaffUser ? supabaseSelect<any>('esim_lpa_inventory', '?select=*&order=added_at.desc&limit=200') : Promise.resolve([]),
     supabaseSelect<any>('user_favorites', '?select=*&limit=1'),
     getKvValue<Record<string, PaymentGatewayMetaEntry>>('payment_gateways_meta', {}),
+    authUser ? getKvValue<Record<string, string>>('sms_order_owners', {}) : Promise.resolve({}),
+    authUser ? getKvValue<Record<string, string>>('esim_order_owners', {}) : Promise.resolve({}),
   ]);
 
   const appRow = settingsRows[0] || null;
@@ -815,53 +820,84 @@ async function loadLiveSnapshotFromSupabase(authUser: AuthRecord | null) {
       })
     : [];
 
-  const smsOrdersFromDb = smsRows.map((s: any) => {
-    const createdAtMs = s.created_at ? new Date(s.created_at).getTime() : Date.now();
-    const minCancelAt = createdAtMs + 120_000;
-    const localMatch = activeSmsOrders.find((o) => o.id === String(s.id));
-    const cancelAvailableAt = Math.max(minCancelAt, Number(localMatch?.cancelAvailableAt || 0));
-    return {
-      id: String(s.id),
-      activationId: String(s.activation_id),
-      serviceCode: String(s.service_code),
-      serviceNameAr: String(s.service_name_ar),
-      countryId: String(s.country_id),
-      countryNameAr: String(s.country_name_ar),
-      iso2: String(s.iso2 || 'un'),
-      phoneNumber: String(s.phone_number),
-      priceUsd: Number(s.price_usd || 0),
-      priceSyp: Number(s.price_syp || 0),
-      status: String(s.status || 'WAITING_SMS'),
-      smsCode: s.sms_code || null,
-      fullSmsText: s.full_sms_text || null,
-      createdAt: createdAtMs,
-      expiresAt: s.expires_at ? new Date(s.expires_at).getTime() : Date.now(),
-      cancelLockSec: Math.max(120, Math.round((cancelAvailableAt - createdAtMs) / 1000)),
-      cancelAvailableAt,
-      isLiveApi: true,
-    };
-  });
+  const smsOwners: Record<string, string> =
+    smsOrderOwnersMap && typeof smsOrderOwnersMap === 'object'
+      ? (smsOrderOwnersMap as Record<string, string>)
+      : {};
+  const esimOwners: Record<string, string> =
+    esimOrderOwnersMap && typeof esimOrderOwnersMap === 'object'
+      ? (esimOrderOwnersMap as Record<string, string>)
+      : {};
 
-  const esimOrdersFromDb = esimRows.map((e: any) => ({
-    id: String(e.id),
-    iccid: String(e.iccid),
-    planId: String(e.plan_id),
-    countryNameAr: String(e.country_name_ar),
-    iso2: String(e.iso2 || 'un'),
-    dataLabelAr: String(e.data_label_ar),
-    validityDays: Number(e.validity_days || 7),
-    networkType: String(e.network_type || '5G'),
-    smdpAddress: String(e.smdp_address),
-    activationCode: String(e.activation_code),
-    lpaString: String(e.lpa_string),
-    status: String(e.status || 'READY_TO_INSTALL'),
-    priceUsd: Number(e.price_usd || 0),
-    priceSyp: Number(e.price_syp || 0),
-    purchasedAt: e.purchased_at ? new Date(e.purchased_at).getTime() : Date.now(),
-    expiresAt:
-      (e.purchased_at ? new Date(e.purchased_at).getTime() : Date.now()) +
-      Number(e.validity_days || 7) * 86400 * 1000,
-  }));
+  const smsOrdersFromDb = !authUser
+    ? []
+    : smsRows
+        .filter((s: any) => {
+          if (isStaffUser) return true;
+          const sid = String(s.id);
+          const localMatch = activeSmsOrders.find((o) => o.id === sid);
+          const ownerId = smsOwners[sid] || localMatch?.userId || s.user_id || '';
+          return Boolean(ownerId && String(ownerId) === authUser.id);
+        })
+        .map((s: any) => {
+          const createdAtMs = s.created_at ? new Date(s.created_at).getTime() : Date.now();
+          const minCancelAt = createdAtMs + 120_000;
+          const localMatch = activeSmsOrders.find((o) => o.id === String(s.id));
+          const cancelAvailableAt = Math.max(minCancelAt, Number(localMatch?.cancelAvailableAt || 0));
+          return {
+            id: String(s.id),
+            userId: smsOwners[String(s.id)] || localMatch?.userId || undefined,
+            activationId: String(s.activation_id),
+            serviceCode: String(s.service_code),
+            serviceNameAr: String(s.service_name_ar),
+            countryId: String(s.country_id),
+            countryNameAr: String(s.country_name_ar),
+            iso2: String(s.iso2 || 'un'),
+            phoneNumber: String(s.phone_number),
+            priceUsd: Number(s.price_usd || 0),
+            priceSyp: Number(s.price_syp || 0),
+            status: String(s.status || 'WAITING_SMS'),
+            smsCode: s.sms_code || null,
+            fullSmsText: s.full_sms_text || null,
+            createdAt: createdAtMs,
+            expiresAt: s.expires_at ? new Date(s.expires_at).getTime() : Date.now(),
+            cancelLockSec: Math.max(120, Math.round((cancelAvailableAt - createdAtMs) / 1000)),
+            cancelAvailableAt,
+            isLiveApi: true,
+          };
+        });
+
+  const esimOrdersFromDb = !authUser
+    ? []
+    : esimRows
+        .filter((e: any) => {
+          if (isStaffUser) return true;
+          const eid = String(e.id);
+          const localMatch = activeESimOrders.find((o) => o.id === eid);
+          const ownerId = esimOwners[eid] || localMatch?.userId || e.user_id || '';
+          return Boolean(ownerId && String(ownerId) === authUser.id);
+        })
+        .map((e: any) => ({
+          id: String(e.id),
+          userId: esimOwners[String(e.id)] || undefined,
+          iccid: String(e.iccid),
+          planId: String(e.plan_id),
+          countryNameAr: String(e.country_name_ar),
+          iso2: String(e.iso2 || 'un'),
+          dataLabelAr: String(e.data_label_ar),
+          validityDays: Number(e.validity_days || 7),
+          networkType: String(e.network_type || '5G'),
+          smdpAddress: String(e.smdp_address),
+          activationCode: String(e.activation_code),
+          lpaString: String(e.lpa_string),
+          status: String(e.status || 'READY_TO_INSTALL'),
+          priceUsd: Number(e.price_usd || 0),
+          priceSyp: Number(e.price_syp || 0),
+          purchasedAt: e.purchased_at ? new Date(e.purchased_at).getTime() : Date.now(),
+          expiresAt:
+            (e.purchased_at ? new Date(e.purchased_at).getTime() : Date.now()) +
+            Number(e.validity_days || 7) * 86400 * 1000,
+        }));
 
   const mappedTopUps = topupRows
     .filter((t: any) => isStaffUser || (authUser && String(t.user_id) === authUser.id))
@@ -1972,6 +2008,9 @@ app.post('/api/grizzly/sms/buy', async (req, res) => {
   persistOrdersAndPayments();
   await supabaseSyncSmsOrder(newOrder);
   if (buyer) {
+    const owners = await getKvValue<Record<string, string>>('sms_order_owners', {});
+    owners[newOrder.id] = buyer.id;
+    await setKvValue('sms_order_owners', owners);
     await supabaseSyncWallet(buyer.id, buyer.nameAr, buyer.email, buyer.balanceUsd, buyer.role);
   }
   await supabaseInsertActivityLog(
@@ -2016,8 +2055,11 @@ function appendUniqueSmsCode(order: any, code: string, text: string) {
   order.smsHistory = history;
 }
 
-// Poll active SMS orders using getStatusV2, getStatus, and getActiveActivations cancel state
-app.get('/api/grizzly/sms/poll', async (_req, res) => {
+// Poll active SMS orders using getStatusV2, getStatus, and getActiveActivations cancel state (Authenticated only)
+app.get('/api/grizzly/sms/poll', requireAuth, async (req, res) => {
+  const caller: AuthRecord = (req as any).authUser;
+  const isStaffCaller = caller.role === 'ADMIN' || caller.role === 'MODERATOR';
+  const smsOwners = await getKvValue<Record<string, string>>('sms_order_owners', {});
   const waitingOrders = activeSmsOrders.filter(
     (o) =>
       o.isLiveApi &&
@@ -2123,15 +2165,25 @@ app.get('/api/grizzly/sms/poll', async (_req, res) => {
     }
   }
 
+  const visibleOrders = isStaffCaller
+    ? activeSmsOrders
+    : activeSmsOrders.filter((o) => {
+        const ownerId = smsOwners[String(o.id)] || o.userId || '';
+        return Boolean(ownerId && String(ownerId) === caller.id);
+      });
+
+  const callerBal = Number(caller.balanceUsd || 0);
   res.json({
-    activeSmsOrders,
-    walletUsd: userWalletUsd,
-    walletSyp: Math.round(userWalletUsd * serverConfig.usdToSypRate),
+    activeSmsOrders: visibleOrders,
+    walletUsd: callerBal,
+    walletSyp: Math.round(callerBal * serverConfig.usdToSypRate),
   });
 });
 
 // Sync active activations directly from upstream (action=getActiveActivations)
-app.post('/api/grizzly/sms/sync-active', async (_req, res) => {
+app.post('/api/grizzly/sms/sync-active', requireAuth, async (req, res) => {
+  const caller: AuthRecord = (req as any).authUser;
+  const isStaffCaller = caller.role === 'ADMIN' || caller.role === 'MODERATOR';
   if (!serverConfig.grizzlyApiKey.trim()) {
     return res.status(400).json({
       error: 'تعذر مزامنة التفعيلات النشطة حالياً، يرجى التحقق من إعدادات النظام.',
@@ -2193,16 +2245,32 @@ app.post('/api/grizzly/sms/sync-active', async (_req, res) => {
           importedCount++;
         }
       }
-      return res.json({ activeSmsOrders, importedCount, rawResponse: parsed });
+      const smsOwners = await getKvValue<Record<string, string>>('sms_order_owners', {});
+      const visibleOrders = isStaffCaller
+        ? activeSmsOrders
+        : activeSmsOrders.filter((o) => {
+            const ownerId = smsOwners[String(o.id)] || o.userId || '';
+            return Boolean(ownerId && String(ownerId) === caller.id);
+          });
+      return res.json({ activeSmsOrders: visibleOrders, importedCount, rawResponse: isStaffCaller ? parsed : undefined });
     }
-    return res.json({ activeSmsOrders, importedCount: 0, rawResponse: raw });
+    const smsOwners = await getKvValue<Record<string, string>>('sms_order_owners', {});
+    const visibleOrders = isStaffCaller
+      ? activeSmsOrders
+      : activeSmsOrders.filter((o) => {
+          const ownerId = smsOwners[String(o.id)] || o.userId || '';
+          return Boolean(ownerId && String(ownerId) === caller.id);
+        });
+    return res.json({ activeSmsOrders: visibleOrders, importedCount: 0 });
   } catch (e: any) {
     return res.status(500).json({ error: e?.message || 'تعذر جلب التفعيلات النشطة' });
   }
 });
 
 // Set Activation Status (1, 3, 6, 8, -1)
-app.post('/api/grizzly/sms/set-status', async (req, res) => {
+app.post('/api/grizzly/sms/set-status', requireAuth, async (req, res) => {
+  const actor: AuthRecord = (req as any).authUser;
+  const isStaffActor = actor.role === 'ADMIN' || actor.role === 'MODERATOR';
   const { orderId, action } = req.body;
   let order = activeSmsOrders.find((o) => o.id === orderId);
   if (!order && isSupabaseConfigured()) {
@@ -2240,11 +2308,17 @@ app.post('/api/grizzly/sms/set-status', async (req, res) => {
     return res.status(404).json({ error: 'الطلب غير موجود' });
   }
 
+  if (!isStaffActor) {
+    const smsOwners = await getKvValue<Record<string, string>>('sms_order_owners', {});
+    const ownerId = smsOwners[String(order.id)] || order.userId || '';
+    if (!ownerId || String(ownerId) !== actor.id) {
+      return res.status(403).json({ error: 'غير مصرح لك بتعديل هذا الطلب.' });
+    }
+  }
+
   if (action === 'SIMULATE_SMS') {
     return res.status(400).json({ error: 'وضع المحاكاة ملغى بالكامل في وضع الإنتاج الحقيقي.' });
   }
-
-  const actor = await resolveAuthUserFromRequest(req);
 
   if (action === 'READY_1') {
     if (order.isLiveApi && serverConfig.grizzlyApiKey.trim()) {
@@ -2644,9 +2718,13 @@ app.post('/api/grizzly/esim/buy', async (req, res) => {
     expiresAt: Date.now() + Number(plan.validityDays || 7) * 86400 * 1000,
   };
 
+  (newESim as any).userId = buyer.id;
   activeESimOrders.unshift(newESim);
   persistOrdersAndPayments();
+  const esimOwners = await getKvValue<Record<string, string>>('esim_order_owners', {});
+  esimOwners[newESim.id] = buyer.id;
   await Promise.all([
+    setKvValue('esim_order_owners', esimOwners),
     supabaseSyncESimOrder(newESim),
     supabaseSyncWallet(buyer.id, buyer.nameAr, buyer.email, buyer.balanceUsd, buyer.role),
     supabaseInsertActivityLog(
@@ -3162,7 +3240,9 @@ function isHttpsRequest(req: express.Request): boolean {
   if (forwardedProto.includes('https')) return true;
   if (req.secure) return true;
   const origin = String(req.headers.origin || '').toLowerCase();
-  return origin.startsWith('https://');
+  if (origin.startsWith('https://')) return true;
+  const referer = String(req.headers.referer || '').toLowerCase();
+  return referer.startsWith('https://');
 }
 
 function setSessionCookie(req: express.Request, res: express.Response, token: string) {

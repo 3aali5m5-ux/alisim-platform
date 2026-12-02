@@ -268,7 +268,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         : `${window.location.origin}/api/auth/google/callback`;
 
       const res = await fetch(
-        `/api/auth/google/url?redirectUri=${encodeURIComponent(redirectUri)}`
+        `/api/auth/google/url?redirectUri=${encodeURIComponent(redirectUri)}`,
+        { credentials: 'include' }
       );
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.url) {
@@ -319,7 +320,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     try {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'alisim',
+        },
         body: JSON.stringify({ email: email.trim(), password }),
       });
       const data = await res.json();
@@ -344,7 +349,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     try {
       const res = await fetch('/api/auth/register', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'alisim',
+        },
         body: JSON.stringify({ nameAr: nameAr.trim(), email: email.trim(), password }),
       });
       const data = await res.json();

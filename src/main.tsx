@@ -16,11 +16,38 @@ if (typeof window !== 'undefined') {
     host.endsWith('.vercel.app');
 
   const originalFetch = window.fetch.bind(window);
+  let edgeSupportsCredentials = true;
+
   const wrappedFetch: typeof window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
     if (typeof input === 'string' && input.startsWith('/api/')) {
       if (isStaticPagesHost) {
         const edgeUrl = `${SUPABASE_EDGE_API_BASE}${input.slice(4)}`;
-        return originalFetch(edgeUrl, init);
+        if (edgeSupportsCredentials) {
+          const mergedHeaders = new Headers(init?.headers || undefined);
+          if (!mergedHeaders.has('X-Requested-With')) {
+            mergedHeaders.set('X-Requested-With', 'alisim');
+          }
+          return originalFetch(edgeUrl, {
+            ...init,
+            credentials: 'include',
+            headers: mergedHeaders,
+          }).catch((err) => {
+            // If an older Edge Function deployment responds with wildcard CORS (*),
+            // gracefully fall back to credential-free requests so the UI keeps working.
+            if (err instanceof TypeError) {
+              edgeSupportsCredentials = false;
+              const fallbackHeaders = new Headers(init?.headers || undefined);
+              fallbackHeaders.delete('X-Requested-With');
+              return originalFetch(edgeUrl, {
+                ...init,
+                credentials: 'omit',
+                headers: fallbackHeaders,
+              });
+            }
+            throw err;
+          });
+        }
+        return originalFetch(edgeUrl, { ...init, credentials: 'omit' });
       }
       const mergedHeaders = new Headers(init?.headers || undefined);
       if (!mergedHeaders.has('X-Requested-With')) {
