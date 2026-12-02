@@ -1,6 +1,6 @@
 import React from 'react';
 import { X } from 'lucide-react';
-import { ActiveSmsOrder, AppLanguage, SupportedCurrency } from '../types';
+import { ActiveSmsOrder, AppLanguage, GrizzlyCountry, SupportedCurrency } from '../types';
 import { ExchangeRatesConfig } from '../services/hybridSyncEngine';
 import { LiveOtpPanel } from './LiveOtpPanel';
 
@@ -9,12 +9,15 @@ interface OtpActivationModalProps {
   isOpen: boolean;
   onClose: () => void;
   orders: ActiveSmsOrder[];
+  countries?: GrizzlyCountry[];
   currency: SupportedCurrency;
   rates: ExchangeRatesConfig;
   onOrderAction: (
     orderId: string,
     action: 'READY_1' | 'RETRY_3' | 'COMPLETE_6' | 'CANCEL_8'
   ) => Promise<void>;
+  onBuyAgain?: (order: ActiveSmsOrder) => void;
+  buyingAgainOrderId?: string | null;
   onSyncActiveFromGrizzly: () => Promise<void>;
   onOpenGuides?: () => void;
 }
@@ -24,9 +27,12 @@ export const OtpActivationModal: React.FC<OtpActivationModalProps> = ({
   isOpen,
   onClose,
   orders,
+  countries = [],
   currency,
   rates,
   onOrderAction,
+  onBuyAgain,
+  buyingAgainOrderId = null,
   onSyncActiveFromGrizzly,
   onOpenGuides,
 }) => {
@@ -56,9 +62,12 @@ export const OtpActivationModal: React.FC<OtpActivationModalProps> = ({
           <LiveOtpPanel
             lang={lang}
             orders={orders}
+            countries={countries}
             currency={currency}
             rates={rates}
             onOrderAction={onOrderAction}
+            onBuyAgain={onBuyAgain}
+            buyingAgainOrderId={buyingAgainOrderId}
             onSyncActiveFromGrizzly={onSyncActiveFromGrizzly}
             onOpenGuides={onOpenGuides}
           />
@@ -67,3 +76,4 @@ export const OtpActivationModal: React.FC<OtpActivationModalProps> = ({
     </div>
   );
 };
+

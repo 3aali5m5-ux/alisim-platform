@@ -32,6 +32,8 @@ import {
   Headphones,
   Award,
   Store,
+  Copy,
+  KeyRound,
 } from 'lucide-react';
 import {
   AppLanguage,
@@ -71,6 +73,7 @@ import { NotificationBellMenu } from './components/NotificationBellMenu';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { getAllCodesForOrder } from './components/LiveOtpPanel';
 import { OtpActivationModal } from './components/OtpActivationModal';
+import { NumberSearchModal } from './components/NumberSearchModal';
 import { AuthModal } from './components/AuthModal';
 import { SupportChatWidget } from './components/SupportChatWidget';
 import { GuidesAndDisclaimerModal } from './components/GuidesAndDisclaimerModal';
@@ -90,6 +93,8 @@ import { useAutoTranslate } from './services/dynamicTranslator';
 import {
   dispatchSystemPushNotification,
   setPlatformNotificationIcon,
+  ensureWebPushSubscriptionSynced,
+  disableWebPush,
 } from './services/webPushService';
 
 type ActiveSection = 'sms' | 'esim' | 'wallet' | 'history' | 'admin';
@@ -227,6 +232,21 @@ export default function App() {
 
   const profileMenuRef = useRef<HTMLDivElement>(null);
   const notifiedOtpIdsRef = useRef<Set<string>>(new Set());
+  const recentPushFingerprintsRef = useRef<Map<string, number>>(new Map());
+  const [pendingCopyOtpChip, setPendingCopyOtpChip] = useState<string | null>(null);
+  const [buyAgainModal, setBuyAgainModal] = useState<{
+    isOpen: boolean;
+    sourceOrderId: string | null;
+    country: GrizzlyCountry | null;
+    service: GrizzlyServiceItem | null;
+    initialTierIdx: number;
+  }>({
+    isOpen: false,
+    sourceOrderId: null,
+    country: null,
+    service: null,
+    initialTierIdx: 0,
+  });
   const authTokenRef = useRef<string | null>(null);
   useEffect(() => {
     authTokenRef.current = authToken;
@@ -459,19 +479,29 @@ export default function App() {
       category: PlatformNotification['category'],
       titleAr: string,
       bodyAr: string,
-      chime: 'otp' | 'success' | 'alert' | 'notification' | 'none' = 'notification'
+      chime: 'otp' | 'success' | 'alert' | 'notification' | 'none' = 'notification',
+      meta?: { tag?: string; otpCode?: string; url?: string }
     ) => {
       const token = authTokenRef.current;
       // Strict privacy rule: never show or store notifications while logged out
       if (!token) return;
 
+      const fingerprint = `${category}|${titleAr.trim()}|${bodyAr.trim()}`;
+      const now = Date.now();
+      recentPushFingerprintsRef.current.set(fingerprint, now);
+      if (recentPushFingerprintsRef.current.size > 120) {
+        for (const [k, ts] of recentPushFingerprintsRef.current.entries()) {
+          if (now - ts > 5 * 60 * 1000) recentPushFingerprintsRef.current.delete(k);
+        }
+      }
+
       const item: PlatformNotification = {
-        id: `ntf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        id: `ntf-${now}-${Math.random().toString(36).slice(2, 6)}`,
         category,
         titleAr,
         bodyAr,
         isRead: false,
-        createdAt: Date.now(),
+        createdAt: now,
       };
       setNotifications((prev) => [item, ...prev].slice(0, 60));
       if (chime !== 'none') {
@@ -481,12 +511,15 @@ export default function App() {
         dispatchSystemPushNotification({
           title: titleAr,
           body: bodyAr,
-          tag: `alisim-${category}-${item.id}`,
+          tag: meta?.tag || `alisim-${category}-${item.id}`,
+          otpCode: meta?.otpCode,
+          url: meta?.url,
         });
       }
 
       fetch('/api/notifications', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
@@ -496,6 +529,8 @@ export default function App() {
         .then((r) => (r.ok ? r.json() : null))
         .then((data) => {
           if (data?.notification?.id) {
+            // Mark server notification ID as already seen so periodic server sync NEVER fires a duplicate push
+            seenServerNotifIdsRef.current.add(data.notification.id);
             setNotifications((prev) =>
               prev.map((n) => (n.id === item.id ? data.notification : n))
             );
@@ -751,13 +786,25 @@ export default function App() {
         if (typeof data.walletUsd === 'number' && Number.isFinite(data.walletUsd)) {
           setWalletUsd(data.walletUsd);
         }
-        setActiveSmsOrders(Array.isArray(data.activeSmsOrders) ? data.activeSmsOrders : []);
+        const loadedSmsOrders: ActiveSmsOrder[] = Array.isArray(data.activeSmsOrders)
+          ? data.activeSmsOrders
+          : [];
+        // Seed already-received OTP codes so refreshing or re-bootstrapping never duplicates past OTP alerts
+        for (const ord of loadedSmsOrders) {
+          getAllCodesForOrder(ord).forEach((entry) => {
+            notifiedOtpIdsRef.current.add(`${ord.id}-${entry.code}`);
+          });
+        }
+        setActiveSmsOrders(loadedSmsOrders);
         setActiveESimOrders(Array.isArray(data.activeESimOrders) ? data.activeESimOrders : []);
         setPaymentHistory(Array.isArray(data.paymentHistory) ? data.paymentHistory : []);
         if (Array.isArray(data.topUpRequests)) {
           setTopUpRequests(data.topUpRequests);
         }
         if (Array.isArray(data.notifications)) {
+          data.notifications.forEach((n: PlatformNotification) => {
+            if (n?.id) seenServerNotifIdsRef.current.add(n.id);
+          });
           setNotifications(data.notifications);
         }
       } else {
@@ -878,6 +925,74 @@ export default function App() {
     fetchESimCatalog(esimCountryFilter, esimValidityFilter);
   }, [esimCountryFilter, esimValidityFilter, fetchESimCatalog]);
 
+  // Auto-sync real W3C Web Push subscription while signed in (enables background push even when browser tab is closed)
+  useEffect(() => {
+    if (!authToken) return;
+    ensureWebPushSubscriptionSynced(authToken).catch(() => {});
+  }, [authToken]);
+
+  // Handle "نسخ الكود" (Copy OTP) action triggered from mobile/OS notification bar (both open tab & cold open via ?copy_otp=)
+  useEffect(() => {
+    const sanitizeOtp = (val: unknown): string => {
+      const cleaned = String(val || '').trim();
+      return /^[A-Za-z0-9\-]{2,32}$/.test(cleaned) ? cleaned : '';
+    };
+
+    const handleCopyOtpRequest = async (rawCode: unknown) => {
+      const code = sanitizeOtp(rawCode);
+      if (!code) return;
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          await navigator.clipboard.writeText(code);
+          playCyberChime('success');
+          showToast('success', `تم نسخ الكود (${code}) بنجاح!`);
+          setPendingCopyOtpChip(null);
+          return;
+        }
+      } catch {
+        // Browsers may require an explicit user tap if woken from background — show one-tap copy chip
+      }
+      setPendingCopyOtpChip(code);
+      showToast('success', `الكود جاهز للنسخ الفوري: ${code}`);
+    };
+
+    // Check URL query parameter when app opens from closed-browser notification action
+    try {
+      const url = new URL(window.location.href);
+      const copyParam = url.searchParams.get('copy_otp');
+      const openOtpParam = url.searchParams.get('open_otp');
+      if (copyParam) {
+        url.searchParams.delete('copy_otp');
+        window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+        void handleCopyOtpRequest(copyParam);
+      }
+      if (openOtpParam) {
+        url.searchParams.delete('open_otp');
+        window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+        setOtpModalOpen(true);
+      }
+    } catch {
+      // Ignore URL parse issues
+    }
+
+    // Listen for postMessage from Service Worker when tab is already open in background
+    const onSwMessage = (event: MessageEvent) => {
+      const data = event?.data;
+      if (!data || typeof data !== 'object') return;
+      if (data.type === 'COPY_OTP_FROM_NOTIFICATION' && data.otpCode) {
+        void handleCopyOtpRequest(data.otpCode);
+      } else if (data.type === 'OPEN_OTP_FROM_NOTIFICATION') {
+        setOtpModalOpen(true);
+      }
+    };
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', onSwMessage);
+      return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
+    }
+    return undefined;
+  }, [showToast]);
+
   // Background polling for account & Admin broadcast push notifications (strictly while signed in)
   const seenServerNotifIdsRef = useRef<Set<string>>(new Set());
   const notifPollingInitializedRef = useRef<boolean>(false);
@@ -892,6 +1007,7 @@ export default function App() {
     const syncAccountNotifications = async (allowAlert: boolean) => {
       try {
         const res = await fetch('/api/notifications', {
+          credentials: 'include',
           headers: { Authorization: `Bearer ${authToken}` },
         });
         if (!res.ok || cancelled) return;
@@ -906,9 +1022,17 @@ export default function App() {
           return;
         }
 
-        const freshUnread = list.filter(
-          (n) => !n.isRead && !seenServerNotifIdsRef.current.has(n.id)
-        );
+        const now = Date.now();
+        const freshUnread = list.filter((n) => {
+          if (n.isRead || seenServerNotifIdsRef.current.has(n.id)) return false;
+          // Deduplicate against locally dispatched notifications with identical content in last 5 minutes
+          const fp = `${n.category}|${(n.titleAr || '').trim()}|${(n.bodyAr || '').trim()}`;
+          const lastLocalTs = recentPushFingerprintsRef.current.get(fp);
+          if (lastLocalTs && now - lastLocalTs < 5 * 60 * 1000) {
+            return false;
+          }
+          return true;
+        });
         list.forEach((n) => seenServerNotifIdsRef.current.add(n.id));
         setNotifications(list);
 
@@ -917,10 +1041,17 @@ export default function App() {
           const newest = freshUnread[0];
           showToast('success', `${newest.titleAr}: ${newest.bodyAr}`);
           freshUnread.slice(0, 3).forEach((n) => {
+            const fp = `${n.category}|${(n.titleAr || '').trim()}|${(n.bodyAr || '').trim()}`;
+            recentPushFingerprintsRef.current.set(fp, now);
+            const extractedCode =
+              n.category === 'otp'
+                ? extractOtpFromText(n.titleAr) || extractOtpFromText(n.bodyAr) || undefined
+                : undefined;
             dispatchSystemPushNotification({
               title: n.titleAr,
               body: n.bodyAr,
-              tag: `alisim-srv-${n.id}`,
+              tag: extractedCode ? `alisim-otp-code-${extractedCode}` : `alisim-srv-${n.id}`,
+              otpCode: extractedCode,
             });
           });
         }
@@ -991,7 +1122,11 @@ export default function App() {
                 'otp',
                 label,
                 `الرقم ${ord.phoneNumber} — ${entry.text || 'جاهز للنسخ الفوري'}`,
-                'otp'
+                'otp',
+                {
+                  tag: `alisim-otp-${ord.id}-${entry.code}`,
+                  otpCode: entry.code,
+                }
               );
               showToast('success', `${label} على الرقم ${ord.phoneNumber}!`);
             }
@@ -1091,6 +1226,8 @@ export default function App() {
   const handleLogout = async () => {
     setProfileMenuOpen(false);
     const tokenToRevoke = authToken || authTokenRef.current;
+    // Unsubscribe this browser from server-side background Web Push while logged out (preserves local permission for next login)
+    disableWebPush(tokenToRevoke, false).catch(() => {});
     fetch('/api/auth/logout', {
       method: 'POST',
       credentials: 'include',
@@ -1114,8 +1251,10 @@ export default function App() {
     setOtpModalOpen(false);
     setSupportChatOpen(false);
     setSupportUnreadCount(0);
+    setPendingCopyOtpChip(null);
     notifiedOtpIdsRef.current.clear();
     seenServerNotifIdsRef.current.clear();
+    recentPushFingerprintsRef.current.clear();
     notifPollingInitializedRef.current = false;
     if (activeSection === 'admin') {
       setActiveSection('sms');
@@ -1171,6 +1310,115 @@ export default function App() {
       setBuyingServiceCode(null);
     }
   };
+
+  // Buy Again directly from any active or completed OTP card (with 600-attempt auto-hunt & live tier selection)
+  const handleBuyAgainFromOrder = useCallback(
+    async (order: ActiveSmsOrder) => {
+      if (!authToken) {
+        setAuthModalOpen(true);
+        return;
+      }
+
+      const matchedCountry: GrizzlyCountry = countries.find(
+        (c) => String(c.id) === String(order.countryId)
+      ) || {
+        id: String(order.countryId),
+        nameAr: order.countryNameAr,
+        nameEn: order.countryNameAr,
+        iso2: order.iso2 || 'US',
+        dialCode: '',
+        region: 'europe',
+      };
+
+      const buildFallbackService = (): GrizzlyServiceItem => {
+        const baseUsd =
+          typeof order.baseCostUsd === 'number' && order.baseCostUsd > 0
+            ? order.baseCostUsd
+            : order.priceUsd;
+        return {
+          code: order.serviceCode,
+          nameAr: order.serviceNameAr,
+          nameEn: order.serviceNameAr,
+          category: 'social',
+          baseCostRub: baseUsd,
+          baseCostUsd: baseUsd,
+          finalPriceUsd: order.priceUsd,
+          finalPriceSyp: Math.round(order.priceUsd * exchangeRates.usdToSypRate),
+          count: 1,
+          priceTiers: [
+            {
+              providerId: 'direct',
+              providerLabelAr: 'نفس السعر السابق',
+              baseCostRub: baseUsd,
+              baseCostUsd: baseUsd,
+              finalPriceUsd: order.priceUsd,
+              finalPriceSyp: Math.round(order.priceUsd * exchangeRates.usdToSypRate),
+              count: 1,
+              deliveryRate: 96,
+            },
+          ],
+        };
+      };
+
+      let targetService: GrizzlyServiceItem | undefined =
+        String(selectedCountryId) === String(order.countryId)
+          ? smsServices.find((s) => s.code.toLowerCase() === order.serviceCode.toLowerCase())
+          : undefined;
+
+      // Open immediately with fallback or matched service so user sees 600-attempt hunter right away
+      const initialSvc = targetService || buildFallbackService();
+      let initialTierIdx = 0;
+      if (initialSvc.priceTiers && initialSvc.priceTiers.length > 0) {
+        let bestDiff = Number.POSITIVE_INFINITY;
+        initialSvc.priceTiers.forEach((tier, idx) => {
+          const diff = Math.abs(tier.finalPriceUsd - order.priceUsd);
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            initialTierIdx = idx;
+          }
+        });
+      }
+
+      setBuyAgainModal({
+        isOpen: true,
+        sourceOrderId: order.id,
+        country: matchedCountry,
+        service: initialSvc,
+        initialTierIdx,
+      });
+
+      // If catalog for that country wasn't loaded, quietly enrich priceTiers in background
+      if (!targetService) {
+        try {
+          const res = await fetch(
+            `/api/grizzly/sms/catalog?country=${encodeURIComponent(order.countryId)}`,
+            {
+              headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+            }
+          );
+          if (res.ok) {
+            const data = await res.json();
+            const found = Array.isArray(data.services)
+              ? data.services.find(
+                  (s: GrizzlyServiceItem) =>
+                    s.code.toLowerCase() === order.serviceCode.toLowerCase()
+                )
+              : undefined;
+            if (found) {
+              setBuyAgainModal((prev) =>
+                prev.isOpen && prev.sourceOrderId === order.id
+                  ? { ...prev, service: found }
+                  : prev
+              );
+            }
+          }
+        } catch {
+          // Fallback tier continues hunting cleanly
+        }
+      }
+    },
+    [authToken, countries, selectedCountryId, smsServices, exchangeRates.usdToSypRate]
+  );
 
   const handleSmsOrderAction = async (
     orderId: string,
@@ -2889,6 +3137,8 @@ export default function App() {
                 buyingCode={buyingServiceCode}
                 activeSmsOrders={authUser && authToken ? activeSmsOrders : []}
                 onSmsOrderAction={handleSmsOrderAction}
+                onBuyAgainFromOrder={handleBuyAgainFromOrder}
+                buyingAgainOrderId={buyAgainModal.isOpen ? buyAgainModal.sourceOrderId : null}
                 onSyncActiveFromGrizzly={handleSyncActiveFromGrizzly}
                 onOpenGuides={() => {
                   setGuidesInitialTab('sms');
@@ -3118,15 +3368,75 @@ export default function App() {
         isOpen={Boolean(authUser && authToken && otpModalOpen)}
         onClose={() => setOtpModalOpen(false)}
         orders={authUser && authToken ? activeSmsOrders : []}
+        countries={countries}
         currency={currency}
         rates={exchangeRates}
         onOrderAction={handleSmsOrderAction}
+        onBuyAgain={handleBuyAgainFromOrder}
+        buyingAgainOrderId={buyAgainModal.isOpen ? buyAgainModal.sourceOrderId : null}
         onSyncActiveFromGrizzly={handleSyncActiveFromGrizzly}
         onOpenGuides={() => {
           setGuidesInitialTab('sms');
           setGuidesModalOpen(true);
         }}
       />
+
+      {/* Global Buy-Again 600-Attempt Auto-Hunt Modal */}
+      {buyAgainModal.isOpen && buyAgainModal.country && buyAgainModal.service && (
+        <NumberSearchModal
+          lang={lang}
+          isOpen={buyAgainModal.isOpen}
+          onClose={() =>
+            setBuyAgainModal((prev) => ({ ...prev, isOpen: false, sourceOrderId: null }))
+          }
+          country={buyAgainModal.country}
+          service={buyAgainModal.service}
+          initialTierIndex={buyAgainModal.initialTierIdx}
+          currency={currency}
+          rates={exchangeRates}
+          onConfirmPurchaseWithTier={async (opts) => {
+            const res = await handleBuySmsNumber(opts);
+            if (res.success && window.innerWidth < 1024) {
+              setOtpModalOpen(true);
+            }
+            return res;
+          }}
+        />
+      )}
+
+      {/* One-Tap OTP Clipboard Fallback Chip when opened from closed-browser Notification Bar */}
+      {pendingCopyOtpChip && (
+        <div className="fixed bottom-24 lg:bottom-6 right-4 z-50 flex items-center gap-2 px-3.5 py-2.5 rounded-2xl bg-emerald-950/95 border border-emerald-400/60 shadow-2xl shadow-emerald-950/80 backdrop-blur-md">
+          <KeyRound className="w-4 h-4 text-emerald-300 shrink-0" />
+          <div className="text-xs font-extrabold text-white">
+            كود التفعيل:{' '}
+            <span className="font-mono text-emerald-300 tracking-wider" dir="ltr">
+              {pendingCopyOtpChip}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              navigator.clipboard.writeText(pendingCopyOtpChip).catch(() => {});
+              playCyberChime('success');
+              showToast('success', `تم نسخ الكود (${pendingCopyOtpChip}) بنجاح!`);
+              setPendingCopyOtpChip(null);
+            }}
+            className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-extrabold flex items-center gap-1 cursor-pointer btn-solid-white"
+          >
+            <Copy className="w-3.5 h-3.5" />
+            <span>نسخ الكود</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setPendingCopyOtpChip(null)}
+            className="p-1 rounded-lg text-slate-400 hover:text-white cursor-pointer"
+            aria-label="إغلاق"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Official Guides & Disclaimer Modal */}
       <GuidesAndDisclaimerModal

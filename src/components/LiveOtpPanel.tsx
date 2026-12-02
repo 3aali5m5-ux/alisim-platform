@@ -3,12 +3,9 @@ import {
   Copy,
   Check,
   RefreshCw,
-  CheckCircle2,
   XCircle,
   Clock,
   Radio,
-  Sparkles,
-  Play,
   ShieldCheck,
   Ban,
   BookOpen,
@@ -16,8 +13,10 @@ import {
   KeyRound,
   Info,
   Lock,
+  ShoppingCart,
+  Loader2,
 } from 'lucide-react';
-import { ActiveSmsOrder, AppLanguage, SupportedCurrency } from '../types';
+import { ActiveSmsOrder, AppLanguage, GrizzlyCountry, SupportedCurrency } from '../types';
 import { CountryFlagSvg, ServiceBrandIcon } from './BrandVisuals';
 import {
   formatCurrencyAmount,
@@ -29,12 +28,15 @@ import { WaitingSignalOrb } from './LoadingVisuals';
 interface LiveOtpPanelProps {
   lang?: AppLanguage;
   orders: ActiveSmsOrder[];
+  countries?: GrizzlyCountry[];
   currency: SupportedCurrency;
   rates: ExchangeRatesConfig;
   onOrderAction: (
     orderId: string,
     action: 'READY_1' | 'RETRY_3' | 'COMPLETE_6' | 'CANCEL_8'
   ) => Promise<void>;
+  onBuyAgain?: (order: ActiveSmsOrder) => void;
+  buyingAgainOrderId?: string | null;
   onSyncActiveFromGrizzly: () => Promise<void>;
   onOpenGuides?: () => void;
   compact?: boolean;
@@ -43,6 +45,65 @@ interface LiveOtpPanelProps {
 type OtpTabId = 'activating' | 'activated' | 'cancelled';
 
 const TOTAL_LIFETIME_SEC = 20 * 60;
+
+// Fallback international dial codes (longest-first matching) when countries list isn't loaded yet
+const FALLBACK_ISO2_DIAL_CODES: Record<string, string> = {
+  RU: '7', KZ: '7', US: '1', CA: '1', GB: '44', UK: '44', DE: '49', FR: '33',
+  ES: '34', IT: '39', NL: '31', PL: '48', RO: '40', SE: '46', CH: '41', AT: '43',
+  BE: '32', CZ: '420', PT: '351', GR: '30', UA: '380', BY: '375', TR: '90',
+  EG: '20', MA: '212', DZ: '213', TN: '216', LY: '218', SY: '963', JO: '962',
+  LB: '961', IQ: '964', SA: '966', AE: '971', KW: '965', QA: '974', BH: '973',
+  OM: '968', YE: '967', PS: '970', SD: '249', ID: '62', PH: '63', MY: '60',
+  TH: '66', VN: '84', IN: '91', PK: '92', BD: '880', CN: '86', HK: '852',
+  JP: '81', KR: '82', AU: '61', NZ: '64', BR: '55', MX: '52', AR: '54',
+  CO: '57', CL: '56', PE: '51', ZA: '27', NG: '234', KE: '254', GH: '233',
+  KH: '855', LA: '856', MM: '95', NP: '977', LK: '94', KG: '996', UZ: '998',
+  TJ: '992', AZ: '994', GE: '995', AM: '374', MD: '373', LV: '371', LT: '370',
+  EE: '372', FI: '358', NO: '47', DK: '45', IE: '353', HU: '36', BG: '359',
+  HR: '385', RS: '381', SK: '421', SI: '386', IL: '972',
+};
+
+export function getPhoneCopyVariants(
+  phoneNumber: string,
+  countryId?: string,
+  iso2?: string,
+  countries?: GrizzlyCountry[]
+): { withDialNoPlus: string; withoutDialNoPlus: string; dialDigits: string } {
+  const withDialNoPlus = String(phoneNumber || '').replace(/\D/g, '');
+  if (!withDialNoPlus) {
+    return { withDialNoPlus: '', withoutDialNoPlus: '', dialDigits: '' };
+  }
+
+  let dialDigits = '';
+  if (Array.isArray(countries) && countries.length > 0) {
+    const byId = countryId
+      ? countries.find((item) => String(item.id) === String(countryId))
+      : undefined;
+    const byIso =
+      !byId && iso2
+        ? countries.find((item) => item.iso2?.toUpperCase() === iso2.toUpperCase())
+        : undefined;
+    const matched = byId || byIso;
+    if (matched?.dialCode) {
+      dialDigits = String(matched.dialCode).replace(/\D/g, '');
+    }
+  }
+
+  if (!dialDigits && iso2) {
+    dialDigits = FALLBACK_ISO2_DIAL_CODES[iso2.toUpperCase()] || '';
+  }
+
+  let withoutDialNoPlus = withDialNoPlus;
+  if (
+    dialDigits &&
+    withDialNoPlus.startsWith(dialDigits) &&
+    withDialNoPlus.length > dialDigits.length + 3
+  ) {
+    withoutDialNoPlus = withDialNoPlus.slice(dialDigits.length);
+  }
+
+  return { withDialNoPlus, withoutDialNoPlus, dialDigits };
+}
 
 export function getAllCodesForOrder(order: ActiveSmsOrder): Array<{
   code: string;
@@ -98,6 +159,8 @@ const OTP_COPY: Record<
     phoneLabel: string;
     copy: string;
     copied: string;
+    copyWithoutDial: string;
+    copyWithDial: string;
     receivedCodes: string;
     allSaved: string;
     codePrefix: string;
@@ -105,10 +168,8 @@ const OTP_COPY: Record<
     waitingMorePrefix: string;
     waitingMoreSuffix: string;
     waitingFirst: string;
-    simulateCode: string;
-    readyBtn: string;
-    retryBtn: string;
-    completeBtn: string;
+    buyAgainBtn: string;
+    moreMessagesBtn: string;
     cancelRefundBtn: string;
     statusWaiting: string;
     statusReady: string;
@@ -142,7 +203,9 @@ const OTP_COPY: Record<
     emptyHistoryDesc: 'ستظهر هنا تفاصيل الأرقام والأكواد المستلمة محفوظة دائماً للرجوع إليها.',
     phoneLabel: 'رقم الهاتف للتفعيل',
     copy: 'نسخ',
-    copied: 'نُسخ',
+    copied: 'نُسخ ✓',
+    copyWithoutDial: 'نسخ بدون النداء',
+    copyWithDial: 'نسخ مع النداء',
     receivedCodes: 'الأكواد المستلمة',
     allSaved: 'محفوظة جميعها ✓',
     codePrefix: 'الكود #',
@@ -150,10 +213,8 @@ const OTP_COPY: Record<
     waitingMorePrefix: 'بانتظار الكود #',
     waitingMoreSuffix: '(الأكواد السابقة محفوظة)...',
     waitingFirst: 'بانتظار وصول رسالة التفعيل...',
-    simulateCode: 'محاكاة كود',
-    readyBtn: 'جاهز للاستلام',
-    retryBtn: 'طلب كود إضافي',
-    completeBtn: 'إنهاء التفعيل',
+    buyAgainBtn: 'شراء مرة أخرى',
+    moreMessagesBtn: 'المزيد من الرسائل',
     cancelRefundBtn: 'إلغاء واسترداد',
     statusWaiting: 'بانتظار الكود',
     statusReady: 'جاهز للاستلام',
@@ -164,11 +225,11 @@ const OTP_COPY: Record<
     statusCancelled: 'ملغي ومسترد',
     statusExpired: 'منتهي الوقت',
     instructionsTitle: 'تعليمات تفعيل الرقم',
-    step1: 'انسخ الرقم وأدخله في التطبيق المطلوب ثم اطلب إرسال رمز التحقق.',
+    step1: 'انسخ الرقم (مع النداء أو بدونه حسب التطبيق) ثم اطلب إرسال رمز التحقق.',
     step2: 'يصل الكود تلقائياً هنا خلال ثوانٍ ويتم حفظ جميع الأكواد دون مسح السابق.',
-    step3: 'يتفعّل زر «إلغاء واسترداد» تلقائياً بعد مرور دقيقتين على الأقل من الشراء، وفي حال عدم وصول كود يُعاد الرصيد لمحفظتك فوراً.',
+    step3: 'يتفعّل زر «إلغاء واسترداد» تلقائياً فور انتهاء العد التنازلي، وفي حال عدم وصول كود يُعاد الرصيد لمحفظتك فوراً.',
     cancelWaitPrefix: 'الإلغاء خلال',
-    cancelLockTooltip: 'يتاح زر الإلغاء والاسترداد تلقائياً بعد مرور دقيقتين على الأقل من وقت شراء الرقم لضمان استقرار الشبكة.',
+    cancelLockTooltip: 'يتاح زر الإلغاء والاسترداد تلقائياً فور انتهاء العد التنازلي المطابق للشبكة.',
   },
   tr: {
     title: 'Canlı Numara Doğrulama',
@@ -186,7 +247,9 @@ const OTP_COPY: Record<
     emptyHistoryDesc: 'Onaylanan numaralarınız ve alınan tüm kodlar burada saklanır.',
     phoneLabel: 'Doğrulama Telefon Numarası',
     copy: 'Kopyala',
-    copied: 'Kopyalandı',
+    copied: 'Kopyalandı ✓',
+    copyWithoutDial: 'Kodsuz Kopyala',
+    copyWithDial: 'Ülke Koduyla',
     receivedCodes: 'Alınan Kodlar',
     allSaved: 'Tümü kayıtlı ✓',
     codePrefix: 'Kod #',
@@ -194,10 +257,8 @@ const OTP_COPY: Record<
     waitingMorePrefix: 'Kod #',
     waitingMoreSuffix: 'bekleniyor (önceki kodlar korunur)...',
     waitingFirst: 'SMS doğrulama kodu bekleniyor...',
-    simulateCode: 'Kodu Test Et',
-    readyBtn: 'Alıma Hazır',
-    retryBtn: 'Ek Kod İste',
-    completeBtn: 'Tamamla',
+    buyAgainBtn: 'Tekrar Satın Al',
+    moreMessagesBtn: 'Daha Fazla Mesaj',
     cancelRefundBtn: 'İptal ve İade',
     statusWaiting: 'Kod Bekleniyor',
     statusReady: 'Hazır',
@@ -208,11 +269,11 @@ const OTP_COPY: Record<
     statusCancelled: 'İptal ve İade Edildi',
     statusExpired: 'Süresi Doldu',
     instructionsTitle: 'Numara Doğrulama Talimatları',
-    step1: 'Numarayı kopyalayıp ilgili uygulamaya girin ve SMS doğrulama kodu isteyin.',
+    step1: 'Numarayı ülke koduyla veya kodsuz kopyalayıp uygulamaya girin ve SMS isteyin.',
     step2: 'Kod saniyeler içinde otomatik görünür; birden fazla kod geldiğinde eskiler silinmez.',
-    step3: 'İptal ve iade butonu satın alımdan en az 2 dakika sonra aktifleşir; kod gelmezse tutar anında cüzdanınıza iade edilir.',
+    step3: 'İptal ve iade butonu geri sayım bittiğinde aktifleşir; kod gelmezse tutar anında cüzdanınıza iade edilir.',
     cancelWaitPrefix: 'İptal için',
-    cancelLockTooltip: 'İptal ve iade butonu, satın alma işleminden en az 2 dakika sonra otomatik olarak aktifleşir.',
+    cancelLockTooltip: 'İptal ve iade butonu geri sayım tamamlandığında otomatik olarak aktifleşir.',
   },
   en: {
     title: 'Live OTP Activations',
@@ -230,7 +291,9 @@ const OTP_COPY: Record<
     emptyHistoryDesc: 'Your completed numbers and every received OTP code stay saved here.',
     phoneLabel: 'Phone Number for Verification',
     copy: 'Copy',
-    copied: 'Copied',
+    copied: 'Copied ✓',
+    copyWithoutDial: 'Copy w/o Code',
+    copyWithDial: 'Copy w/ Code',
     receivedCodes: 'Received Codes',
     allSaved: 'All saved ✓',
     codePrefix: 'Code #',
@@ -238,10 +301,8 @@ const OTP_COPY: Record<
     waitingMorePrefix: 'Waiting for code #',
     waitingMoreSuffix: '(previous codes kept)...',
     waitingFirst: 'Waiting for verification SMS...',
-    simulateCode: 'Simulate OTP',
-    readyBtn: 'Mark Ready',
-    retryBtn: 'Request Extra Code',
-    completeBtn: 'Complete',
+    buyAgainBtn: 'Buy Again',
+    moreMessagesBtn: 'More Messages',
     cancelRefundBtn: 'Cancel & Refund',
     statusWaiting: 'Waiting for SMS',
     statusReady: 'Ready to Receive',
@@ -252,20 +313,23 @@ const OTP_COPY: Record<
     statusCancelled: 'Cancelled & Refunded',
     statusExpired: 'Expired',
     instructionsTitle: 'Activation Instructions',
-    step1: 'Copy the phone number above, enter it in your app, and request the verification SMS.',
+    step1: 'Copy the phone number (with or without country dial code) and request the SMS code.',
     step2: 'Your OTP arrives automatically within seconds; multiple codes are all saved.',
-    step3: 'Cancel & Refund unlocks automatically at least 2 minutes after purchase, issuing a full wallet refund if no code arrives.',
+    step3: 'Cancel & Refund unlocks automatically when the countdown finishes, refunding your wallet if no SMS arrives.',
     cancelWaitPrefix: 'Cancel in',
-    cancelLockTooltip: 'Cancel & refund unlocks automatically at least 2 minutes after purchasing the number.',
+    cancelLockTooltip: 'Cancel & refund unlocks automatically when the timer completes.',
   },
 };
 
 export const LiveOtpPanel: React.FC<LiveOtpPanelProps> = ({
   lang = 'ar',
   orders,
+  countries = [],
   currency,
   rates,
   onOrderAction,
+  onBuyAgain,
+  buyingAgainOrderId = null,
   onSyncActiveFromGrizzly,
   onOpenGuides,
   compact = false,
@@ -284,7 +348,8 @@ export const LiveOtpPanel: React.FC<LiveOtpPanelProps> = ({
   }, []);
 
   const handleCopy = (text: string, key: string) => {
-    navigator.clipboard.writeText(text);
+    if (!text) return;
+    navigator.clipboard.writeText(text).catch(() => {});
     setCopiedKey(key);
     setTimeout(() => setCopiedKey(null), 1600);
   };
@@ -322,7 +387,7 @@ export const LiveOtpPanel: React.FC<LiveOtpPanelProps> = ({
       } else if (o.status === 'COMPLETED') {
         activated.push(o);
       } else if (o.status === 'SMS_RECEIVED') {
-        if (notExpired && o.canGetAnotherSms !== false) {
+        if (notExpired) {
           activating.push(o);
         } else {
           activated.push(o);
@@ -526,21 +591,45 @@ export const LiveOtpPanel: React.FC<LiveOtpPanelProps> = ({
               'WAIT_RESEND',
             ].includes(order.status);
             const isCancelled = order.status === 'CANCELLED' || order.status === 'EXPIRED';
+            const isActivated = allCodes.length > 0 && !isCancelled;
+            // Show "More Messages" ONLY when upstream explicitly indicates the number supports additional SMS
             const canRetryMore =
-              (order.status === 'SMS_RECEIVED' || allCodes.length > 0) &&
-              !isCancelled &&
+              isActivated &&
               order.status !== 'COMPLETED' &&
               countdown.remainingSec > 0 &&
-              order.canGetAnotherSms !== false;
+              order.canGetAnotherSms === true;
             const ringRadius = 15;
             const ringCircumference = 2 * Math.PI * ringRadius;
             const ringOffset = ringCircumference * (1 - countdown.progress);
+            const priceLabel = formatCurrencyAmount(order.priceUsd, currency, rates);
+            const isBuyingThisAgain = buyingAgainOrderId === order.id;
+
+            const { withDialNoPlus, withoutDialNoPlus } = getPhoneCopyVariants(
+              order.phoneNumber,
+              order.countryId,
+              order.iso2,
+              countries
+            );
+
+            // Match upstream cancel countdown exactly (no artificial inflation)
+            const effectiveCancelAt =
+              typeof order.cancelAvailableAt === 'number' && order.cancelAvailableAt > 0
+                ? order.cancelAvailableAt
+                : (order.createdAt || 0) + 120_000;
+            const lockRemainingSec = Math.max(0, Math.ceil((effectiveCancelAt - nowTs) / 1000));
+            const isCancelLocked = lockRemainingSec > 0;
+            const lockMins = Math.floor(lockRemainingSec / 60);
+            const lockSecs = lockRemainingSec % 60;
+            const lockLabel = `${String(lockMins).padStart(2, '0')}:${String(lockSecs).padStart(
+              2,
+              '0'
+            )}`;
 
             return (
               <div
                 key={order.id}
                 className={`rounded-2xl p-3.5 border space-y-3 transition-all ${
-                  allCodes.length > 0 && !isCancelled
+                  isActivated
                     ? 'bg-emerald-950/25 border-emerald-500/45'
                     : isCancelled
                     ? 'bg-rose-950/15 border-rose-500/25'
@@ -598,7 +687,7 @@ export const LiveOtpPanel: React.FC<LiveOtpPanelProps> = ({
                     </div>
                   ) : (
                     <span className="font-mono text-xs font-black text-cyan-300 shrink-0">
-                      {formatCurrencyAmount(order.priceUsd, currency, rates)}
+                      {priceLabel}
                     </span>
                   )}
                 </div>
@@ -608,14 +697,12 @@ export const LiveOtpPanel: React.FC<LiveOtpPanelProps> = ({
                   <span className={`px-2 py-0.5 rounded-md border font-bold ${statusBadge.cls}`}>
                     {statusBadge.label}
                   </span>
-                  <span className="font-mono font-bold text-slate-400">
-                    {formatCurrencyAmount(order.priceUsd, currency, rates)}
-                  </span>
+                  <span className="font-mono font-bold text-slate-400">{priceLabel}</span>
                 </div>
 
-                {/* Phone Number Copy Box */}
-                <div className="p-2.5 rounded-xl bg-[#0B0F1A] border border-white/10 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
+                {/* Phone Number Dual Copy Box (Without Dial Code / With Dial Code, both without +) */}
+                <div className="p-2.5 rounded-xl bg-[#0B0F1A] border border-white/10 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
                     <div className="text-[10px] text-slate-400">{c.phoneLabel}</div>
                     <div
                       className="text-sm sm:text-base font-black font-mono text-white tracking-wide truncate"
@@ -624,18 +711,40 @@ export const LiveOtpPanel: React.FC<LiveOtpPanelProps> = ({
                       {order.phoneNumber}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleCopy(order.phoneNumber, `ph-${order.id}`)}
-                    className="px-2.5 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/40 text-cyan-300 text-[11px] font-extrabold flex items-center gap-1 cursor-pointer shrink-0"
-                  >
-                    {copiedKey === `ph-${order.id}` ? (
-                      <Check className="w-3.5 h-3.5 text-emerald-400" />
-                    ) : (
-                      <Copy className="w-3.5 h-3.5" />
-                    )}
-                    <span>{copiedKey === `ph-${order.id}` ? c.copied : c.copy}</span>
-                  </button>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(withoutDialNoPlus, `ph-nodial-${order.id}`)}
+                      title={withoutDialNoPlus}
+                      className="px-2 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/35 text-cyan-200 text-[10px] sm:text-[11px] font-extrabold flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                    >
+                      {copiedKey === `ph-nodial-${order.id}` ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span className="truncate">
+                        {copiedKey === `ph-nodial-${order.id}` ? c.copied : c.copyWithoutDial}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(withDialNoPlus, `ph-withdial-${order.id}`)}
+                      title={withDialNoPlus}
+                      className="px-2 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/40 text-indigo-200 text-[10px] sm:text-[11px] font-extrabold flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                    >
+                      {copiedKey === `ph-withdial-${order.id}` ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span className="truncate">
+                        {copiedKey === `ph-withdial-${order.id}` ? c.copied : c.copyWithDial}
+                      </span>
+                    </button>
+                  </div>
                 </div>
 
                 {/* Multi-Code Timeline (NEVER erases previous codes) */}
@@ -739,17 +848,80 @@ export const LiveOtpPanel: React.FC<LiveOtpPanelProps> = ({
                 )}
 
                 {/* Action Controls */}
-                {!isCancelled && order.status !== 'COMPLETED' && (
+                {!isCancelled && !isActivated && order.status !== 'COMPLETED' && (
+                  /* WAITING FOR CODE: Buy Again (with Price) + Cancel & Refund (matching upstream countdown) */
                   <div className="grid grid-cols-2 gap-1.5 pt-1">
-                    {order.status === 'WAITING_SMS' && (
+                    {onBuyAgain && (
                       <button
                         type="button"
-                        disabled={busyOrderId === `${order.id}-READY_1`}
-                        onClick={() => handleAction(order.id, 'READY_1')}
-                        className="px-2.5 py-2 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-400/35 text-indigo-300 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                        disabled={isBuyingThisAgain}
+                        onClick={() => onBuyAgain(order)}
+                        className="px-2.5 py-2 rounded-xl bg-gradient-to-l from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white text-[11px] font-extrabold flex items-center justify-center gap-1 cursor-pointer btn-solid-white disabled:opacity-60"
                       >
-                        <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                        <span>{c.readyBtn}</span>
+                        {isBuyingThisAgain ? (
+                          <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
+                        ) : (
+                          <ShoppingCart className="w-3.5 h-3.5 shrink-0" />
+                        )}
+                        <span className="truncate">
+                          {c.buyAgainBtn}{' '}
+                          <span className="font-mono" dir="ltr">
+                            ({priceLabel})
+                          </span>
+                        </span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={isCancelLocked || busyOrderId === `${order.id}-CANCEL_8`}
+                      onClick={() => handleAction(order.id, 'CANCEL_8')}
+                      title={isCancelLocked ? c.cancelLockTooltip : c.cancelRefundBtn}
+                      className={`px-2.5 py-2 rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1 transition-colors ${
+                        !onBuyAgain ? 'col-span-2 ' : ''
+                      }${
+                        isCancelLocked
+                          ? 'bg-slate-800/70 border-white/10 text-slate-400 cursor-not-allowed'
+                          : 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/40 text-rose-300 cursor-pointer'
+                      }`}
+                    >
+                      {isCancelLocked ? (
+                        <Lock className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+                      ) : (
+                        <XCircle className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span className="font-mono tabular-nums truncate">
+                        {isCancelLocked
+                          ? `${c.cancelWaitPrefix} ${lockLabel}`
+                          : c.cancelRefundBtn}
+                      </span>
+                    </button>
+                  </div>
+                )}
+
+                {isActivated && (
+                  /* ACTIVATED (CODE RECEIVED): ONLY "Buy Again (Price)" + optional "More Messages" ONLY when supported */
+                  <div className="grid grid-cols-2 gap-1.5 pt-1">
+                    {onBuyAgain && (
+                      <button
+                        type="button"
+                        disabled={isBuyingThisAgain}
+                        onClick={() => onBuyAgain(order)}
+                        className={`${
+                          canRetryMore ? '' : 'col-span-2'
+                        } px-3 py-2.5 rounded-xl bg-gradient-to-l from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white text-[11px] sm:text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer btn-solid-white disabled:opacity-60`}
+                      >
+                        {isBuyingThisAgain ? (
+                          <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
+                        ) : (
+                          <ShoppingCart className="w-3.5 h-3.5 shrink-0" />
+                        )}
+                        <span className="truncate">
+                          {c.buyAgainBtn}{' '}
+                          <span className="font-mono" dir="ltr">
+                            ({priceLabel})
+                          </span>
+                        </span>
                       </button>
                     )}
 
@@ -758,69 +930,19 @@ export const LiveOtpPanel: React.FC<LiveOtpPanelProps> = ({
                         type="button"
                         disabled={busyOrderId === `${order.id}-RETRY_3`}
                         onClick={() => handleAction(order.id, 'RETRY_3')}
-                        className="px-2.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-amber-300 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                        className={`${
+                          onBuyAgain ? '' : 'col-span-2'
+                        } px-2.5 py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-amber-300 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer`}
                       >
                         <MessageSquarePlus className="w-3.5 h-3.5 shrink-0" />
-                        <span>{c.retryBtn}</span>
+                        <span className="truncate">{c.moreMessagesBtn}</span>
                       </button>
                     )}
-
-                    {allCodes.length > 0 && (
-                      <button
-                        type="button"
-                        disabled={busyOrderId === `${order.id}-COMPLETE_6`}
-                        onClick={() => handleAction(order.id, 'COMPLETE_6')}
-                        className="px-2.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-extrabold flex items-center justify-center gap-1 cursor-pointer btn-solid-white"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                        <span>{c.completeBtn}</span>
-                      </button>
-                    )}
-
-                    {allCodes.length === 0 && (() => {
-                      const effectiveCancelAt = Math.max(
-                        (order.createdAt || 0) + 120_000,
-                        order.cancelAvailableAt || 0
-                      );
-                      const lockRemainingSec = Math.max(
-                        0,
-                        Math.ceil((effectiveCancelAt - nowTs) / 1000)
-                      );
-                      const isLocked = lockRemainingSec > 0;
-                      const lockMins = Math.floor(lockRemainingSec / 60);
-                      const lockSecs = lockRemainingSec % 60;
-                      const lockLabel =
-                        lockMins > 0
-                          ? `${lockMins}:${String(lockSecs).padStart(2, '0')}`
-                          : `${lockSecs}${lang === 'ar' ? 'ث' : 's'}`;
-                      return (
-                        <button
-                          type="button"
-                          disabled={isLocked || busyOrderId === `${order.id}-CANCEL_8`}
-                          onClick={() => handleAction(order.id, 'CANCEL_8')}
-                          title={isLocked ? c.cancelLockTooltip : c.cancelRefundBtn}
-                          className={`px-2.5 py-2 rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1 transition-colors ${
-                            isLocked
-                              ? 'bg-slate-800/70 border-white/10 text-slate-400 cursor-not-allowed'
-                              : 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/40 text-rose-300 cursor-pointer'
-                          }`}
-                        >
-                          {isLocked ? (
-                            <Lock className="w-3.5 h-3.5 shrink-0 text-amber-400" />
-                          ) : (
-                            <XCircle className="w-3.5 h-3.5 shrink-0" />
-                          )}
-                          <span className="font-mono tabular-nums">
-                            {isLocked ? `${c.cancelWaitPrefix} ${lockLabel}` : c.cancelRefundBtn}
-                          </span>
-                        </button>
-                      );
-                    })()}
                   </div>
                 )}
 
                 {/* Activation Instructions Card Directly Below Created Active Number */}
-                {!isCancelled && order.status !== 'COMPLETED' && (
+                {!isCancelled && !isActivated && order.status !== 'COMPLETED' && (
                   <div className="p-2.5 rounded-xl bg-[#0B0F1A]/90 border border-white/10 space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] font-extrabold text-cyan-300 flex items-center gap-1.5">

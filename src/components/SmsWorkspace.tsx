@@ -70,6 +70,8 @@ interface SmsWorkspaceProps {
     orderId: string,
     action: 'READY_1' | 'RETRY_3' | 'COMPLETE_6' | 'CANCEL_8'
   ) => Promise<void>;
+  onBuyAgainFromOrder?: (order: ActiveSmsOrder) => void;
+  buyingAgainOrderId?: string | null;
   onSyncActiveFromGrizzly: () => Promise<void>;
   onOpenGuides?: () => void;
 }
@@ -97,6 +99,8 @@ export const SmsWorkspace: React.FC<SmsWorkspaceProps> = ({
   onBuyNumber,
   activeSmsOrders,
   onSmsOrderAction,
+  onBuyAgainFromOrder,
+  buyingAgainOrderId = null,
   onSyncActiveFromGrizzly,
   onOpenGuides,
 }) => {
@@ -818,9 +822,12 @@ export const SmsWorkspace: React.FC<SmsWorkspaceProps> = ({
             <LiveOtpPanel
               lang={lang}
               orders={activeSmsOrders}
+              countries={countries}
               currency={currency}
               rates={rates}
               onOrderAction={onSmsOrderAction}
+              onBuyAgain={onBuyAgainFromOrder}
+              buyingAgainOrderId={buyingAgainOrderId}
               onSyncActiveFromGrizzly={onSyncActiveFromGrizzly}
               onOpenGuides={onOpenGuides}
               compact

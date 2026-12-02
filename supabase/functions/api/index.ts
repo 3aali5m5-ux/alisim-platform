@@ -1,5 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
+import * as webpushModule from "npm:web-push@3.6.7";
+const webpush: any = (webpushModule as any).default || webpushModule;
 
 const MAX_SESSION_TTL_SEC = 400 * 24 * 60 * 60; // 400 days browser cap
 const SESSION_COOKIE_NAME = "alisim_session";
@@ -382,7 +384,7 @@ function maskKey(k: string | undefined): string {
 
 const MIN_SMS_CANCEL_LOCK_SEC = 120;
 
-function parseGrizzlyTimestampMs(val: unknown): number | null {
+function parseGrizzlyTimestampMs(val: unknown, refNowMs: number = Date.now()): number | null {
   if (val === null || val === undefined || val === "") return null;
   if (typeof val === "number" && Number.isFinite(val)) {
     return val > 1e12 ? val : val > 1e9 ? val * 1000 : null;
@@ -393,10 +395,19 @@ function parseGrizzlyTimestampMs(val: unknown): number | null {
     const n = Number(s);
     return n > 1e12 ? n : n > 1e9 ? n * 1000 : null;
   }
-  const isoCandidate = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(s)
-    ? s.replace(" ", "T") + "Z"
-    : s;
-  const parsed = Date.parse(isoCandidate);
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(s)) {
+    const baseIso = s.replace(" ", "T");
+    const utcMs = Date.parse(`${baseIso}Z`);
+    const mskMs = Date.parse(`${baseIso}+03:00`);
+    const utcDiff = Number.isFinite(utcMs) ? Math.abs(utcMs - refNowMs) : Number.POSITIVE_INFINITY;
+    const mskDiff = Number.isFinite(mskMs) ? Math.abs(mskMs - refNowMs) : Number.POSITIVE_INFINITY;
+    const best = mskDiff < utcDiff ? mskMs : utcMs;
+    if (Number.isFinite(best) && Math.min(utcDiff, mskDiff) <= 30 * 60 * 1000) {
+      return best;
+    }
+    return Number.isFinite(best) ? best : null;
+  }
+  const parsed = Date.parse(s);
   return Number.isFinite(parsed) ? parsed : null;
 }
 
@@ -407,22 +418,28 @@ function resolveGrizzlyCancelWindow(
 ): { cancelLockSec: number; cancelAvailableAt: number; canBeCancelled: boolean } {
   const nowMs = Date.now();
   const safeCreatedAt = Number.isFinite(createdAtMs) && createdAtMs > 0 ? createdAtMs : nowMs;
-  const minAllowedAt = safeCreatedAt + MIN_SMS_CANCEL_LOCK_SEC * 1000;
-  let candidateAt = Math.max(minAllowedAt, Number(existingCancelAvailableAt || 0));
-
   const obj = rawObj && typeof rawObj === "object" ? rawObj : {};
-  const activationTimeMs = parseGrizzlyTimestampMs(obj.activationTime) ?? safeCreatedAt;
-  candidateAt = Math.max(candidateAt, activationTimeMs + MIN_SMS_CANCEL_LOCK_SEC * 1000);
+  const parsedActTime = parseGrizzlyTimestampMs(obj.activationTime, safeCreatedAt);
+  const activationTimeMs =
+    parsedActTime && Math.abs(parsedActTime - safeCreatedAt) <= 10 * 60 * 1000
+      ? parsedActTime
+      : safeCreatedAt;
 
-  const explicitCancelAt = parseGrizzlyTimestampMs(obj.cancelTime ?? obj.canCancelAt);
-  if (explicitCancelAt && explicitCancelAt > candidateAt) {
+  const baseMinAllowedAt = activationTimeMs + MIN_SMS_CANCEL_LOCK_SEC * 1000;
+  let candidateAt =
+    typeof existingCancelAvailableAt === "number" && existingCancelAvailableAt > 0
+      ? existingCancelAvailableAt
+      : baseMinAllowedAt;
+
+  const explicitCancelAt = parseGrizzlyTimestampMs(obj.cancelTime ?? obj.canCancelAt, activationTimeMs + 120_000);
+  if (explicitCancelAt && Math.abs(explicitCancelAt - activationTimeMs) <= 20 * 60 * 1000) {
     candidateAt = explicitCancelAt;
   }
 
   const rawSec = Number(obj.cancelAfter ?? obj.minCancelSec ?? obj.cancelTimeout ?? 0);
   if (Number.isFinite(rawSec) && rawSec > 0) {
-    const secClamped = Math.max(MIN_SMS_CANCEL_LOCK_SEC, Math.min(900, Math.round(rawSec)));
-    candidateAt = Math.max(candidateAt, activationTimeMs + secClamped * 1000);
+    const secClamped = Math.max(30, Math.min(900, Math.round(rawSec)));
+    candidateAt = activationTimeMs + secClamped * 1000;
   }
 
   const hasFlag = obj.canBeCancelled !== undefined || obj.canCancel !== undefined;
@@ -441,13 +458,15 @@ function resolveGrizzlyCancelWindow(
       String(rawFlag) === "1");
 
   if (upstreamSaysBlocked) {
-    candidateAt = Math.max(candidateAt, nowMs + 25_000);
+    if (candidateAt <= nowMs) {
+      candidateAt = nowMs + 15_000;
+    }
   } else if (upstreamSaysAllowed) {
-    candidateAt = Math.max(minAllowedAt, activationTimeMs + MIN_SMS_CANCEL_LOCK_SEC * 1000);
+    candidateAt = Math.min(candidateAt, nowMs);
   }
 
   const cancelLockSec = Math.max(
-    MIN_SMS_CANCEL_LOCK_SEC,
+    0,
     Math.min(900, Math.round((candidateAt - safeCreatedAt) / 1000))
   );
   return {
@@ -752,12 +771,156 @@ async function saveUserNotifications(supabase: any, userId: string, list: any[])
   await setKvValue(supabase, `user_notifications::${userId}`, personalOnly);
 }
 
+interface EdgeWebPushSubscription {
+  endpoint: string;
+  expirationTime?: number | null;
+  keys: { p256dh: string; auth: string };
+  userAgent?: string;
+  updatedAt: number;
+}
+
+const EDGE_ALLOWED_PUSH_HOSTS = [
+  ".googleapis.com",
+  "fcm.googleapis.com",
+  ".mozilla.com",
+  "updates.push.services.mozilla.com",
+  ".push.apple.com",
+  "web.push.apple.com",
+  ".notify.windows.com",
+  ".opera.com",
+  ".samsung.com",
+];
+
+function isValidWebPushEndpointEdge(rawEndpoint: string): boolean {
+  try {
+    const u = new URL(rawEndpoint);
+    if (u.protocol !== "https:") return false;
+    if (u.username || u.password) return false;
+    const host = u.hostname.toLowerCase();
+    if (host === "localhost" || /^(\d{1,3}\.){3}\d{1,3}$/.test(host) || host.includes(":")) {
+      return false;
+    }
+    return EDGE_ALLOWED_PUSH_HOSTS.some((suffix) =>
+      suffix.startsWith(".") ? host.endsWith(suffix) : host === suffix
+    );
+  } catch {
+    return false;
+  }
+}
+
+let cachedEdgeVapidKeys: { publicKey: string; privateKey: string } | null = null;
+
+async function ensureEdgeVapidKeys(supabase: any): Promise<{ publicKey: string; privateKey: string } | null> {
+  if (cachedEdgeVapidKeys) return cachedEdgeVapidKeys;
+  try {
+    const envPub = (Deno.env.get("VAPID_PUBLIC_KEY") || "").trim();
+    const envPriv = (Deno.env.get("VAPID_PRIVATE_KEY") || "").trim();
+    if (envPub && envPriv) {
+      cachedEdgeVapidKeys = { publicKey: envPub, privateKey: envPriv };
+    } else {
+      const stored = await getKvValue<{ publicKey?: string; privateKey?: string } | null>(
+        supabase,
+        "web_push_vapid_keys",
+        null
+      );
+      if (stored?.publicKey && stored?.privateKey) {
+        cachedEdgeVapidKeys = { publicKey: stored.publicKey, privateKey: stored.privateKey };
+      } else {
+        const generated = webpush.generateVAPIDKeys();
+        cachedEdgeVapidKeys = { publicKey: generated.publicKey, privateKey: generated.privateKey };
+        await setKvValue(supabase, "web_push_vapid_keys", cachedEdgeVapidKeys);
+      }
+    }
+    webpush.setVapidDetails(
+      "mailto:support@alisim.app",
+      cachedEdgeVapidKeys.publicKey,
+      cachedEdgeVapidKeys.privateKey
+    );
+    return cachedEdgeVapidKeys;
+  } catch {
+    return null;
+  }
+}
+
+async function sendEdgeWebPushToUser(
+  supabase: any,
+  userId: string,
+  payload: { title: string; body: string; tag?: string; otpCode?: string; url?: string }
+): Promise<number> {
+  if (!userId || userId === "guest") return 0;
+  const keys = await ensureEdgeVapidKeys(supabase);
+  if (!keys) return 0;
+  const allSubs = await getKvValue<Record<string, EdgeWebPushSubscription[]>>(
+    supabase,
+    "web_push_subscriptions",
+    {}
+  );
+  const userSubs = Array.isArray(allSubs?.[userId]) ? allSubs[userId] : [];
+  if (userSubs.length === 0) return 0;
+
+  const messageJson = JSON.stringify({
+    title: String(payload.title || "alisim").slice(0, 140),
+    body: String(payload.body || "").slice(0, 400),
+    tag: payload.tag || `alisim-push-${Date.now()}`,
+    otpCode: payload.otpCode ? String(payload.otpCode).trim().slice(0, 32) : undefined,
+    url: payload.url || "./",
+    icon: "./pwa-192x192.png",
+  });
+
+  const stale = new Set<string>();
+  let sent = 0;
+
+  await Promise.all(
+    userSubs.map(async (sub) => {
+      if (!sub?.endpoint || !isValidWebPushEndpointEdge(sub.endpoint)) {
+        if (sub?.endpoint) stale.add(sub.endpoint);
+        return;
+      }
+      try {
+        await webpush.sendNotification(
+          { endpoint: sub.endpoint, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth } },
+          messageJson,
+          { TTL: 3600, urgency: payload.otpCode ? "high" : "normal" }
+        );
+        sent += 1;
+      } catch (err: any) {
+        const sc = Number(err?.statusCode || 0);
+        if (sc === 404 || sc === 410 || sc === 401) stale.add(sub.endpoint);
+      }
+    })
+  );
+
+  if (stale.size > 0) {
+    const remaining = userSubs.filter((s) => !stale.has(s.endpoint));
+    if (remaining.length > 0) allSubs[userId] = remaining;
+    else delete allSubs[userId];
+    await setKvValue(supabase, "web_push_subscriptions", allSubs);
+  }
+  return sent;
+}
+
+async function sendEdgeWebPushToUserIds(
+  supabase: any,
+  userIds: string[],
+  payload: { title: string; body: string; tag?: string; otpCode?: string; url?: string }
+): Promise<number> {
+  const unique = Array.from(new Set(userIds.filter(Boolean)));
+  let total = 0;
+  for (let i = 0; i < unique.length; i += 10) {
+    const batch = unique.slice(i, i + 10);
+    const counts = await Promise.all(batch.map((uid) => sendEdgeWebPushToUser(supabase, uid, payload)));
+    total += counts.reduce((acc, n) => acc + n, 0);
+  }
+  return total;
+}
+
 async function pushAccountNotificationToDb(
   supabase: any,
   userId: string,
   category: string,
   titleAr: string,
-  bodyAr: string
+  bodyAr: string,
+  pushOpts?: { skipWebPush?: boolean; otpCode?: string; tag?: string; url?: string }
 ) {
   if (!userId) return null;
   const current = await getKvValue<any[]>(supabase, `user_notifications::${userId}`, []);
@@ -770,6 +933,19 @@ async function pushAccountNotificationToDb(
     isRead: false,
   };
   await saveUserNotifications(supabase, userId, [item, ...(Array.isArray(current) ? current : [])].slice(0, 80));
+  if (!pushOpts?.skipWebPush) {
+    try {
+      await sendEdgeWebPushToUser(supabase, userId, {
+        title: item.titleAr,
+        body: item.bodyAr,
+        tag: pushOpts?.tag || `alisim-srv-${item.id}`,
+        otpCode: pushOpts?.otpCode,
+        url: pushOpts?.url || "./",
+      });
+    } catch {
+      // Non-blocking push delivery
+    }
+  }
   return item;
 }
 
@@ -1132,6 +1308,7 @@ Deno.serve(async (req: Request) => {
         gatewayMetaMap,
         smsOrderOwnersMap,
         esimOrderOwnersMap,
+        smsOrderMetaMap,
       ] = await Promise.all([
         getAppSettings(supabase),
         getProviderBalance(),
@@ -1166,6 +1343,13 @@ Deno.serve(async (req: Request) => {
         getKvValue<Record<string, any>>(supabase, "payment_gateways_meta", {}),
         authUser ? getKvValue<Record<string, string>>(supabase, "sms_order_owners", {}) : Promise.resolve({}),
         authUser ? getKvValue<Record<string, string>>(supabase, "esim_order_owners", {}) : Promise.resolve({}),
+        authUser
+          ? getKvValue<Record<string, { canGetAnotherSms?: boolean; cancelAvailableAt?: number; cancelLockSec?: number }>>(
+              supabase,
+              "sms_order_meta",
+              {}
+            )
+          : Promise.resolve({}),
       ]);
 
       const gatewayRows = gwRes.data || [];
@@ -1312,6 +1496,10 @@ Deno.serve(async (req: Request) => {
 
       const smsOwners = smsOrderOwnersMap && typeof smsOrderOwnersMap === "object" ? smsOrderOwnersMap : {};
       const esimOwners = esimOrderOwnersMap && typeof esimOrderOwnersMap === "object" ? esimOrderOwnersMap : {};
+      const smsMetaObj: Record<
+        string,
+        { canGetAnotherSms?: boolean; cancelAvailableAt?: number; cancelLockSec?: number }
+      > = smsOrderMetaMap && typeof smsOrderMetaMap === "object" ? smsOrderMetaMap : {};
 
       const activeSmsOrders = !authUser
         ? []
@@ -1322,11 +1510,14 @@ Deno.serve(async (req: Request) => {
               return Boolean(ownerId && String(ownerId) === String(authUser.id));
             })
             .map((s: any) => {
+              const sid = String(s.id);
               const createdAtMs = s.created_at ? new Date(s.created_at).getTime() : Date.now();
               const minCancelAt = createdAtMs + MIN_SMS_CANCEL_LOCK_SEC * 1000;
+              const savedMeta = smsMetaObj[sid];
+              const cancelAvailableAt = Number(savedMeta?.cancelAvailableAt || 0) || minCancelAt;
               return {
-                id: String(s.id),
-                userId: smsOwners[String(s.id)] || undefined,
+                id: sid,
+                userId: smsOwners[sid] || undefined,
                 activationId: String(s.activation_id),
                 serviceCode: String(s.service_code),
                 serviceNameAr: String(s.service_name_ar),
@@ -1336,13 +1527,17 @@ Deno.serve(async (req: Request) => {
                 phoneNumber: String(s.phone_number),
                 priceUsd: Number(s.price_usd || 0),
                 priceSyp: Number(s.price_syp || 0),
+                canGetAnotherSms: savedMeta?.canGetAnotherSms === true,
                 status: String(s.status || "WAITING_SMS"),
                 smsCode: s.sms_code || null,
                 fullSmsText: s.full_sms_text || null,
                 createdAt: createdAtMs,
                 expiresAt: s.expires_at ? new Date(s.expires_at).getTime() : Date.now(),
-                cancelLockSec: MIN_SMS_CANCEL_LOCK_SEC,
-                cancelAvailableAt: minCancelAt,
+                cancelLockSec: Math.max(
+                  MIN_SMS_CANCEL_LOCK_SEC,
+                  Number(savedMeta?.cancelLockSec || 0) || Math.round((cancelAvailableAt - createdAtMs) / 1000)
+                ),
+                cancelAvailableAt,
                 isLiveApi: true,
               };
             });
@@ -1813,12 +2008,10 @@ Deno.serve(async (req: Request) => {
       const apiResp = await callGrizzlyApi(apiParams);
       let activationId = "";
       let phoneNumber = "";
+      let canGetAnotherSms = false;
       const purchaseTimeMs = Date.now();
       let orderCreatedAtMs = purchaseTimeMs;
-      let cancelLockSec = Math.max(
-        MIN_SMS_CANCEL_LOCK_SEC,
-        finalPriceUsd >= 1.5 ? 180 : finalPriceUsd >= 0.7 ? 150 : 120
-      );
+      let cancelLockSec = MIN_SMS_CANCEL_LOCK_SEC;
       let cancelAvailableAtMs = purchaseTimeMs + cancelLockSec * 1000;
 
       if (apiResp.startsWith("{")) {
@@ -1826,18 +2019,25 @@ Deno.serve(async (req: Request) => {
         if (parsed.activationId && parsed.phoneNumber) {
           activationId = String(parsed.activationId);
           phoneNumber = String(parsed.phoneNumber).startsWith("+") ? String(parsed.phoneNumber) : `+${parsed.phoneNumber}`;
-          const parsedCreatedAt = parseGrizzlyTimestampMs(parsed.activationTime) ?? purchaseTimeMs;
-          orderCreatedAtMs = Math.min(purchaseTimeMs, parsedCreatedAt);
-          const win = resolveGrizzlyCancelWindow(parsed, orderCreatedAtMs, cancelAvailableAtMs);
-          const originCost = Number(parsed.activationCost || baseCostRub);
-          cancelLockSec = Math.max(MIN_SMS_CANCEL_LOCK_SEC, win.cancelLockSec, originCost >= 80 ? 180 : 120);
-          cancelAvailableAtMs = Math.max(orderCreatedAtMs + cancelLockSec * 1000, win.cancelAvailableAt);
+          canGetAnotherSms =
+            parsed.canGetAnotherSms === true ||
+            parsed.canGetAnotherSms === 1 ||
+            String(parsed.canGetAnotherSms) === "1" ||
+            String(parsed.canGetAnotherSms).toLowerCase() === "true";
+          const parsedCreatedAt = parseGrizzlyTimestampMs(parsed.activationTime, purchaseTimeMs) ?? purchaseTimeMs;
+          orderCreatedAtMs =
+            Math.abs(parsedCreatedAt - purchaseTimeMs) <= 5 * 60 * 1000
+              ? parsedCreatedAt
+              : purchaseTimeMs;
+          const win = resolveGrizzlyCancelWindow(parsed, orderCreatedAtMs);
+          cancelLockSec = win.cancelLockSec;
+          cancelAvailableAtMs = win.cancelAvailableAt;
         }
       } else if (apiResp.startsWith("ACCESS_NUMBER:")) {
         const parts = apiResp.split(":");
         activationId = parts[1];
         phoneNumber = parts[2].startsWith("+") ? parts[2] : `+${parts[2]}`;
-        cancelLockSec = Math.max(MIN_SMS_CANCEL_LOCK_SEC, cancelLockSec);
+        cancelLockSec = MIN_SMS_CANCEL_LOCK_SEC;
         cancelAvailableAtMs = purchaseTimeMs + cancelLockSec * 1000;
       } else if (apiResp === "NO_NUMBERS") {
         return jsonResponse({ error: "لم يتم العثور على رقم متاح بهذا السعر حالياً. اختر فئة سعرية أعلى وحاول مجدداً.", code: "NO_NUMBERS" }, 400);
@@ -1863,21 +2063,35 @@ Deno.serve(async (req: Request) => {
         phoneNumber,
         priceUsd: finalPriceUsd,
         priceSyp: finalPriceSyp,
+        canGetAnotherSms,
         status: "WAITING_SMS",
         smsCode: null,
         fullSmsText: null,
         createdAt: orderCreatedAtMs,
         expiresAt: nowMs + 20 * 60 * 1000,
         cancelLockSec,
-        cancelAvailableAt: Math.max(orderCreatedAtMs + MIN_SMS_CANCEL_LOCK_SEC * 1000, cancelAvailableAtMs),
+        cancelAvailableAt: cancelAvailableAtMs,
         isLiveApi: true,
       };
 
-      const smsOwnersAfterBuy = await getKvValue<Record<string, string>>(supabase, "sms_order_owners", {});
+      const [smsOwnersAfterBuy, smsMetaAfterBuy] = await Promise.all([
+        getKvValue<Record<string, string>>(supabase, "sms_order_owners", {}),
+        getKvValue<Record<string, { canGetAnotherSms?: boolean; cancelAvailableAt?: number; cancelLockSec?: number }>>(
+          supabase,
+          "sms_order_meta",
+          {}
+        ),
+      ]);
       smsOwnersAfterBuy[newOrder.id] = String(buyer.id);
+      smsMetaAfterBuy[newOrder.id] = {
+        canGetAnotherSms: newOrder.canGetAnotherSms,
+        cancelAvailableAt: newOrder.cancelAvailableAt,
+        cancelLockSec: newOrder.cancelLockSec,
+      };
 
       await Promise.all([
         setKvValue(supabase, "sms_order_owners", smsOwnersAfterBuy),
+        setKvValue(supabase, "sms_order_meta", smsMetaAfterBuy),
         supabase.from("sms_activations_history").upsert({
           id: newOrder.id,
           activation_id: newOrder.activationId,
@@ -1919,9 +2133,14 @@ Deno.serve(async (req: Request) => {
         return jsonResponse({ error: "يرجى تسجيل الدخول أولاً." }, 401);
       }
       const isStaffCaller = authUser.role === "ADMIN" || authUser.role === "MODERATOR";
-      const [cfg, smsOwners, rowsRes] = await Promise.all([
+      const [cfg, smsOwners, smsMetaMap, rowsRes] = await Promise.all([
         getAppSettings(supabase),
         getKvValue<Record<string, string>>(supabase, "sms_order_owners", {}),
+        getKvValue<Record<string, { canGetAnotherSms?: boolean; cancelAvailableAt?: number; cancelLockSec?: number }>>(
+          supabase,
+          "sms_order_meta",
+          {}
+        ),
         supabase
           .from("sms_activations_history")
           .select("*")
@@ -1948,8 +2167,19 @@ Deno.serve(async (req: Request) => {
         try {
           const statusText = await callGrizzlyApi({ action: "getStatus", id: String(r.activation_id) });
           if (statusText.startsWith("STATUS_OK:")) {
-            const code = statusText.replace("STATUS_OK:", "").trim();
-            const fullText = `كود التفعيل الخاص بك لخدمة ${r.service_name_ar} هو: ${code}`;
+            let code = statusText.replace("STATUS_OK:", "").trim();
+            let fullText = `كود التفعيل الخاص بك لخدمة ${r.service_name_ar} هو: ${code}`;
+            try {
+              const v2Raw = await callGrizzlyApi({ action: "getStatusV2", id: String(r.activation_id) });
+              if (v2Raw.startsWith("{")) {
+                const v2Json = JSON.parse(v2Raw);
+                if (v2Json.sms) {
+                  code = v2Json.sms.code || code;
+                  fullText = v2Json.sms.text || fullText;
+                }
+              }
+            } catch {}
+            const isNewCode = String(r.sms_code || "").trim() !== code;
             r.status = "SMS_RECEIVED";
             r.sms_code = code;
             r.full_sms_text = fullText;
@@ -1957,6 +2187,18 @@ Deno.serve(async (req: Request) => {
               .from("sms_activations_history")
               .update({ status: "SMS_RECEIVED", sms_code: code, full_sms_text: fullText })
               .eq("id", r.id);
+            if (isNewCode) {
+              const ownerId = smsOwners[String(r.id)] || String(authUser.id);
+              try {
+                await sendEdgeWebPushToUser(supabase, ownerId, {
+                  title: `وصل كود التفعيل (${code}) لخدمة ${r.service_name_ar}`,
+                  body: `الرقم ${r.phone_number} — ${fullText || "جاهز للنسخ الفوري"}`,
+                  tag: `alisim-otp-${r.id}-${code}`,
+                  otpCode: code,
+                  url: "./?open_otp=1",
+                });
+              } catch {}
+            }
           } else if (statusText === "STATUS_CANCEL") {
             r.status = "CANCELLED";
             await supabase.from("sms_activations_history").update({ status: "CANCELLED" }).eq("id", r.id);
@@ -1965,11 +2207,20 @@ Deno.serve(async (req: Request) => {
       }
 
       const mapped = list.map((s: any) => {
+        const sid = String(s.id);
         const createdAtMs = s.created_at ? new Date(s.created_at).getTime() : Date.now();
         const actItem = actById.get(String(s.activation_id || ""));
-        const win = resolveGrizzlyCancelWindow(actItem, createdAtMs);
+        const savedMeta = smsMetaMap?.[sid];
+        const win = resolveGrizzlyCancelWindow(actItem, createdAtMs, savedMeta?.cancelAvailableAt);
+        const resolvedCanGetAnotherSms =
+          actItem && actItem.canGetAnotherSms !== undefined
+            ? actItem.canGetAnotherSms === true ||
+              actItem.canGetAnotherSms === 1 ||
+              String(actItem.canGetAnotherSms) === "1" ||
+              String(actItem.canGetAnotherSms).toLowerCase() === "true"
+            : savedMeta?.canGetAnotherSms === true;
         return {
-          id: String(s.id),
+          id: sid,
           activationId: String(s.activation_id),
           serviceCode: String(s.service_code),
           serviceNameAr: String(s.service_name_ar),
@@ -1979,6 +2230,7 @@ Deno.serve(async (req: Request) => {
           phoneNumber: String(s.phone_number),
           priceUsd: Number(s.price_usd || 0),
           priceSyp: Number(s.price_syp || 0),
+          canGetAnotherSms: resolvedCanGetAnotherSms,
           status: String(s.status || "WAITING_SMS"),
           smsCode: s.sms_code || null,
           fullSmsText: s.full_sms_text || null,
@@ -2709,7 +2961,9 @@ Deno.serve(async (req: Request) => {
       const titleAr = String(body?.titleAr || "").trim();
       const bodyAr = String(body?.bodyAr || "").trim();
       if (!titleAr || !bodyAr) return jsonResponse({ error: "عنوان ونص الإشعار مطلوبان." }, 400);
-      const item = await pushAccountNotificationToDb(supabase, String(user.id), category, titleAr, bodyAr);
+      const item = await pushAccountNotificationToDb(supabase, String(user.id), category, titleAr, bodyAr, {
+        skipWebPush: true,
+      });
       return jsonResponse({ notification: item }, 201);
     }
 
@@ -2757,10 +3011,11 @@ Deno.serve(async (req: Request) => {
     if (method === "GET" && path === "/api/admin/notifications/broadcasts") {
       const admin = await getAuthUser(req, supabase);
       if (!admin || admin.role !== "ADMIN") return jsonResponse({ error: "صلاحيات المدير العام مطلوبة." }, 403);
-      const [broadcasts, usersRes, walletsRes] = await Promise.all([
+      const [broadcasts, usersRes, walletsRes, allPushSubs] = await Promise.all([
         loadGlobalBroadcasts(supabase),
         supabase.from("auth_users").select("id,role"),
         supabase.from("user_wallets").select("user_id,role"),
+        getKvValue<Record<string, EdgeWebPushSubscription[]>>(supabase, "web_push_subscriptions", {}),
       ]);
       const subscriberMap = new Map<string, string>();
       for (const u of usersRes.data || []) subscriberMap.set(String(u.id), String(u.role || "USER").toUpperCase());
@@ -2774,7 +3029,9 @@ Deno.serve(async (req: Request) => {
         RESELLERS: Array.from(subscriberMap.values()).filter((r) => r === "RESELLER").length,
         STAFF: Array.from(subscriberMap.values()).filter((r) => r === "ADMIN" || r === "MODERATOR").length,
       };
-      return jsonResponse({ broadcasts, counts, pushEnabledCount: 0 });
+      const pushEnabledCount =
+        allPushSubs && typeof allPushSubs === "object" ? Object.keys(allPushSubs).length : 0;
+      return jsonResponse({ broadcasts, counts, pushEnabledCount });
     }
 
     if (method === "POST" && path === "/api/admin/notifications/broadcast") {
@@ -2801,8 +3058,12 @@ Deno.serve(async (req: Request) => {
         if (!subscriberMap.has(uid)) subscriberMap.set(uid, String(w.role || "USER").toUpperCase());
       }
       let recipientsCount = 0;
-      for (const role of subscriberMap.values()) {
-        if (matchesBroadcastAudience(audience, role)) recipientsCount++;
+      const targetUserIds: string[] = [];
+      for (const [uid, role] of subscriberMap.entries()) {
+        if (matchesBroadcastAudience(audience, role)) {
+          recipientsCount++;
+          targetUserIds.push(uid);
+        }
       }
       const record = {
         id: `bcast-${Date.now().toString(36)}-${randomHex(3)}`,
@@ -2815,6 +3076,16 @@ Deno.serve(async (req: Request) => {
         createdAt: Date.now(),
       };
       await saveGlobalBroadcasts(supabase, [record, ...existing]);
+      try {
+        await sendEdgeWebPushToUserIds(supabase, targetUserIds, {
+          title: titleAr,
+          body: bodyAr,
+          tag: `alisim-bcast-${record.id}`,
+          url: "./",
+        });
+      } catch {
+        // Non-blocking background push delivery
+      }
       await insertActivityLog(
         supabase,
         "ADMIN_UPDATE",
@@ -4709,8 +4980,84 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ ok: true });
     }
 
-    if (path.startsWith("/api/push/")) {
-      return jsonResponse({ ok: true, enabled: path.endsWith("subscribe") });
+    if (method === "GET" && path === "/api/push/vapid-public-key") {
+      const keys = await ensureEdgeVapidKeys(supabase);
+      if (!keys?.publicKey) {
+        return jsonResponse({ error: "تعذر تجهيز مفتاح الإشعارات الدفعية حالياً." }, 503);
+      }
+      return jsonResponse({ publicKey: keys.publicKey });
+    }
+
+    if (method === "GET" && path === "/api/push/status") {
+      const user = await getAuthUser(req, supabase);
+      if (!user) return jsonResponse({ error: "يرجى تسجيل الدخول أولاً." }, 401);
+      const allSubs = await getKvValue<Record<string, EdgeWebPushSubscription[]>>(
+        supabase,
+        "web_push_subscriptions",
+        {}
+      );
+      const userSubs = Array.isArray(allSubs?.[String(user.id)]) ? allSubs[String(user.id)] : [];
+      return jsonResponse({
+        enabled: userSubs.length > 0,
+        devicesCount: userSubs.length,
+        updatedAt: userSubs[0]?.updatedAt || null,
+      });
+    }
+
+    if (method === "POST" && path === "/api/push/subscribe") {
+      const user = await getAuthUser(req, supabase);
+      if (!user) return jsonResponse({ error: "يرجى تسجيل الدخول أولاً." }, 401);
+      const rawSub = body?.subscription;
+      const userAgent = String(body?.userAgent || "").slice(0, 180);
+      if (rawSub && typeof rawSub === "object") {
+        const endpoint = String(rawSub.endpoint || "").trim();
+        const p256dh = String(rawSub.keys?.p256dh || "").trim();
+        const auth = String(rawSub.keys?.auth || "").trim();
+        if (!endpoint || !isValidWebPushEndpointEdge(endpoint) || !p256dh || !auth) {
+          return jsonResponse({ error: "بيانات اشتراك الإشعارات غير صالحة." }, 400);
+        }
+        const allSubs = await getKvValue<Record<string, EdgeWebPushSubscription[]>>(
+          supabase,
+          "web_push_subscriptions",
+          {}
+        );
+        const uid = String(user.id);
+        const existing = Array.isArray(allSubs?.[uid]) ? allSubs[uid] : [];
+        allSubs[uid] = [
+          {
+            endpoint,
+            expirationTime: rawSub.expirationTime ?? null,
+            keys: { p256dh, auth },
+            userAgent,
+            updatedAt: Date.now(),
+          },
+          ...existing.filter((item) => item.endpoint !== endpoint),
+        ].slice(0, 6);
+        await setKvValue(supabase, "web_push_subscriptions", allSubs);
+      }
+      return jsonResponse({ ok: true, enabled: true });
+    }
+
+    if (method === "POST" && path === "/api/push/unsubscribe") {
+      const user = await getAuthUser(req, supabase);
+      if (!user) return jsonResponse({ error: "يرجى تسجيل الدخول أولاً." }, 401);
+      const endpointToRemove = String(body?.endpoint || "").trim();
+      const allSubs = await getKvValue<Record<string, EdgeWebPushSubscription[]>>(
+        supabase,
+        "web_push_subscriptions",
+        {}
+      );
+      const uid = String(user.id);
+      const existing = Array.isArray(allSubs?.[uid]) ? allSubs[uid] : [];
+      if (endpointToRemove) {
+        const remaining = existing.filter((item) => item.endpoint !== endpointToRemove);
+        if (remaining.length > 0) allSubs[uid] = remaining;
+        else delete allSubs[uid];
+      } else {
+        delete allSubs[uid];
+      }
+      await setKvValue(supabase, "web_push_subscriptions", allSubs);
+      return jsonResponse({ ok: true, enabled: false });
     }
 
     if (method === "POST" && path === "/api/translate") {
