@@ -200,7 +200,7 @@ export const HeroSlider: React.FC<HeroSliderProps> = ({
 
   return (
     <section
-      className="relative w-full rounded-2xl overflow-hidden border border-white/10 bg-[#0A0F1C] shadow-lg select-none keep-dark-card slider-3d-stage"
+      className="hero-slider-shell relative w-full rounded-2xl overflow-hidden border border-white/10 bg-[#0A0F1C] shadow-lg select-none slider-3d-stage"
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
       onTouchStart={handleTouchStart}
@@ -255,7 +255,7 @@ export const HeroSlider: React.FC<HeroSliderProps> = ({
               {/* Optional Text & CTA Overlay — ZERO scrim if admin leaves text empty! */}
               {hasAnyTextOverlay && (
                 <div
-                  className={`absolute inset-0 ${
+                  className={`hero-slider-scrim absolute inset-0 ${
                     isRtl
                       ? 'bg-gradient-to-l from-[#06080E]/88 via-[#06080E]/55 to-transparent'
                       : 'bg-gradient-to-r from-[#06080E]/88 via-[#06080E]/55 to-transparent'
@@ -263,12 +263,12 @@ export const HeroSlider: React.FC<HeroSliderProps> = ({
                 >
                   <div className="w-full max-w-xl px-5 sm:px-8 lg:px-10 space-y-2 sm:space-y-2.5 text-start">
                     {hasTitle && (
-                      <h2 className="text-base sm:text-xl lg:text-2xl font-black text-white leading-snug drop-shadow">
+                      <h2 className="hero-slider-title text-base sm:text-xl lg:text-2xl font-black text-white leading-snug drop-shadow">
                         {translateCms(slide.titleAr)}
                       </h2>
                     )}
                     {hasSubtitle && (
-                      <p className="text-[11px] sm:text-xs lg:text-sm text-slate-200 leading-relaxed line-clamp-2">
+                      <p className="hero-slider-subtitle text-[11px] sm:text-xs lg:text-sm text-slate-200 leading-relaxed line-clamp-2">
                         {translateCms(slide.subtitleAr)}
                       </p>
                     )}
@@ -302,7 +302,7 @@ export const HeroSlider: React.FC<HeroSliderProps> = ({
               type="button"
               onClick={goPrev}
               aria-label={lang === 'tr' ? 'Önceki slayt' : lang === 'en' ? 'Previous slide' : 'الشريحة السابقة'}
-              className={`absolute ${
+              className={`hero-slider-nav-btn absolute ${
                 isRtl ? 'right-2.5 sm:right-3.5' : 'left-2.5 sm:left-3.5'
               } top-1/2 -translate-y-1/2 z-30 w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-black/45 hover:bg-black/70 border border-white/15 text-white flex items-center justify-center backdrop-blur-md transition-colors cursor-pointer`}
             >
@@ -312,7 +312,7 @@ export const HeroSlider: React.FC<HeroSliderProps> = ({
               type="button"
               onClick={goNext}
               aria-label={lang === 'tr' ? 'Sonraki slayt' : lang === 'en' ? 'Next slide' : 'الشريحة التالية'}
-              className={`absolute ${
+              className={`hero-slider-nav-btn absolute ${
                 isRtl ? 'left-2.5 sm:left-3.5' : 'right-2.5 sm:right-3.5'
               } top-1/2 -translate-y-1/2 z-30 w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-black/45 hover:bg-black/70 border border-white/15 text-white flex items-center justify-center backdrop-blur-md transition-colors cursor-pointer`}
             >
@@ -320,7 +320,7 @@ export const HeroSlider: React.FC<HeroSliderProps> = ({
             </button>
 
             {/* Pagination Dots */}
-            <div className="absolute bottom-2.5 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/45 backdrop-blur-md border border-white/10">
+            <div className="absolute bottom-2.5 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-900/60 backdrop-blur-md border border-white/15">
               {activeSlides.map((s, idx) => (
                 <button
                   key={s.id}
@@ -329,8 +329,8 @@ export const HeroSlider: React.FC<HeroSliderProps> = ({
                   aria-label={`Slide ${idx + 1}`}
                   className={`h-1.5 rounded-full transition-all cursor-pointer ${
                     idx === currentIdx
-                      ? 'w-5 bg-cyan-400'
-                      : 'w-1.5 bg-white/45 hover:bg-white/75'
+                      ? 'hero-slider-dot-active w-5 bg-cyan-400'
+                      : 'hero-slider-dot-idle w-1.5 bg-white/45 hover:bg-white/75'
                   }`}
                 />
               ))}

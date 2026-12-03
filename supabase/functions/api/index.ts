@@ -4873,16 +4873,25 @@ Deno.serve(async (req: Request) => {
     if (method === "GET" && path === "/api/support/my-conversation") {
       const user = await getAuthUser(req, supabase);
       if (!user) return jsonResponse({ error: "يرجى تسجيل الدخول أولاً." }, 401);
-      const { data: conv } = await supabase.from("support_conversations").select("*").eq("user_id", user.id).maybeSingle();
+      const markRead = url.searchParams.get("markRead") === "1";
+      const [{ data: conv }, statusMap] = await Promise.all([
+        supabase.from("support_conversations").select("*").eq("user_id", user.id).maybeSingle(),
+        getKvValue<Record<string, "OPEN" | "RESOLVED">>(supabase, "support_conversation_statuses", {}),
+      ]);
+      const currentStatus = statusMap?.[user.id] === "RESOLVED" ? "RESOLVED" : "OPEN";
+      if (conv && markRead && Number(conv.unread_user || 0) > 0) {
+        await supabase.from("support_conversations").update({ unread_user: 0 }).eq("user_id", user.id);
+      }
       const convObj = conv
         ? {
             id: `conv-${user.id}`,
             userId: user.id,
             userName: user.name_ar,
             userEmail: user.email,
-            status: "OPEN",
+            userAvatarUrl: user.avatar_url || undefined,
+            status: currentStatus,
             unreadForAdmin: Number(conv.unread_admin || 0),
-            unreadForUser: 0,
+            unreadForUser: markRead ? 0 : Number(conv.unread_user || 0),
             updatedAt: Number(conv.updated_at || Date.now()),
             messages: Array.isArray(conv.messages) ? conv.messages : [],
           }
@@ -4891,6 +4900,7 @@ Deno.serve(async (req: Request) => {
             userId: user.id,
             userName: user.name_ar,
             userEmail: user.email,
+            userAvatarUrl: user.avatar_url || undefined,
             status: "OPEN",
             unreadForAdmin: 0,
             unreadForUser: 0,
@@ -4911,20 +4921,85 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ conversation: convObj });
     }
 
+    if (method === "POST" && path === "/api/support/read") {
+      const user = await getAuthUser(req, supabase);
+      if (!user) return jsonResponse({ error: "يرجى تسجيل الدخول أولاً." }, 401);
+      await supabase.from("support_conversations").update({ unread_user: 0 }).eq("user_id", user.id);
+      return jsonResponse({ ok: true });
+    }
+
     if (method === "GET" && path === "/api/support/admin/conversations") {
-      const { data: rows } = await supabase.from("support_conversations").select("*").order("updated_at", { ascending: false });
+      const user = await getAuthUser(req, supabase);
+      if (!user || (user.role !== "ADMIN" && user.role !== "MODERATOR")) {
+        return jsonResponse({ error: "صلاحيات غير كافية." }, 403);
+      }
+      const [{ data: rows }, statusMap] = await Promise.all([
+        supabase.from("support_conversations").select("*").order("updated_at", { ascending: false }).limit(200),
+        getKvValue<Record<string, "OPEN" | "RESOLVED">>(supabase, "support_conversation_statuses", {}),
+      ]);
       const conversations = (rows || []).map((r: any) => ({
         id: `conv-${r.user_id}`,
         userId: r.user_id,
-        userName: r.user_name_ar,
+        userName: r.user_name_ar || "مستخدم",
         userEmail: r.user_email || "",
-        status: "OPEN",
+        status: statusMap?.[String(r.user_id)] === "RESOLVED" ? "RESOLVED" : "OPEN",
         unreadForAdmin: Number(r.unread_admin || 0),
         unreadForUser: Number(r.unread_user || 0),
         updatedAt: Number(r.updated_at || Date.now()),
         messages: Array.isArray(r.messages) ? r.messages : [],
       }));
-      return jsonResponse({ conversations });
+      const totalUnreadForAdmin = conversations.reduce((sum: number, c: any) => sum + Number(c.unreadForAdmin || 0), 0);
+      return jsonResponse({ conversations, totalUnreadForAdmin });
+    }
+
+    if (method === "POST" && path === "/api/support/admin/read") {
+      const user = await getAuthUser(req, supabase);
+      if (!user || (user.role !== "ADMIN" && user.role !== "MODERATOR")) {
+        return jsonResponse({ error: "صلاحيات غير كافية." }, 403);
+      }
+      const targetUserId = String(body?.conversationId || "").replace(/^conv-/, "");
+      if (!targetUserId) return jsonResponse({ error: "المحادثة غير موجودة." }, 400);
+      await supabase.from("support_conversations").update({ unread_admin: 0 }).eq("user_id", targetUserId);
+      return jsonResponse({ ok: true });
+    }
+
+    if (method === "POST" && path === "/api/support/admin/status") {
+      const user = await getAuthUser(req, supabase);
+      if (!user || (user.role !== "ADMIN" && user.role !== "MODERATOR")) {
+        return jsonResponse({ error: "صلاحيات غير كافية." }, 403);
+      }
+      const targetUserId = String(body?.conversationId || "").replace(/^conv-/, "");
+      if (!targetUserId) return jsonResponse({ error: "المحادثة غير موجودة." }, 400);
+      const nextStatus: "OPEN" | "RESOLVED" =
+        body?.status === "RESOLVED" || body?.status === "CLOSED" ? "RESOLVED" : "OPEN";
+      const statusMap =
+        (await getKvValue<Record<string, "OPEN" | "RESOLVED">>(supabase, "support_conversation_statuses", {})) || {};
+      statusMap[targetUserId] = nextStatus;
+      await setKvValue(supabase, "support_conversation_statuses", statusMap);
+      await supabase
+        .from("support_conversations")
+        .update({ unread_admin: 0, updated_at: Date.now() })
+        .eq("user_id", targetUserId);
+      return jsonResponse({ ok: true, status: nextStatus });
+    }
+
+    if (method === "DELETE" && path.startsWith("/api/support/admin/")) {
+      const user = await getAuthUser(req, supabase);
+      if (!user || user.role !== "ADMIN") {
+        return jsonResponse({ error: "يتطلب صلاحية المدير العام." }, 403);
+      }
+      const rawId = decodeURIComponent(path.replace("/api/support/admin/", ""));
+      const targetUserId = rawId.replace(/^conv-/, "");
+      if (targetUserId) {
+        await supabase.from("support_conversations").delete().eq("user_id", targetUserId);
+        const statusMap =
+          (await getKvValue<Record<string, "OPEN" | "RESOLVED">>(supabase, "support_conversation_statuses", {})) || {};
+        if (targetUserId in statusMap) {
+          delete statusMap[targetUserId];
+          await setKvValue(supabase, "support_conversation_statuses", statusMap);
+        }
+      }
+      return jsonResponse({ ok: true });
     }
 
     if (method === "POST" && path === "/api/support/messages") {
@@ -4934,32 +5009,85 @@ Deno.serve(async (req: Request) => {
       const targetUserId = isStaff && body?.conversationId ? String(body.conversationId).replace(/^conv-/, "") : user.id;
       const { data: existing } = await supabase.from("support_conversations").select("*").eq("user_id", targetUserId).maybeSingle();
       const messages: any[] = Array.isArray(existing?.messages) ? existing.messages : [];
+      const cleanText = typeof body?.text === "string" ? body.text.trim().slice(0, 2000) : "";
+      const msgType = body?.type === "image" || body?.type === "audio" ? body.type : "text";
+      if (msgType === "text" && !cleanText) {
+        return jsonResponse({ error: "يرجى كتابة رسالة قبل الإرسال." }, 400);
+      }
+      const senderDisplayName =
+        user.role === "ADMIN" && typeof body?.adminDisplayName === "string" && body.adminDisplayName.trim()
+          ? body.adminDisplayName.trim()
+          : user.role === "MODERATOR"
+          ? `${user.name_ar} — مشرف`
+          : user.name_ar;
       const msg = {
         id: `msg-${Date.now()}-${randomHex(2)}`,
         conversationId: `conv-${targetUserId}`,
         senderId: user.id,
-        senderName: user.name_ar,
+        senderName: senderDisplayName,
         senderRole: user.role,
-        type: body?.type || "text",
-        text: body?.text || undefined,
+        senderAvatarUrl: user.avatar_url || undefined,
+        type: msgType,
+        text: cleanText || undefined,
         mediaDataUrl: body?.mediaDataUrl || undefined,
-        audioDurationSec: body?.audioDurationSec || undefined,
+        audioDurationSec: typeof body?.audioDurationSec === "number" ? body.audioDurationSec : undefined,
         createdAt: Date.now(),
       };
       messages.push(msg);
       const now = Date.now();
+      const isStaffReplyingToCustomer = isStaff && targetUserId !== user.id;
+      const nextUnreadAdmin = isStaffReplyingToCustomer
+        ? 0
+        : isStaff
+        ? 0
+        : Number(existing?.unread_admin || 0) + 1;
+      const nextUnreadUser = isStaffReplyingToCustomer
+        ? Number(existing?.unread_user || 0) + 1
+        : Number(existing?.unread_user || 0);
       await supabase.from("support_conversations").upsert(
         {
           user_id: targetUserId,
           user_name_ar: existing?.user_name_ar || user.name_ar,
           user_email: existing?.user_email || user.email,
-          unread_admin: isStaff ? 0 : Number(existing?.unread_admin || 0) + 1,
-          unread_user: isStaff ? Number(existing?.unread_user || 0) + 1 : 0,
+          unread_admin: nextUnreadAdmin,
+          unread_user: nextUnreadUser,
           updated_at: now,
           messages,
         },
         { onConflict: "user_id" }
       );
+      if (!isStaff) {
+        const statusMap =
+          (await getKvValue<Record<string, "OPEN" | "RESOLVED">>(supabase, "support_conversation_statuses", {})) || {};
+        if (statusMap[targetUserId] === "RESOLVED") {
+          statusMap[targetUserId] = "OPEN";
+          await setKvValue(supabase, "support_conversation_statuses", statusMap);
+        }
+      }
+      const previewText = cleanText || (msgType === "audio" ? "رسالة صوتية جديدة" : "مرفق صورة جديد");
+      if (isStaffReplyingToCustomer) {
+        await pushAccountNotificationToDb(
+          supabase,
+          targetUserId,
+          "support",
+          `رد جديد من الدعم الفني (${senderDisplayName})`,
+          previewText.slice(0, 140),
+          { tag: `support-reply-${msg.id}` }
+        ).catch(() => {});
+      } else if (!isStaff) {
+        const { data: staffUsers } = await supabase
+          .from("auth_users")
+          .select("id")
+          .in("role", ["ADMIN", "MODERATOR"]);
+        const staffIds = (staffUsers || []).map((u: any) => String(u.id)).filter(Boolean);
+        if (staffIds.length > 0) {
+          await sendEdgeWebPushToUserIds(supabase, staffIds, {
+            title: `رسالة دعم فني من ${existing?.user_name_ar || user.name_ar}`,
+            body: previewText.slice(0, 140),
+            tag: `support-user-${msg.id}`,
+          }).catch(() => {});
+        }
+      }
       return jsonResponse({
         message: msg,
         conversation: {
@@ -4968,8 +5096,8 @@ Deno.serve(async (req: Request) => {
           userName: existing?.user_name_ar || user.name_ar,
           userEmail: existing?.user_email || user.email,
           status: "OPEN",
-          unreadForAdmin: 0,
-          unreadForUser: 0,
+          unreadForAdmin: nextUnreadAdmin,
+          unreadForUser: nextUnreadUser,
           updatedAt: now,
           messages,
         },

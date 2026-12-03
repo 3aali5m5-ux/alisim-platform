@@ -306,9 +306,9 @@ export const NotificationBellMenu: React.FC<NotificationBellMenuProps> = ({
           </div>
 
           {/* Sound & Web Push Status Strip */}
-          <div className="px-3.5 py-2 bg-[#090D18]/85 border-b border-white/5 space-y-1.5 text-[10px] text-slate-400">
+          <div className="notif-status-strip px-3.5 py-2 bg-[#090D18]/85 border-b border-white/5 space-y-1.5 text-[10px] text-slate-400">
             <div className="flex items-center justify-between gap-2">
-              <span>
+              <span className="font-medium">
                 {c.soundLabel} {isMuted ? c.muted : c.enabled}
               </span>
               {unreadCount > 0 && (
@@ -322,8 +322,8 @@ export const NotificationBellMenu: React.FC<NotificationBellMenuProps> = ({
               )}
             </div>
 
-            <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/5">
-              <span className="flex items-center gap-1 text-slate-300 font-semibold">
+            <div className="notif-strip-divider flex items-center justify-between gap-2 pt-1.5 border-t border-white/5">
+              <span className="flex items-center gap-1.5 text-slate-300 font-semibold">
                 {pushEnabled ? (
                   <BellRing className="w-3 h-3 text-emerald-400 shrink-0" />
                 ) : (

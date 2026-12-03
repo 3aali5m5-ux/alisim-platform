@@ -2541,7 +2541,13 @@ export default function App() {
                       <span className="flex items-center gap-2.5">
                         <Headphones className="w-4 h-4 text-cyan-400" />
                         <span>
-                          {lang === 'ar'
+                          {isStaff
+                            ? lang === 'ar'
+                              ? 'مركز تحكم الدعم الفني'
+                              : lang === 'tr'
+                              ? 'Destek Yönetim Merkezi'
+                              : 'Support Control Desk'
+                            : lang === 'ar'
                             ? 'الدعم الفني المباشر'
                             : lang === 'tr'
                             ? 'Canlı Destek'
@@ -2549,8 +2555,8 @@ export default function App() {
                         </span>
                       </span>
                       {supportUnreadCount > 0 && (
-                        <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 font-mono text-[10px] font-black">
-                          {supportUnreadCount}
+                        <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white font-mono tabular-nums text-[10px] font-black btn-solid-white">
+                          {supportUnreadCount > 99 ? '99+' : supportUnreadCount}
                         </span>
                       )}
                     </button>
@@ -2725,18 +2731,28 @@ export default function App() {
             </button>
           </div>
 
-          {/* Non-Intrusive Support Chat Icon Button in Header (Only when logged in & enabled) */}
+          {/* Support Chat / Admin Control Desk Button with Live Unread Alert Badge */}
           {authUser && authToken && cmsConfig.supportChatEnabled !== false && (
             <button
               type="button"
               onClick={() => setSupportChatOpen((v) => !v)}
-              className={`relative w-9 h-9 rounded-xl border flex items-center justify-center transition-colors cursor-pointer ${
+              className={`relative w-9 h-9 rounded-xl border flex items-center justify-center transition-all cursor-pointer ${
                 supportChatOpen
-                  ? 'bg-cyan-500/20 border-cyan-400 text-cyan-300'
+                  ? isStaff
+                    ? 'bg-amber-500/20 border-amber-400 text-amber-300'
+                    : 'bg-cyan-500/20 border-cyan-400 text-cyan-300'
+                  : supportUnreadCount > 0
+                  ? 'bg-rose-500/15 border-rose-400/70 text-rose-300 shadow-xs'
                   : 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-200 hover:text-cyan-400'
               }`}
               title={
-                lang === 'ar'
+                supportUnreadCount > 0
+                  ? isStaff
+                    ? `مركز تحكم الدعم الفني (${supportUnreadCount} رسالة غير مقروءة)`
+                    : `الدعم الفني المباشر (${supportUnreadCount} رد جديد)`
+                  : isStaff
+                  ? 'مركز تحكم الدعم الفني'
+                  : lang === 'ar'
                   ? 'الدعم الفني المباشر'
                   : lang === 'tr'
                   ? 'Canlı Destek'
@@ -2746,9 +2762,12 @@ export default function App() {
             >
               <Headphones className="w-4 h-4" />
               {supportUnreadCount > 0 && (
-                <span className="absolute -top-1 -left-1 min-w-[17px] h-[17px] px-1 rounded-full bg-amber-400 text-slate-950 font-mono text-[10px] font-black flex items-center justify-center ring-2 ring-[#06080E]">
-                  {supportUnreadCount > 9 ? '9+' : supportUnreadCount}
-                </span>
+                <>
+                  <span className="absolute -top-1.5 -left-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white font-mono tabular-nums text-[10px] font-black flex items-center justify-center shadow-sm ring-2 ring-slate-950 btn-solid-white">
+                    {supportUnreadCount > 99 ? '99+' : supportUnreadCount}
+                  </span>
+                  <span className="absolute -top-1.5 -left-1.5 w-[18px] h-[18px] rounded-full bg-rose-400/60 animate-ping pointer-events-none" />
+                </>
               )}
             </button>
           )}
@@ -3341,7 +3360,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Non-Intrusive On-Demand Support Chat Drawer — Opened from Header/Profile Menu */}
+      {/* Non-Intrusive On-Demand Support Chat Drawer — User Chat / Admin Control Desk */}
       {authUser && authToken && cmsConfig.supportChatEnabled !== false && (
         <SupportChatWidget
           lang={lang}
@@ -3355,6 +3374,14 @@ export default function App() {
             pushNotification(
               'support',
               `رد جديد من ${msg.senderName}`,
+              msg.text || (msg.type === 'audio' ? 'رسالة صوتية جديدة' : 'مرفق صورة جديد'),
+              'notification'
+            );
+          }}
+          onNewCustomerMessage={(conv, msg) => {
+            pushNotification(
+              'support',
+              `رسالة دعم فني من ${conv.userName}`,
               msg.text || (msg.type === 'audio' ? 'رسالة صوتية جديدة' : 'مرفق صورة جديد'),
               'notification'
             );

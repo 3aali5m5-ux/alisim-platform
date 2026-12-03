@@ -515,7 +515,7 @@ export const SmsWorkspace: React.FC<SmsWorkspaceProps> = ({
                   />
                 </div>
 
-                <div className="sm:col-span-5 grid grid-cols-3 gap-1 bg-[#070A12] border border-white/10 rounded-xl p-1">
+                <div className="sms-sort-tabs sm:col-span-5 grid grid-cols-3 gap-1 bg-[#070A12] border border-white/10 rounded-xl p-1">
                   {[
                     { id: 'recommended', label: t(lang, 'sort_fav') },
                     { id: 'lowest_price', label: t(lang, 'sort_cheap') },
@@ -527,8 +527,8 @@ export const SmsWorkspace: React.FC<SmsWorkspaceProps> = ({
                       onClick={() => setSortBy(opt.id as typeof sortBy)}
                       className={`py-1.5 px-1 rounded-lg text-[10px] font-bold transition-colors cursor-pointer flex items-center justify-center gap-0.5 whitespace-nowrap ${
                         sortBy === opt.id
-                          ? 'bg-indigo-600 text-white'
-                          : 'text-slate-400 hover:text-white'
+                          ? 'sms-sort-tab-active bg-indigo-600 text-white btn-solid-white'
+                          : 'sms-sort-tab-idle text-slate-400 hover:text-white'
                       }`}
                     >
                       {opt.id === 'recommended' && <ArrowUpDown className="w-3 h-3 shrink-0" />}

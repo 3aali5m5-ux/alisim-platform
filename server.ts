@@ -8886,6 +8886,67 @@ function broadcastSupportEvent(targetUserId: string, event: Record<string, unkno
   }
 }
 
+let supportConversationsHydrated = false;
+
+async function persistSupportConversationToSupabase(conv: ServerConversation): Promise<void> {
+  if (!isSupabaseConfigured()) return;
+  try {
+    await supabaseUpsert(
+      'support_conversations',
+      [
+        {
+          user_id: conv.userId,
+          user_name_ar: conv.userName,
+          user_email: conv.userEmail,
+          unread_admin: conv.unreadForAdmin,
+          unread_user: conv.unreadForUser,
+          updated_at: conv.updatedAt,
+          messages: conv.messages,
+        },
+      ],
+      'user_id'
+    );
+    const statuses = (await getKvValue<Record<string, 'OPEN' | 'RESOLVED'>>('support_conversation_statuses', {})) || {};
+    statuses[conv.userId] = conv.status;
+    await setKvValue('support_conversation_statuses', statuses);
+  } catch {
+    // Non-blocking sync
+  }
+}
+
+async function hydrateSupportConversationsFromSupabase(): Promise<void> {
+  if (!isSupabaseConfigured() || supportConversationsHydrated) return;
+  supportConversationsHydrated = true;
+  try {
+    const [rows, statuses] = await Promise.all([
+      supabaseSelect<any>('support_conversations', '?order=updated_at.desc&limit=200'),
+      getKvValue<Record<string, 'OPEN' | 'RESOLVED'>>('support_conversation_statuses', {}),
+    ]);
+    const statusMap = statuses || {};
+    for (const r of rows || []) {
+      const uid = String(r.user_id || '');
+      if (!uid) continue;
+      const convId = `conv-${uid}`;
+      if (supportConversations.has(convId)) continue;
+      const uRecord = Array.from(authUsers.values()).find((u) => u.id === uid);
+      supportConversations.set(convId, {
+        id: convId,
+        userId: uid,
+        userName: String(r.user_name_ar || uRecord?.nameAr || 'مستخدم'),
+        userEmail: String(r.user_email || uRecord?.email || ''),
+        userAvatarUrl: uRecord?.avatarUrl,
+        status: statusMap[uid] === 'RESOLVED' ? 'RESOLVED' : 'OPEN',
+        unreadForAdmin: Number(r.unread_admin || 0),
+        unreadForUser: Number(r.unread_user || 0),
+        updatedAt: Number(r.updated_at || Date.now()),
+        messages: Array.isArray(r.messages) ? r.messages : [],
+      });
+    }
+  } catch {
+    // Fallback to in-memory conversations
+  }
+}
+
 function getOrCreateUserConversation(user: AuthRecord): ServerConversation {
   const convId = `conv-${user.id}`;
   let conv = supportConversations.get(convId);
@@ -8914,24 +8975,77 @@ function getOrCreateUserConversation(user: AuthRecord): ServerConversation {
       ],
     };
     supportConversations.set(convId, conv);
+  } else {
+    // Keep display metadata fresh
+    conv.userName = user.nameAr || conv.userName;
+    conv.userEmail = user.email || conv.userEmail;
+    if (user.avatarUrl) conv.userAvatarUrl = user.avatarUrl;
   }
   return conv;
 }
 
-app.get('/api/support/my-conversation', requireAuth, (req, res) => {
+app.get('/api/support/my-conversation', requireAuth, async (req, res) => {
   const user: AuthRecord = (req as any).authUser;
+  await hydrateSupportConversationsFromSupabase();
   const conv = getOrCreateUserConversation(user);
-  conv.unreadForUser = 0;
+  const markRead = String(req.query.markRead || '') === '1';
+  if (markRead && conv.unreadForUser > 0) {
+    conv.unreadForUser = 0;
+    void persistSupportConversationToSupabase(conv);
+    broadcastSupportEvent(conv.userId, {
+      type: 'chat:read',
+      conversationId: conv.id,
+      readerRole: user.role,
+      unreadForUser: 0,
+      unreadForAdmin: conv.unreadForAdmin,
+    });
+  }
   res.json({ conversation: conv });
 });
 
-app.get('/api/support/admin/conversations', requireStaff, (_req, res) => {
-  const list = Array.from(supportConversations.values()).sort((a, b) => b.updatedAt - a.updatedAt);
-  res.json({ conversations: list });
+app.post('/api/support/read', requireAuth, async (req, res) => {
+  const user: AuthRecord = (req as any).authUser;
+  await hydrateSupportConversationsFromSupabase();
+  const conv = getOrCreateUserConversation(user);
+  conv.unreadForUser = 0;
+  void persistSupportConversationToSupabase(conv);
+  broadcastSupportEvent(conv.userId, {
+    type: 'chat:read',
+    conversationId: conv.id,
+    readerRole: user.role,
+    unreadForUser: 0,
+    unreadForAdmin: conv.unreadForAdmin,
+  });
+  res.json({ ok: true, conversation: conv });
 });
 
-app.post('/api/support/messages', requireAuth, (req, res) => {
+app.get('/api/support/admin/conversations', requireStaff, async (_req, res) => {
+  await hydrateSupportConversationsFromSupabase();
+  const list = Array.from(supportConversations.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+  const totalUnreadForAdmin = list.reduce((sum, c) => sum + Number(c.unreadForAdmin || 0), 0);
+  res.json({ conversations: list, totalUnreadForAdmin });
+});
+
+app.post('/api/support/admin/read', requireStaff, async (req, res) => {
+  await hydrateSupportConversationsFromSupabase();
   const user: AuthRecord = (req as any).authUser;
+  const conv = supportConversations.get(String(req.body?.conversationId || ''));
+  if (!conv) return res.status(404).json({ error: 'المحادثة غير موجودة.' });
+  conv.unreadForAdmin = 0;
+  void persistSupportConversationToSupabase(conv);
+  broadcastSupportEvent(conv.userId, {
+    type: 'chat:read',
+    conversationId: conv.id,
+    readerRole: user.role,
+    unreadForAdmin: 0,
+    unreadForUser: conv.unreadForUser,
+  });
+  res.json({ ok: true, conversation: conv });
+});
+
+app.post('/api/support/messages', requireAuth, async (req, res) => {
+  const user: AuthRecord = (req as any).authUser;
+  await hydrateSupportConversationsFromSupabase();
   const isStaff = user.role === 'ADMIN' || user.role === 'MODERATOR';
   const { conversationId, type, text, mediaDataUrl, audioDurationSec, adminDisplayName } = req.body;
 
@@ -8984,13 +9098,18 @@ app.post('/api/support/messages', requireAuth, (req, res) => {
 
   conv.messages.push(msg);
   conv.updatedAt = Date.now();
-  if (isStaff) {
+  const isStaffReplyingToCustomer = isStaff && conv.userId !== user.id;
+  if (isStaffReplyingToCustomer) {
     conv.unreadForUser += 1;
+    conv.unreadForAdmin = 0;
+  } else if (isStaff) {
     conv.unreadForAdmin = 0;
   } else {
     conv.unreadForAdmin += 1;
     conv.status = 'OPEN';
   }
+
+  void persistSupportConversationToSupabase(conv);
 
   broadcastSupportEvent(conv.userId, {
     type: 'chat:message',
@@ -8999,28 +9118,60 @@ app.post('/api/support/messages', requireAuth, (req, res) => {
     conversation: conv,
   });
 
+  // Real-time background notification + Web Push so replies alert even when drawer/tab is closed
+  const previewText =
+    cleanText || (msgType === 'audio' ? 'رسالة صوتية جديدة' : 'مرفق صورة جديد');
+  if (isStaffReplyingToCustomer) {
+    void pushAccountNotificationToDb(
+      conv.userId,
+      'support',
+      `رد جديد من الدعم الفني (${msg.senderName})`,
+      previewText.slice(0, 140),
+      { tag: `support-reply-${msg.id}`, skipWebPush: false }
+    );
+  } else if (!isStaff) {
+    const staffIds = Array.from(authUsers.values())
+      .filter((u) => u.role === 'ADMIN' || u.role === 'MODERATOR')
+      .map((u) => u.id);
+    if (staffIds.length > 0) {
+      void sendWebPushToUserIds(staffIds, {
+        title: `رسالة دعم فني من ${conv.userName}`,
+        body: previewText.slice(0, 140),
+        tag: `support-user-${msg.id}`,
+      });
+    }
+  }
+
   res.json({ message: msg, conversation: conv });
 });
 
-app.post('/api/support/admin/status', requireStaff, (req, res) => {
+app.post('/api/support/admin/status', requireStaff, async (req, res) => {
+  await hydrateSupportConversationsFromSupabase();
   const { conversationId, status } = req.body;
   const conv = supportConversations.get(String(conversationId));
   if (!conv) return res.status(404).json({ error: 'المحادثة غير موجودة.' });
-  conv.status = status === 'RESOLVED' ? 'RESOLVED' : 'OPEN';
+  conv.status = status === 'RESOLVED' || status === 'CLOSED' ? 'RESOLVED' : 'OPEN';
   conv.unreadForAdmin = 0;
+  conv.updatedAt = Date.now();
+  void persistSupportConversationToSupabase(conv);
   broadcastSupportEvent(conv.userId, {
     type: 'chat:status',
     conversationId: conv.id,
     status: conv.status,
+    conversation: conv,
   });
   res.json({ conversation: conv });
 });
 
-app.delete('/api/support/admin/:conversationId', requireAdmin, (req, res) => {
+app.delete('/api/support/admin/:conversationId', requireAdmin, async (req, res) => {
+  await hydrateSupportConversationsFromSupabase();
   const id = String(req.params.conversationId);
   const conv = supportConversations.get(id);
   if (conv) {
     supportConversations.delete(id);
+    if (isSupabaseConfigured()) {
+      void supabaseDelete('support_conversations', `?user_id=eq.${encodeURIComponent(conv.userId)}`);
+    }
     broadcastSupportEvent(conv.userId, { type: 'chat:deleted', conversationId: id });
   }
   res.json({ ok: true });
@@ -9241,6 +9392,21 @@ async function startServer() {
         return;
       }
       supportWsClients.set(ws, { userId: user.id, role: user.role });
+      try {
+        ws.send(JSON.stringify({ type: 'ws:ready', userId: user.id, role: user.role, ts: Date.now() }));
+      } catch {
+        // Ignore send errors on closing socket
+      }
+      ws.on('message', (rawData) => {
+        try {
+          const parsed = JSON.parse(String(rawData || '{}'));
+          if (parsed?.type === 'ping') {
+            ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+          }
+        } catch {
+          // Ignore malformed client frames
+        }
+      });
       ws.on('close', () => {
         supportWsClients.delete(ws);
       });
