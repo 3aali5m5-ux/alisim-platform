@@ -4870,15 +4870,32 @@ Deno.serve(async (req: Request) => {
     // ------------------------------------------------------------------------
     // 8. SUPPORT CHAT & TRANSLATE & PUSH
     // ------------------------------------------------------------------------
+    const mergeEdgeMessages = (baseList: any[] | undefined, extraList: any[] | undefined) => {
+      const byId = new Map<string, any>();
+      for (const m of baseList || []) {
+        if (m && m.id) byId.set(String(m.id), m);
+      }
+      for (const m of extraList || []) {
+        if (m && m.id) byId.set(String(m.id), m);
+      }
+      return Array.from(byId.values()).sort((a, b) => Number(a.createdAt || 0) - Number(b.createdAt || 0));
+    };
+
     if (method === "GET" && path === "/api/support/my-conversation") {
       const user = await getAuthUser(req, supabase);
       if (!user) return jsonResponse({ error: "يرجى تسجيل الدخول أولاً." }, 401);
       const markRead = url.searchParams.get("markRead") === "1";
-      const [{ data: conv }, statusMap] = await Promise.all([
+      const [{ data: conv }, statusMap, banMap] = await Promise.all([
         supabase.from("support_conversations").select("*").eq("user_id", user.id).maybeSingle(),
         getKvValue<Record<string, "OPEN" | "RESOLVED">>(supabase, "support_conversation_statuses", {}),
+        getKvValue<Record<string, { banned: boolean; reason?: string; bannedAt?: number }>>(
+          supabase,
+          "support_chat_banned_users",
+          {}
+        ),
       ]);
       const currentStatus = statusMap?.[user.id] === "RESOLVED" ? "RESOLVED" : "OPEN";
+      const banRec = banMap?.[user.id];
       if (conv && markRead && Number(conv.unread_user || 0) > 0) {
         await supabase.from("support_conversations").update({ unread_user: 0 }).eq("user_id", user.id);
       }
@@ -4890,10 +4907,12 @@ Deno.serve(async (req: Request) => {
             userEmail: user.email,
             userAvatarUrl: user.avatar_url || undefined,
             status: currentStatus,
+            chatBanned: Boolean(banRec?.banned),
+            chatBanReason: banRec?.reason || undefined,
             unreadForAdmin: Number(conv.unread_admin || 0),
             unreadForUser: markRead ? 0 : Number(conv.unread_user || 0),
             updatedAt: Number(conv.updated_at || Date.now()),
-            messages: Array.isArray(conv.messages) ? conv.messages : [],
+            messages: mergeEdgeMessages(Array.isArray(conv.messages) ? conv.messages : [], []),
           }
         : {
             id: `conv-${user.id}`,
@@ -4902,12 +4921,14 @@ Deno.serve(async (req: Request) => {
             userEmail: user.email,
             userAvatarUrl: user.avatar_url || undefined,
             status: "OPEN",
+            chatBanned: Boolean(banRec?.banned),
+            chatBanReason: banRec?.reason || undefined,
             unreadForAdmin: 0,
             unreadForUser: 0,
             updatedAt: Date.now(),
             messages: [
               {
-                id: "msg-welcome",
+                id: `msg-welcome-${user.id}`,
                 conversationId: `conv-${user.id}`,
                 senderId: "usr-admin-1",
                 senderName: "الإدارة العليا — AliSMS",
@@ -4933,21 +4954,31 @@ Deno.serve(async (req: Request) => {
       if (!user || (user.role !== "ADMIN" && user.role !== "MODERATOR")) {
         return jsonResponse({ error: "صلاحيات غير كافية." }, 403);
       }
-      const [{ data: rows }, statusMap] = await Promise.all([
+      const [{ data: rows }, statusMap, banMap] = await Promise.all([
         supabase.from("support_conversations").select("*").order("updated_at", { ascending: false }).limit(200),
         getKvValue<Record<string, "OPEN" | "RESOLVED">>(supabase, "support_conversation_statuses", {}),
+        getKvValue<Record<string, { banned: boolean; reason?: string; bannedAt?: number }>>(
+          supabase,
+          "support_chat_banned_users",
+          {}
+        ),
       ]);
-      const conversations = (rows || []).map((r: any) => ({
-        id: `conv-${r.user_id}`,
-        userId: r.user_id,
-        userName: r.user_name_ar || "مستخدم",
-        userEmail: r.user_email || "",
-        status: statusMap?.[String(r.user_id)] === "RESOLVED" ? "RESOLVED" : "OPEN",
-        unreadForAdmin: Number(r.unread_admin || 0),
-        unreadForUser: Number(r.unread_user || 0),
-        updatedAt: Number(r.updated_at || Date.now()),
-        messages: Array.isArray(r.messages) ? r.messages : [],
-      }));
+      const conversations = (rows || []).map((r: any) => {
+        const banRec = banMap?.[String(r.user_id)];
+        return {
+          id: `conv-${r.user_id}`,
+          userId: r.user_id,
+          userName: r.user_name_ar || "مستخدم",
+          userEmail: r.user_email || "",
+          status: statusMap?.[String(r.user_id)] === "RESOLVED" ? "RESOLVED" : "OPEN",
+          chatBanned: Boolean(banRec?.banned),
+          chatBanReason: banRec?.reason || undefined,
+          unreadForAdmin: Number(r.unread_admin || 0),
+          unreadForUser: Number(r.unread_user || 0),
+          updatedAt: Number(r.updated_at || Date.now()),
+          messages: mergeEdgeMessages(Array.isArray(r.messages) ? r.messages : [], []),
+        };
+      });
       const totalUnreadForAdmin = conversations.reduce((sum: number, c: any) => sum + Number(c.unreadForAdmin || 0), 0);
       return jsonResponse({ conversations, totalUnreadForAdmin });
     }
@@ -4961,6 +4992,44 @@ Deno.serve(async (req: Request) => {
       if (!targetUserId) return jsonResponse({ error: "المحادثة غير موجودة." }, 400);
       await supabase.from("support_conversations").update({ unread_admin: 0 }).eq("user_id", targetUserId);
       return jsonResponse({ ok: true });
+    }
+
+    if (method === "POST" && path === "/api/support/admin/ban") {
+      const admin = await getAuthUser(req, supabase);
+      if (!admin || admin.role !== "ADMIN") {
+        return jsonResponse({ error: "يتطلب صلاحية المدير العام." }, 403);
+      }
+      const targetUserId = String(body?.userId || String(body?.conversationId || "").replace(/^conv-/, "")).trim();
+      if (!targetUserId) return jsonResponse({ error: "معرّف المستخدم مطلوب." }, 400);
+      const banned = Boolean(body?.banned);
+      const reason = typeof body?.reason === "string" ? body.reason.trim().slice(0, 240) || undefined : undefined;
+      const banMap =
+        (await getKvValue<Record<string, { banned: boolean; reason?: string; bannedAt: number; bannedBy?: string }>>(
+          supabase,
+          "support_chat_banned_users",
+          {}
+        )) || {};
+      banMap[targetUserId] = {
+        banned,
+        reason: banned ? reason : undefined,
+        bannedAt: Date.now(),
+        bannedBy: admin.name_ar,
+      };
+      await setKvValue(supabase, "support_chat_banned_users", banMap);
+      await supabase.from("support_conversations").update({ unread_admin: 0, updated_at: Date.now() }).eq("user_id", targetUserId);
+      await pushAccountNotificationToDb(
+        supabase,
+        targetUserId,
+        "support",
+        banned ? "تم حظرك من محادثة الدعم الفني" : "تم رفع الحظر عن محادثة الدعم الفني",
+        banned
+          ? reason
+            ? `تم تقييد إرسال الرسائل في الدعم الفني. السبب: ${reason}`
+            : "تم تقييد إرسال الرسائل في الدعم الفني من قِبل الإدارة."
+          : "يمكنك الآن التواصل مع فريق الدعم الفني المباشر مجدداً.",
+        { tag: `support-ban-${targetUserId}-${Date.now()}` }
+      ).catch(() => {});
+      return jsonResponse({ ok: true, chatBanned: banned, chatBanReason: banned ? reason : undefined });
     }
 
     if (method === "POST" && path === "/api/support/admin/status") {
@@ -5006,9 +5075,41 @@ Deno.serve(async (req: Request) => {
       const user = await getAuthUser(req, supabase);
       if (!user) return jsonResponse({ error: "يرجى تسجيل الدخول أولاً." }, 401);
       const isStaff = user.role === "ADMIN" || user.role === "MODERATOR";
+
+      // Enforce chat ban for non-staff users
+      if (!isStaff) {
+        const banMap =
+          (await getKvValue<Record<string, { banned: boolean; reason?: string }>>(
+            supabase,
+            "support_chat_banned_users",
+            {}
+          )) || {};
+        const banRec = banMap[user.id];
+        if (banRec?.banned) {
+          return jsonResponse(
+            {
+              error: banRec.reason
+                ? `تم حظرك من المحادثة في الدعم الفني. السبب: ${banRec.reason}`
+                : "تم حظرك من المحادثة في الدعم الفني من قِبل الإدارة.",
+              chatBanned: true,
+              chatBanReason: banRec.reason,
+            },
+            403
+          );
+        }
+      }
+
       const targetUserId = isStaff && body?.conversationId ? String(body.conversationId).replace(/^conv-/, "") : user.id;
-      const { data: existing } = await supabase.from("support_conversations").select("*").eq("user_id", targetUserId).maybeSingle();
-      const messages: any[] = Array.isArray(existing?.messages) ? existing.messages : [];
+      const [{ data: existing }, banMap, statusMap] = await Promise.all([
+        supabase.from("support_conversations").select("*").eq("user_id", targetUserId).maybeSingle(),
+        getKvValue<Record<string, { banned: boolean; reason?: string }>>(
+          supabase,
+          "support_chat_banned_users",
+          {}
+        ),
+        getKvValue<Record<string, "OPEN" | "RESOLVED">>(supabase, "support_conversation_statuses", {}),
+      ]);
+      const existingMessages: any[] = Array.isArray(existing?.messages) ? existing.messages : [];
       const cleanText = typeof body?.text === "string" ? body.text.trim().slice(0, 2000) : "";
       const msgType = body?.type === "image" || body?.type === "audio" ? body.type : "text";
       if (msgType === "text" && !cleanText) {
@@ -5033,7 +5134,7 @@ Deno.serve(async (req: Request) => {
         audioDurationSec: typeof body?.audioDurationSec === "number" ? body.audioDurationSec : undefined,
         createdAt: Date.now(),
       };
-      messages.push(msg);
+      const messages = mergeEdgeMessages(existingMessages, [msg]);
       const now = Date.now();
       const isStaffReplyingToCustomer = isStaff && targetUserId !== user.id;
       const nextUnreadAdmin = isStaffReplyingToCustomer
@@ -5056,13 +5157,11 @@ Deno.serve(async (req: Request) => {
         },
         { onConflict: "user_id" }
       );
-      if (!isStaff) {
-        const statusMap =
-          (await getKvValue<Record<string, "OPEN" | "RESOLVED">>(supabase, "support_conversation_statuses", {})) || {};
-        if (statusMap[targetUserId] === "RESOLVED") {
-          statusMap[targetUserId] = "OPEN";
-          await setKvValue(supabase, "support_conversation_statuses", statusMap);
-        }
+      let convStatus: "OPEN" | "RESOLVED" = statusMap?.[targetUserId] === "RESOLVED" ? "RESOLVED" : "OPEN";
+      if (!isStaff && convStatus === "RESOLVED") {
+        convStatus = "OPEN";
+        const nextStatusMap = { ...(statusMap || {}), [targetUserId]: "OPEN" as const };
+        await setKvValue(supabase, "support_conversation_statuses", nextStatusMap);
       }
       const previewText = cleanText || (msgType === "audio" ? "رسالة صوتية جديدة" : "مرفق صورة جديد");
       if (isStaffReplyingToCustomer) {
@@ -5088,6 +5187,7 @@ Deno.serve(async (req: Request) => {
           }).catch(() => {});
         }
       }
+      const banRec = banMap?.[targetUserId];
       return jsonResponse({
         message: msg,
         conversation: {
@@ -5095,7 +5195,9 @@ Deno.serve(async (req: Request) => {
           userId: targetUserId,
           userName: existing?.user_name_ar || user.name_ar,
           userEmail: existing?.user_email || user.email,
-          status: "OPEN",
+          status: convStatus,
+          chatBanned: Boolean(banRec?.banned),
+          chatBanReason: banRec?.reason || undefined,
           unreadForAdmin: nextUnreadAdmin,
           unreadForUser: nextUnreadUser,
           updatedAt: now,

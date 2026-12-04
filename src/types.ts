@@ -365,6 +365,8 @@ export interface SupportConversation {
   userEmail: string;
   userAvatarUrl?: string;
   status: 'OPEN' | 'RESOLVED';
+  chatBanned?: boolean;
+  chatBanReason?: string;
   unreadForAdmin: number;
   unreadForUser: number;
   updatedAt: number;

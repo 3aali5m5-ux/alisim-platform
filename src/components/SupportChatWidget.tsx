@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
+  Ban,
   CheckCheck,
   CheckCircle2,
   Headphones,
@@ -41,11 +42,53 @@ interface SupportChatWidgetProps {
   onNewCustomerMessage?: (conv: SupportConversation, msg: SupportChatMessage) => void;
 }
 
-type AdminFilterTab = 'all' | 'unread' | 'open' | 'resolved';
+type AdminFilterTab = 'all' | 'unread' | 'open' | 'resolved' | 'banned';
 
-const EMOJI_LIST = [
-  '😊', '🙏', '👍', '❤️', '🔥', '✅', '⚡', '🎉',
-  '📞', '💬', '💳', '🔒', '❓', '⏳', '👋', '🤝',
+const EMOJI_CATEGORIES: { id: string; label: string; icon: string; emojis: string[] }[] = [
+  {
+    id: 'faces',
+    label: 'الوجوه',
+    icon: '😊',
+    emojis: [
+      '😀', '😃', '😄', '😁', '😊', '🙂', '😉', '😍',
+      '🥰', '😘', '😋', '😎', '🤩', '🥳', '😇', '🤗',
+      '😂', '🤣', '😅', '😆', '🤔', '🤨', '😐', '😮',
+      '😲', '🥺', '😢', '😭', '😤', '😠', '🤯', '😴',
+    ],
+  },
+  {
+    id: 'hands',
+    label: 'القلوب والأيدي',
+    icon: '❤️',
+    emojis: [
+      '👍', '👎', '👏', '🙌', '🤝', '🙏', '👌', '✌️',
+      '🤞', '💪', '👋', '🫶', '🫡', '✍️', '☝️', '👇',
+      '❤️', '🧡', '💛', '💚', '💙', '💜', '🤍', '🖤',
+      '💖', '💝', '💔', '💯', '✨', '🔥', '🌟', '🎉',
+    ],
+  },
+  {
+    id: 'support',
+    label: 'الدعم والمال',
+    icon: '💳',
+    emojis: [
+      '📞', '📱', '💬', '📧', '📩', '📎', '📷', '🎙️',
+      '💳', '💰', '💵', '💸', '💎', '🧾', '🎁', '🏆',
+      '✅', '☑️', '❌', '⚠️', '❓', '❗', '⏳', '⌛',
+      '🔒', '🔓', '🔑', '⚡', '🚀', '🔔', '🛠️', '⚙️',
+    ],
+  },
+  {
+    id: 'symbols',
+    label: 'رموز وأعلام',
+    icon: '🌍',
+    emojis: [
+      '🌍', '🌐', '📡', '📶', '🛰️', '🛡️', '📌', '📍',
+      '📝', '📋', '🔍', '🔎', '⏰', '📅', '🎯', '💡',
+      '🇸🇾', '🇹🇷', '🇸🇦', '🇦🇪', '🇪🇬', '🇯🇴', '🇮🇶', '🇱🇧',
+      '🇶🇦', '🇰🇼', '🇴🇲', '🇲🇦', '🇺🇸', '🇬🇧', '🇩🇪', '🇫🇷',
+    ],
+  },
 ];
 
 const QUICK_REPLIES = [
@@ -72,14 +115,21 @@ const QUICK_REPLIES = [
 ];
 
 function dedupeMessages(messages: SupportChatMessage[]): SupportChatMessage[] {
-  const seen = new Set<string>();
-  const out: SupportChatMessage[] = [];
+  const byId = new Map<string, SupportChatMessage>();
   for (const m of messages) {
-    if (!m?.id || seen.has(m.id)) continue;
-    seen.add(m.id);
-    out.push(m);
+    if (!m?.id) continue;
+    byId.set(m.id, m);
   }
-  return out;
+  return Array.from(byId.values()).sort(
+    (a, b) => Number(a.createdAt || 0) - Number(b.createdAt || 0)
+  );
+}
+
+function mergeMessages(
+  baseList: SupportChatMessage[] | undefined,
+  extraList: SupportChatMessage[] | undefined
+): SupportChatMessage[] {
+  return dedupeMessages([...(baseList || []), ...(extraList || [])]);
 }
 
 function formatMessageTime(ts: number, lang: AppLanguage): string {
@@ -130,13 +180,17 @@ export const SupportChatWidget: React.FC<SupportChatWidgetProps> = ({
   const [adminFilter, setAdminFilter] = useState<AdminFilterTab>('all');
   const [mobileShowThread, setMobileShowThread] = useState<boolean>(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmBanId, setConfirmBanId] = useState<string | null>(null);
+  const [banReasonInput, setBanReasonInput] = useState<string>('');
   const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
+  const [updatingBanId, setUpdatingBanId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [showQuickReplies, setShowQuickReplies] = useState<boolean>(false);
 
   // Shared composer & realtime state
   const [inputText, setInputText] = useState<string>('');
   const [showEmojis, setShowEmojis] = useState<boolean>(false);
+  const [activeEmojiCat, setActiveEmojiCat] = useState<string>('faces');
   const [sending, setSending] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
   const [wsConnected, setWsConnected] = useState<boolean>(false);
@@ -420,18 +474,21 @@ export const SupportChatWidget: React.FC<SupportChatWidgetProps> = ({
             if (isStaff) {
               setAdminConversations((prev) => {
                 const idx = prev.findIndex((c) => c.id === payload.conversationId);
+                const existingLocal = idx >= 0 ? prev[idx] : undefined;
                 let updatedConv: SupportConversation;
                 if (incomingConv) {
                   updatedConv = {
                     ...incomingConv,
-                    messages: dedupeMessages(incomingConv.messages || [incomingMsg]),
+                    messages: mergeMessages(existingLocal?.messages, [
+                      ...(incomingConv.messages || []),
+                      incomingMsg,
+                    ]),
                   };
-                } else if (idx >= 0) {
-                  const base = prev[idx];
+                } else if (existingLocal) {
                   updatedConv = {
-                    ...base,
+                    ...existingLocal,
                     updatedAt: incomingMsg.createdAt || Date.now(),
-                    messages: dedupeMessages([...base.messages, incomingMsg]),
+                    messages: mergeMessages(existingLocal.messages, [incomingMsg]),
                   };
                 } else {
                   return prev;
@@ -461,7 +518,10 @@ export const SupportChatWidget: React.FC<SupportChatWidgetProps> = ({
               setConversation((prev) => {
                 const base = incomingConv || prev;
                 if (!base) return prev;
-                const mergedMessages = dedupeMessages([...(base.messages || []), incomingMsg]);
+                const mergedMessages = mergeMessages(prev?.messages, [
+                  ...(incomingConv?.messages || []),
+                  incomingMsg,
+                ]);
                 const nextUnread =
                   isOpenRef.current
                     ? 0
@@ -527,6 +587,30 @@ export const SupportChatWidget: React.FC<SupportChatWidgetProps> = ({
                         typeof payload.unreadForUser === 'number'
                           ? payload.unreadForUser
                           : prev.unreadForUser,
+                    }
+                  : prev
+              );
+            }
+          } else if (payload.type === 'chat:ban' && payload.conversationId) {
+            if (isStaff) {
+              setAdminConversations((prev) =>
+                prev.map((c) =>
+                  c.id === payload.conversationId
+                    ? {
+                        ...c,
+                        chatBanned: Boolean(payload.chatBanned),
+                        chatBanReason: payload.chatBanReason || undefined,
+                      }
+                    : c
+                )
+              );
+            } else {
+              setConversation((prev) =>
+                prev && prev.id === payload.conversationId
+                  ? {
+                      ...prev,
+                      chatBanned: Boolean(payload.chatBanned),
+                      chatBanReason: payload.chatBanReason || undefined,
                     }
                   : prev
               );
@@ -647,6 +731,17 @@ export const SupportChatWidget: React.FC<SupportChatWidgetProps> = ({
       });
       const data = await res.json();
       if (!res.ok) {
+        if (data?.chatBanned) {
+          setConversation((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  chatBanned: true,
+                  chatBanReason: data.chatBanReason || prev.chatBanReason,
+                }
+              : prev
+          );
+        }
         setErrorMsg(data.error || 'تعذر إرسال الرسالة.');
         return;
       }
@@ -656,18 +751,23 @@ export const SupportChatWidget: React.FC<SupportChatWidgetProps> = ({
       }
 
       if (data.conversation) {
-        const updatedConv: SupportConversation = {
-          ...data.conversation,
-          messages: dedupeMessages(data.conversation.messages || []),
-        };
+        const incomingConv: SupportConversation = data.conversation;
         if (isStaff) {
-          setAdminConversations((prev) =>
-            [updatedConv, ...prev.filter((c) => c.id !== updatedConv.id)].sort(
+          setAdminConversations((prev) => {
+            const existingLocal = prev.find((c) => c.id === incomingConv.id);
+            const mergedConv: SupportConversation = {
+              ...incomingConv,
+              messages: mergeMessages(existingLocal?.messages, incomingConv.messages),
+            };
+            return [mergedConv, ...prev.filter((c) => c.id !== mergedConv.id)].sort(
               (a, b) => b.updatedAt - a.updatedAt
-            )
-          );
+            );
+          });
         } else {
-          setConversation(updatedConv);
+          setConversation((prev) => ({
+            ...incomingConv,
+            messages: mergeMessages(prev?.messages, incomingConv.messages),
+          }));
         }
       }
 
@@ -833,16 +933,65 @@ export const SupportChatWidget: React.FC<SupportChatWidgetProps> = ({
     }
   };
 
+  const handleToggleChatBan = async (
+    conv: SupportConversation,
+    banned: boolean,
+    reason?: string
+  ) => {
+    if (!authToken || !isAdmin) return;
+    setUpdatingBanId(conv.id);
+    setErrorMsg(null);
+    try {
+      const res = await fetch('/api/support/admin/ban', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          conversationId: conv.id,
+          userId: conv.userId,
+          banned,
+          reason: banned ? (reason || '').trim() || undefined : undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setErrorMsg(data.error || 'تعذر تحديث حالة الحظر.');
+        return;
+      }
+      setAdminConversations((prev) =>
+        prev.map((c) =>
+          c.id === conv.id
+            ? {
+                ...c,
+                chatBanned: Boolean(data.chatBanned),
+                chatBanReason: data.chatBanReason || undefined,
+              }
+            : c
+        )
+      );
+      setConfirmBanId(null);
+      setBanReasonInput('');
+    } catch {
+      setErrorMsg('تعذر تحديث حالة الحظر.');
+    } finally {
+      setUpdatingBanId(null);
+    }
+  };
+
   // Filtered conversations & counts for Admin Desk
   const adminCounts = useMemo(() => {
     let unread = 0;
     let open = 0;
     let resolved = 0;
+    let banned = 0;
     let totalUnreadMsgs = 0;
     for (const c of adminConversations) {
       if (c.unreadForAdmin > 0) unread += 1;
       if (c.status === 'RESOLVED') resolved += 1;
       else open += 1;
+      if (c.chatBanned) banned += 1;
       totalUnreadMsgs += Number(c.unreadForAdmin || 0);
     }
     return {
@@ -850,6 +999,7 @@ export const SupportChatWidget: React.FC<SupportChatWidgetProps> = ({
       unread,
       open,
       resolved,
+      banned,
       totalUnreadMsgs,
     };
   }, [adminConversations]);
@@ -860,6 +1010,7 @@ export const SupportChatWidget: React.FC<SupportChatWidgetProps> = ({
       if (adminFilter === 'unread' && c.unreadForAdmin <= 0) return false;
       if (adminFilter === 'open' && c.status === 'RESOLVED') return false;
       if (adminFilter === 'resolved' && c.status !== 'RESOLVED') return false;
+      if (adminFilter === 'banned' && !c.chatBanned) return false;
       if (!q) return true;
       const hay = [
         c.userName,
@@ -994,19 +1145,43 @@ export const SupportChatWidget: React.FC<SupportChatWidgetProps> = ({
         </div>
       )}
 
-      {/* Emoji Picker */}
+      {/* Categorized Rich Emoji Picker (128 Emojis) */}
       {showEmojis && !disabled && (
-        <div className="px-3 py-2 bg-[#0A0F1C] border-t border-white/10 grid grid-cols-8 gap-1">
-          {EMOJI_LIST.map((em) => (
-            <button
-              key={em}
-              type="button"
-              onClick={() => setInputText((prev) => prev + em)}
-              className="h-8 rounded-lg hover:bg-white/10 text-base flex items-center justify-center cursor-pointer"
-            >
-              {em}
-            </button>
-          ))}
+        <div className="bg-[#0A0F1C] border-t border-white/10">
+          <div className="px-2.5 pt-2 pb-1.5 flex items-center gap-1 border-b border-white/10 overflow-x-auto">
+            {EMOJI_CATEGORIES.map((cat) => {
+              const active = activeEmojiCat === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setActiveEmojiCat(cat.id)}
+                  className={`px-2 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-indigo-600 text-white btn-solid-white'
+                      : 'bg-white/5 text-slate-300 hover:bg-white/10'
+                  }`}
+                >
+                  <span>{cat.icon}</span>
+                  <span>{cat.label}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="px-2.5 py-2 grid grid-cols-8 gap-1 max-h-36 overflow-y-auto">
+            {(
+              EMOJI_CATEGORIES.find((c) => c.id === activeEmojiCat) || EMOJI_CATEGORIES[0]
+            ).emojis.map((em) => (
+              <button
+                key={em}
+                type="button"
+                onClick={() => setInputText((prev) => prev + em)}
+                className="h-8 rounded-lg hover:bg-white/10 active:scale-90 text-base flex items-center justify-center transition-transform cursor-pointer"
+              >
+                {em}
+              </button>
+            ))}
+          </div>
         </div>
       )}
 
@@ -1206,13 +1381,14 @@ export const SupportChatWidget: React.FC<SupportChatWidgetProps> = ({
                   />
                 </div>
 
-                <div className="sms-sort-tabs grid grid-cols-4 gap-1 p-1 rounded-xl bg-[#060911] border border-white/10">
+                <div className="sms-sort-tabs grid grid-cols-5 gap-1 p-1 rounded-xl bg-[#060911] border border-white/10">
                   {(
                     [
                       { id: 'all', label: 'الكل', count: adminCounts.all },
                       { id: 'unread', label: 'جديد', count: adminCounts.unread },
                       { id: 'open', label: 'مفتوح', count: adminCounts.open },
                       { id: 'resolved', label: 'مغلق', count: adminCounts.resolved },
+                      { id: 'banned', label: 'محظور', count: adminCounts.banned },
                     ] as const
                   ).map((tab) => {
                     const active = adminFilter === tab.id;
@@ -1221,14 +1397,16 @@ export const SupportChatWidget: React.FC<SupportChatWidgetProps> = ({
                         key={tab.id}
                         type="button"
                         onClick={() => setAdminFilter(tab.id)}
-                        className={`py-1 px-1 rounded-lg text-[10px] font-extrabold transition-colors cursor-pointer flex items-center justify-center gap-0.5 ${
+                        className={`py-1 px-0.5 rounded-lg text-[9.5px] font-extrabold transition-colors cursor-pointer flex flex-col items-center justify-center leading-tight ${
                           active
                             ? 'sms-sort-tab-active bg-indigo-600 text-white btn-solid-white'
                             : 'sms-sort-tab-idle text-slate-400 hover:text-white'
                         }`}
                       >
                         <span>{tab.label}</span>
-                        <span className="font-mono tabular-nums opacity-85">({tab.count})</span>
+                        <span className="font-mono tabular-nums text-[9px] opacity-85">
+                          {tab.count}
+                        </span>
                       </button>
                     );
                   })}
@@ -1298,15 +1476,23 @@ export const SupportChatWidget: React.FC<SupportChatWidgetProps> = ({
                           </p>
 
                           <div className="flex items-center justify-between gap-1 mt-1.5">
-                            <span
-                              className={`text-[9px] font-bold px-1.5 py-0.5 rounded border ${
-                                conv.status === 'RESOLVED'
-                                  ? 'bg-emerald-500/15 border-emerald-400/30 text-emerald-300'
-                                  : 'bg-cyan-500/15 border-cyan-400/30 text-cyan-300'
-                              }`}
-                            >
-                              {conv.status === 'RESOLVED' ? 'تم الحل' : 'مفتوحة'}
-                            </span>
+                            <div className="flex items-center gap-1 flex-wrap">
+                              <span
+                                className={`text-[9px] font-bold px-1.5 py-0.5 rounded border ${
+                                  conv.status === 'RESOLVED'
+                                    ? 'bg-emerald-500/15 border-emerald-400/30 text-emerald-300'
+                                    : 'bg-cyan-500/15 border-cyan-400/30 text-cyan-300'
+                                }`}
+                              >
+                                {conv.status === 'RESOLVED' ? 'تم الحل' : 'مفتوحة'}
+                              </span>
+                              {conv.chatBanned && (
+                                <span className="text-[9px] font-black px-1.5 py-0.5 rounded border bg-rose-500/15 border-rose-400/40 text-rose-300 flex items-center gap-0.5">
+                                  <Ban className="w-2.5 h-2.5" />
+                                  <span>محظور</span>
+                                </span>
+                              )}
+                            </div>
 
                             {hasUnread && (
                               <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-amber-400 text-slate-950 font-mono tabular-nums text-[10px] font-black flex items-center justify-center">
@@ -1350,7 +1536,7 @@ export const SupportChatWidget: React.FC<SupportChatWidgetProps> = ({
                         <ArrowRight className="w-4 h-4" />
                       </button>
                       <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="text-xs font-black text-white truncate">
                             {activeAdminConv.userName}
                           </span>
@@ -1363,6 +1549,12 @@ export const SupportChatWidget: React.FC<SupportChatWidgetProps> = ({
                           >
                             {activeAdminConv.status === 'RESOLVED' ? 'مغلقة' : 'مفتوحة'}
                           </span>
+                          {activeAdminConv.chatBanned && (
+                            <span className="text-[9px] font-black px-1.5 py-0.5 rounded border bg-rose-500/20 border-rose-400/45 text-rose-300 shrink-0 flex items-center gap-0.5">
+                              <Ban className="w-2.5 h-2.5" />
+                              <span>محظور من المحادثة</span>
+                            </span>
+                          )}
                         </div>
                         <p className="text-[10px] text-slate-400 truncate font-mono" dir="ltr">
                           {activeAdminConv.userEmail || activeAdminConv.userId}
@@ -1408,6 +1600,45 @@ export const SupportChatWidget: React.FC<SupportChatWidgetProps> = ({
                         <span>{activeAdminConv.status === 'RESOLVED' ? 'إعادة فتح' : 'إغلاق'}</span>
                       </button>
 
+                      {/* Admin Chat Ban / Unban Button */}
+                      {isAdmin &&
+                        (activeAdminConv.chatBanned ? (
+                          <button
+                            type="button"
+                            disabled={updatingBanId === activeAdminConv.id}
+                            onClick={() => void handleToggleChatBan(activeAdminConv, false)}
+                            className="px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/45 text-[10px] font-extrabold text-amber-300 flex items-center gap-1 cursor-pointer transition-colors"
+                            title="رفع الحظر عن المستخدم في المحادثة"
+                          >
+                            {updatingBanId === activeAdminConv.id ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <ShieldCheck className="w-3 h-3" />
+                            )}
+                            <span>فك الحظر</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmDeleteId(null);
+                              setConfirmBanId((curr) =>
+                                curr === activeAdminConv.id ? null : activeAdminConv.id
+                              );
+                              setBanReasonInput('');
+                            }}
+                            className={`px-2 py-1 rounded-lg border text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors ${
+                              confirmBanId === activeAdminConv.id
+                                ? 'bg-rose-600 border-rose-500 text-white btn-solid-white'
+                                : 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-400/35 text-rose-300'
+                            }`}
+                            title="حظر المستخدم من إرسال رسائل في الدعم الفني"
+                          >
+                            <Ban className="w-3 h-3" />
+                            <span>حظر</span>
+                          </button>
+                        ))}
+
                       {isAdmin &&
                         (confirmDeleteId === activeAdminConv.id ? (
                           <div className="flex items-center gap-1">
@@ -1430,7 +1661,10 @@ export const SupportChatWidget: React.FC<SupportChatWidgetProps> = ({
                         ) : (
                           <button
                             type="button"
-                            onClick={() => setConfirmDeleteId(activeAdminConv.id)}
+                            onClick={() => {
+                              setConfirmBanId(null);
+                              setConfirmDeleteId(activeAdminConv.id);
+                            }}
                             className="p-1.5 rounded-lg bg-white/5 hover:bg-rose-500/20 border border-white/10 text-slate-400 hover:text-rose-400 cursor-pointer"
                             title="حذف المحادثة نهائياً"
                           >
@@ -1439,6 +1673,56 @@ export const SupportChatWidget: React.FC<SupportChatWidgetProps> = ({
                         ))}
                     </div>
                   </div>
+
+                  {/* Inline Ban Confirmation Panel (Admin) */}
+                  {isAdmin && confirmBanId === activeAdminConv.id && !activeAdminConv.chatBanned && (
+                    <div className="px-3 py-2.5 bg-rose-500/15 border-b border-rose-400/35 flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+                      <input
+                        type="text"
+                        value={banReasonInput}
+                        onChange={(e) => setBanReasonInput(e.target.value)}
+                        placeholder="سبب الحظر (اختياري، مثلاً: رسائل مزعجة أو مخالفة)..."
+                        className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#060911] border border-rose-400/35 text-[11px] text-white focus:outline-none focus:border-rose-400"
+                      />
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={updatingBanId === activeAdminConv.id}
+                          onClick={() =>
+                            void handleToggleChatBan(activeAdminConv, true, banReasonInput)
+                          }
+                          className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-extrabold flex items-center gap-1 cursor-pointer btn-solid-white"
+                        >
+                          {updatingBanId === activeAdminConv.id ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Ban className="w-3 h-3" />
+                          )}
+                          <span>تأكيد حظر المحادثة</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmBanId(null)}
+                          className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 text-[11px] font-bold cursor-pointer"
+                        >
+                          إلغاء
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Active Ban Status Notice in Admin Pane */}
+                  {activeAdminConv.chatBanned && (
+                    <div className="px-3.5 py-2 bg-rose-500/10 border-b border-rose-400/30 text-[11px] font-bold text-rose-300 flex items-center justify-between gap-2 shrink-0">
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        <Ban className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">
+                          هذا المستخدم محظور من إرسال الرسائل في الدعم الفني
+                          {activeAdminConv.chatBanReason ? ` — السبب: ${activeAdminConv.chatBanReason}` : ''}
+                        </span>
+                      </span>
+                    </div>
+                  )}
 
                   {renderMessageStream(activeAdminConv.messages, true)}
                   {renderComposer(false)}
@@ -1515,8 +1799,23 @@ export const SupportChatWidget: React.FC<SupportChatWidgetProps> = ({
           </div>
         </div>
 
+        {/* Chat Banned Banner for Customer */}
+        {conversation?.chatBanned && (
+          <div className="px-3.5 py-2.5 bg-rose-500/15 border-b border-rose-400/35 text-[11px] font-extrabold text-rose-300 flex items-start gap-2">
+            <Ban className="w-4 h-4 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <div>تم حظرك من إرسال الرسائل في الدعم الفني من قِبل الإدارة.</div>
+              {conversation.chatBanReason && (
+                <div className="text-[10px] font-semibold opacity-90">
+                  السبب: {conversation.chatBanReason}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Resolved Notice Banner */}
-        {conversation?.status === 'RESOLVED' && (
+        {!conversation?.chatBanned && conversation?.status === 'RESOLVED' && (
           <div className="px-3.5 py-2 bg-emerald-500/10 border-b border-emerald-500/25 text-[11px] font-bold text-emerald-300 flex items-center gap-1.5">
             <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
             <span>تم إغلاق هذه التذكرة. أرسل رسالة جديدة لإعادة فتحها فوراً.</span>
@@ -1524,7 +1823,7 @@ export const SupportChatWidget: React.FC<SupportChatWidgetProps> = ({
         )}
 
         {renderMessageStream(activeMessages, false)}
-        {renderComposer(false)}
+        {renderComposer(Boolean(conversation?.chatBanned))}
       </div>
 
       {/* Fullscreen Image Preview */}

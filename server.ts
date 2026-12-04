@@ -8867,6 +8867,8 @@ interface ServerConversation {
   userEmail: string;
   userAvatarUrl?: string;
   status: 'OPEN' | 'RESOLVED';
+  chatBanned?: boolean;
+  chatBanReason?: string;
   unreadForAdmin: number;
   unreadForUser: number;
   updatedAt: number;
@@ -8886,7 +8888,67 @@ function broadcastSupportEvent(targetUserId: string, event: Record<string, unkno
   }
 }
 
-let supportConversationsHydrated = false;
+interface ChatBanRecord {
+  banned: boolean;
+  reason?: string;
+  bannedAt: number;
+  bannedBy?: string;
+}
+
+const supportChatBansMemory = new Map<string, ChatBanRecord>();
+
+function mergeSupportMessages(
+  baseList: ServerChatMessage[] | undefined,
+  incomingList: ServerChatMessage[] | undefined
+): ServerChatMessage[] {
+  const byId = new Map<string, ServerChatMessage>();
+  for (const m of baseList || []) {
+    if (m && m.id) byId.set(m.id, m);
+  }
+  for (const m of incomingList || []) {
+    if (m && m.id) byId.set(m.id, m);
+  }
+  return Array.from(byId.values()).sort((a, b) => Number(a.createdAt || 0) - Number(b.createdAt || 0));
+}
+
+async function getSupportChatBansMap(): Promise<Record<string, ChatBanRecord>> {
+  const remote = isSupabaseConfigured()
+    ? (await getKvValue<Record<string, ChatBanRecord>>('support_chat_banned_users', {})) || {}
+    : {};
+  const merged: Record<string, ChatBanRecord> = { ...remote };
+  for (const [uid, rec] of supportChatBansMemory.entries()) {
+    if (!merged[uid] || Number(rec.bannedAt || 0) >= Number(merged[uid].bannedAt || 0)) {
+      merged[uid] = rec;
+    }
+  }
+  return merged;
+}
+
+async function setSupportChatBan(
+  userId: string,
+  banned: boolean,
+  reason: string | undefined,
+  bannedBy: string
+): Promise<ChatBanRecord> {
+  const rec: ChatBanRecord = {
+    banned,
+    reason: banned ? (reason || '').trim().slice(0, 240) || undefined : undefined,
+    bannedAt: Date.now(),
+    bannedBy,
+  };
+  supportChatBansMemory.set(userId, rec);
+  if (isSupabaseConfigured()) {
+    try {
+      const current =
+        (await getKvValue<Record<string, ChatBanRecord>>('support_chat_banned_users', {})) || {};
+      current[userId] = rec;
+      await setKvValue('support_chat_banned_users', current);
+    } catch {
+      // Non-blocking
+    }
+  }
+  return rec;
+}
 
 async function persistSupportConversationToSupabase(conv: ServerConversation): Promise<void> {
   if (!isSupabaseConfigured()) return;
@@ -8906,41 +8968,134 @@ async function persistSupportConversationToSupabase(conv: ServerConversation): P
       ],
       'user_id'
     );
-    const statuses = (await getKvValue<Record<string, 'OPEN' | 'RESOLVED'>>('support_conversation_statuses', {})) || {};
+    const statuses =
+      (await getKvValue<Record<string, 'OPEN' | 'RESOLVED'>>('support_conversation_statuses', {})) ||
+      {};
     statuses[conv.userId] = conv.status;
     await setKvValue('support_conversation_statuses', statuses);
   } catch {
-    // Non-blocking sync
+    // Non-blocking sync fallback
   }
 }
 
-async function hydrateSupportConversationsFromSupabase(): Promise<void> {
-  if (!isSupabaseConfigured() || supportConversationsHydrated) return;
-  supportConversationsHydrated = true;
+async function syncSingleConversationFromSupabase(userId: string): Promise<ServerConversation | undefined> {
+  const convId = `conv-${userId}`;
+  const existingMem = supportConversations.get(convId);
+  if (!isSupabaseConfigured()) {
+    if (existingMem) {
+      const ban = supportChatBansMemory.get(userId);
+      existingMem.chatBanned = Boolean(ban?.banned);
+      existingMem.chatBanReason = ban?.reason;
+    }
+    return existingMem;
+  }
   try {
-    const [rows, statuses] = await Promise.all([
+    const [rows, statuses, bans] = await Promise.all([
+      supabaseSelect<any>(
+        'support_conversations',
+        `?user_id=eq.${encodeURIComponent(userId)}&limit=1`
+      ),
+      getKvValue<Record<string, 'OPEN' | 'RESOLVED'>>('support_conversation_statuses', {}),
+      getSupportChatBansMap(),
+    ]);
+    const row = rows?.[0];
+    const banRec = bans[userId];
+    if (!row) {
+      if (existingMem) {
+        existingMem.chatBanned = Boolean(banRec?.banned);
+        existingMem.chatBanReason = banRec?.reason;
+      }
+      return existingMem;
+    }
+    const uRecord = Array.from(authUsers.values()).find((u) => u.id === userId);
+    const dbMessages: ServerChatMessage[] = Array.isArray(row.messages) ? row.messages : [];
+    const mergedMessages = mergeSupportMessages(existingMem?.messages, dbMessages);
+    const dbUpdatedAt = Number(row.updated_at || 0);
+    const memUpdatedAt = Number(existingMem?.updatedAt || 0);
+    const useDbCounters = dbUpdatedAt >= memUpdatedAt;
+
+    const synced: ServerConversation = {
+      id: convId,
+      userId,
+      userName: String(row.user_name_ar || existingMem?.userName || uRecord?.nameAr || 'مستخدم'),
+      userEmail: String(row.user_email || existingMem?.userEmail || uRecord?.email || ''),
+      userAvatarUrl: existingMem?.userAvatarUrl || uRecord?.avatarUrl,
+      status: statuses?.[userId] === 'RESOLVED' ? 'RESOLVED' : 'OPEN',
+      chatBanned: Boolean(banRec?.banned),
+      chatBanReason: banRec?.reason,
+      unreadForAdmin: useDbCounters
+        ? Number(row.unread_admin || 0)
+        : Number(existingMem?.unreadForAdmin || 0),
+      unreadForUser: useDbCounters
+        ? Number(row.unread_user || 0)
+        : Number(existingMem?.unreadForUser || 0),
+      updatedAt: Math.max(dbUpdatedAt, memUpdatedAt, Date.now()),
+      messages: mergedMessages,
+    };
+    supportConversations.set(convId, synced);
+    return synced;
+  } catch {
+    return existingMem;
+  }
+}
+
+async function syncAllConversationsFromSupabase(): Promise<void> {
+  if (!isSupabaseConfigured()) {
+    for (const conv of supportConversations.values()) {
+      const ban = supportChatBansMemory.get(conv.userId);
+      conv.chatBanned = Boolean(ban?.banned);
+      conv.chatBanReason = ban?.reason;
+    }
+    return;
+  }
+  try {
+    const [rows, statuses, bans] = await Promise.all([
       supabaseSelect<any>('support_conversations', '?order=updated_at.desc&limit=200'),
       getKvValue<Record<string, 'OPEN' | 'RESOLVED'>>('support_conversation_statuses', {}),
+      getSupportChatBansMap(),
     ]);
     const statusMap = statuses || {};
+    const dbUserIds = new Set<string>();
     for (const r of rows || []) {
       const uid = String(r.user_id || '');
       if (!uid) continue;
+      dbUserIds.add(uid);
       const convId = `conv-${uid}`;
-      if (supportConversations.has(convId)) continue;
+      const existingMem = supportConversations.get(convId);
       const uRecord = Array.from(authUsers.values()).find((u) => u.id === uid);
+      const dbMessages: ServerChatMessage[] = Array.isArray(r.messages) ? r.messages : [];
+      const mergedMessages = mergeSupportMessages(existingMem?.messages, dbMessages);
+      const dbUpdatedAt = Number(r.updated_at || 0);
+      const memUpdatedAt = Number(existingMem?.updatedAt || 0);
+      const useDbCounters = dbUpdatedAt >= memUpdatedAt;
+      const banRec = bans[uid];
+
       supportConversations.set(convId, {
         id: convId,
         userId: uid,
-        userName: String(r.user_name_ar || uRecord?.nameAr || 'مستخدم'),
-        userEmail: String(r.user_email || uRecord?.email || ''),
-        userAvatarUrl: uRecord?.avatarUrl,
+        userName: String(r.user_name_ar || existingMem?.userName || uRecord?.nameAr || 'مستخدم'),
+        userEmail: String(r.user_email || existingMem?.userEmail || uRecord?.email || ''),
+        userAvatarUrl: existingMem?.userAvatarUrl || uRecord?.avatarUrl,
         status: statusMap[uid] === 'RESOLVED' ? 'RESOLVED' : 'OPEN',
-        unreadForAdmin: Number(r.unread_admin || 0),
-        unreadForUser: Number(r.unread_user || 0),
-        updatedAt: Number(r.updated_at || Date.now()),
-        messages: Array.isArray(r.messages) ? r.messages : [],
+        chatBanned: Boolean(banRec?.banned),
+        chatBanReason: banRec?.reason,
+        unreadForAdmin: useDbCounters
+          ? Number(r.unread_admin || 0)
+          : Number(existingMem?.unreadForAdmin || 0),
+        unreadForUser: useDbCounters
+          ? Number(r.unread_user || 0)
+          : Number(existingMem?.unreadForUser || 0),
+        updatedAt: Math.max(dbUpdatedAt, memUpdatedAt, Date.now()),
+        messages: mergedMessages,
       });
+    }
+    // Also attach fresh ban status to any memory-only conversations
+    for (const conv of supportConversations.values()) {
+      if (!dbUserIds.has(conv.userId)) {
+        const banRec = bans[conv.userId];
+        conv.chatBanned = Boolean(banRec?.banned);
+        conv.chatBanReason = banRec?.reason;
+      }
     }
   } catch {
     // Fallback to in-memory conversations
@@ -8951,6 +9106,7 @@ function getOrCreateUserConversation(user: AuthRecord): ServerConversation {
   const convId = `conv-${user.id}`;
   let conv = supportConversations.get(convId);
   if (!conv) {
+    const ban = supportChatBansMemory.get(user.id);
     conv = {
       id: convId,
       userId: user.id,
@@ -8958,12 +9114,14 @@ function getOrCreateUserConversation(user: AuthRecord): ServerConversation {
       userEmail: user.email,
       userAvatarUrl: user.avatarUrl,
       status: 'OPEN',
+      chatBanned: Boolean(ban?.banned),
+      chatBanReason: ban?.reason,
       unreadForAdmin: 0,
       unreadForUser: 0,
       updatedAt: Date.now(),
       messages: [
         {
-          id: `msg-welcome-${Date.now()}`,
+          id: `msg-welcome-${user.id}`,
           conversationId: convId,
           senderId: 'usr-admin-1',
           senderName: 'الإدارة العليا — AliSMS',
@@ -8976,7 +9134,6 @@ function getOrCreateUserConversation(user: AuthRecord): ServerConversation {
     };
     supportConversations.set(convId, conv);
   } else {
-    // Keep display metadata fresh
     conv.userName = user.nameAr || conv.userName;
     conv.userEmail = user.email || conv.userEmail;
     if (user.avatarUrl) conv.userAvatarUrl = user.avatarUrl;
@@ -8986,12 +9143,17 @@ function getOrCreateUserConversation(user: AuthRecord): ServerConversation {
 
 app.get('/api/support/my-conversation', requireAuth, async (req, res) => {
   const user: AuthRecord = (req as any).authUser;
-  await hydrateSupportConversationsFromSupabase();
+  await syncSingleConversationFromSupabase(user.id);
   const conv = getOrCreateUserConversation(user);
+  const bans = await getSupportChatBansMap();
+  const banRec = bans[user.id];
+  conv.chatBanned = Boolean(banRec?.banned);
+  conv.chatBanReason = banRec?.reason;
+
   const markRead = String(req.query.markRead || '') === '1';
   if (markRead && conv.unreadForUser > 0) {
     conv.unreadForUser = 0;
-    void persistSupportConversationToSupabase(conv);
+    await persistSupportConversationToSupabase(conv);
     broadcastSupportEvent(conv.userId, {
       type: 'chat:read',
       conversationId: conv.id,
@@ -9005,10 +9167,10 @@ app.get('/api/support/my-conversation', requireAuth, async (req, res) => {
 
 app.post('/api/support/read', requireAuth, async (req, res) => {
   const user: AuthRecord = (req as any).authUser;
-  await hydrateSupportConversationsFromSupabase();
+  await syncSingleConversationFromSupabase(user.id);
   const conv = getOrCreateUserConversation(user);
   conv.unreadForUser = 0;
-  void persistSupportConversationToSupabase(conv);
+  await persistSupportConversationToSupabase(conv);
   broadcastSupportEvent(conv.userId, {
     type: 'chat:read',
     conversationId: conv.id,
@@ -9020,19 +9182,23 @@ app.post('/api/support/read', requireAuth, async (req, res) => {
 });
 
 app.get('/api/support/admin/conversations', requireStaff, async (_req, res) => {
-  await hydrateSupportConversationsFromSupabase();
+  await syncAllConversationsFromSupabase();
   const list = Array.from(supportConversations.values()).sort((a, b) => b.updatedAt - a.updatedAt);
   const totalUnreadForAdmin = list.reduce((sum, c) => sum + Number(c.unreadForAdmin || 0), 0);
   res.json({ conversations: list, totalUnreadForAdmin });
 });
 
 app.post('/api/support/admin/read', requireStaff, async (req, res) => {
-  await hydrateSupportConversationsFromSupabase();
   const user: AuthRecord = (req as any).authUser;
-  const conv = supportConversations.get(String(req.body?.conversationId || ''));
+  const targetConvId = String(req.body?.conversationId || '');
+  const targetUserId = targetConvId.replace(/^conv-/, '');
+  if (targetUserId) {
+    await syncSingleConversationFromSupabase(targetUserId);
+  }
+  const conv = supportConversations.get(targetConvId);
   if (!conv) return res.status(404).json({ error: 'المحادثة غير موجودة.' });
   conv.unreadForAdmin = 0;
-  void persistSupportConversationToSupabase(conv);
+  await persistSupportConversationToSupabase(conv);
   broadcastSupportEvent(conv.userId, {
     type: 'chat:read',
     conversationId: conv.id,
@@ -9043,17 +9209,79 @@ app.post('/api/support/admin/read', requireStaff, async (req, res) => {
   res.json({ ok: true, conversation: conv });
 });
 
+app.post('/api/support/admin/ban', requireAdmin, async (req, res) => {
+  const admin: AuthRecord = (req as any).authUser;
+  const targetConvId = String(req.body?.conversationId || '');
+  const targetUserId = String(req.body?.userId || targetConvId.replace(/^conv-/, '')).trim();
+  if (!targetUserId) return res.status(400).json({ error: 'معرّف المستخدم مطلوب.' });
+
+  const banned = Boolean(req.body?.banned);
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 240) : undefined;
+
+  await syncSingleConversationFromSupabase(targetUserId);
+  const rec = await setSupportChatBan(targetUserId, banned, reason, admin.nameAr);
+  const convId = `conv-${targetUserId}`;
+  const conv = supportConversations.get(convId);
+  if (conv) {
+    conv.chatBanned = rec.banned;
+    conv.chatBanReason = rec.reason;
+    conv.unreadForAdmin = 0;
+    conv.updatedAt = Date.now();
+  }
+
+  broadcastSupportEvent(targetUserId, {
+    type: 'chat:ban',
+    conversationId: convId,
+    userId: targetUserId,
+    chatBanned: rec.banned,
+    chatBanReason: rec.reason,
+    conversation: conv,
+  });
+
+  void pushAccountNotificationToDb(
+    targetUserId,
+    'support',
+    rec.banned ? 'تم حظرك من محادثة الدعم الفني' : 'تم رفع الحظر عن محادثة الدعم الفني',
+    rec.banned
+      ? rec.reason
+        ? `تم تقييد إرسال الرسائل في الدعم الفني. السبب: ${rec.reason}`
+        : 'تم تقييد إرسال الرسائل في الدعم الفني من قِبل الإدارة.'
+      : 'يمكنك الآن التواصل مع فريق الدعم الفني المباشر مجدداً.',
+    { tag: `support-ban-${targetUserId}-${Date.now()}` }
+  );
+
+  res.json({ ok: true, chatBanned: rec.banned, chatBanReason: rec.reason, conversation: conv });
+});
+
 app.post('/api/support/messages', requireAuth, async (req, res) => {
   const user: AuthRecord = (req as any).authUser;
-  await hydrateSupportConversationsFromSupabase();
   const isStaff = user.role === 'ADMIN' || user.role === 'MODERATOR';
   const { conversationId, type, text, mediaDataUrl, audioDurationSec, adminDisplayName } = req.body;
 
+  // Enforce chat ban for non-staff users
+  if (!isStaff) {
+    const bans = await getSupportChatBansMap();
+    const banRec = bans[user.id];
+    if (banRec?.banned) {
+      return res.status(403).json({
+        error: banRec.reason
+          ? `تم حظرك من المحادثة في الدعم الفني. السبب: ${banRec.reason}`
+          : 'تم حظرك من المحادثة في الدعم الفني من قِبل الإدارة.',
+        chatBanned: true,
+        chatBanReason: banRec.reason,
+      });
+    }
+  }
+
+  // ALWAYS sync the latest conversation from Supabase BEFORE appending so no message is ever overwritten!
   let conv: ServerConversation | undefined;
   if (isStaff && conversationId) {
+    const targetUid = String(conversationId).replace(/^conv-/, '');
+    await syncSingleConversationFromSupabase(targetUid);
     conv = supportConversations.get(String(conversationId));
     if (!conv) return res.status(404).json({ error: 'المحادثة غير موجودة.' });
   } else {
+    await syncSingleConversationFromSupabase(user.id);
     conv = getOrCreateUserConversation(user);
   }
 
@@ -9096,7 +9324,7 @@ app.post('/api/support/messages', requireAuth, async (req, res) => {
     createdAt: Date.now(),
   };
 
-  conv.messages.push(msg);
+  conv.messages = mergeSupportMessages(conv.messages, [msg]);
   conv.updatedAt = Date.now();
   const isStaffReplyingToCustomer = isStaff && conv.userId !== user.id;
   if (isStaffReplyingToCustomer) {
@@ -9109,7 +9337,8 @@ app.post('/api/support/messages', requireAuth, async (req, res) => {
     conv.status = 'OPEN';
   }
 
-  void persistSupportConversationToSupabase(conv);
+  // AWAIT persistence to Supabase so concurrent polls or cross-origin replies never read stale state
+  await persistSupportConversationToSupabase(conv);
 
   broadcastSupportEvent(conv.userId, {
     type: 'chat:message',
@@ -9146,14 +9375,17 @@ app.post('/api/support/messages', requireAuth, async (req, res) => {
 });
 
 app.post('/api/support/admin/status', requireStaff, async (req, res) => {
-  await hydrateSupportConversationsFromSupabase();
   const { conversationId, status } = req.body;
+  const targetUid = String(conversationId || '').replace(/^conv-/, '');
+  if (targetUid) {
+    await syncSingleConversationFromSupabase(targetUid);
+  }
   const conv = supportConversations.get(String(conversationId));
   if (!conv) return res.status(404).json({ error: 'المحادثة غير موجودة.' });
   conv.status = status === 'RESOLVED' || status === 'CLOSED' ? 'RESOLVED' : 'OPEN';
   conv.unreadForAdmin = 0;
   conv.updatedAt = Date.now();
-  void persistSupportConversationToSupabase(conv);
+  await persistSupportConversationToSupabase(conv);
   broadcastSupportEvent(conv.userId, {
     type: 'chat:status',
     conversationId: conv.id,
@@ -9164,15 +9396,19 @@ app.post('/api/support/admin/status', requireStaff, async (req, res) => {
 });
 
 app.delete('/api/support/admin/:conversationId', requireAdmin, async (req, res) => {
-  await hydrateSupportConversationsFromSupabase();
   const id = String(req.params.conversationId);
+  const targetUid = id.replace(/^conv-/, '');
+  if (targetUid) {
+    await syncSingleConversationFromSupabase(targetUid);
+  }
   const conv = supportConversations.get(id);
-  if (conv) {
-    supportConversations.delete(id);
-    if (isSupabaseConfigured()) {
-      void supabaseDelete('support_conversations', `?user_id=eq.${encodeURIComponent(conv.userId)}`);
-    }
-    broadcastSupportEvent(conv.userId, { type: 'chat:deleted', conversationId: id });
+  const uidToDelete = conv?.userId || targetUid;
+  supportConversations.delete(id);
+  if (uidToDelete && isSupabaseConfigured()) {
+    await supabaseDelete('support_conversations', `?user_id=eq.${encodeURIComponent(uidToDelete)}`);
+  }
+  if (uidToDelete) {
+    broadcastSupportEvent(uidToDelete, { type: 'chat:deleted', conversationId: id });
   }
   res.json({ ok: true });
 });
