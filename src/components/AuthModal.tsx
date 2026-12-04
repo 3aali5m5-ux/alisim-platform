@@ -10,6 +10,8 @@ import {
   CheckCircle2,
   AlertCircle,
   ArrowRight,
+  ShieldCheck,
+  Send,
 } from 'lucide-react';
 import { AppLanguage, ManagedUserAccount } from '../types';
 
@@ -218,12 +220,22 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const iconPos = isRtl ? 'right-3' : 'left-3';
   const inputPad = isRtl ? 'pr-9 pl-3' : 'pl-9 pr-3';
 
-  const [mode, setMode] = useState<'login' | 'register' | 'forgot' | 'reset'>(initialMode);
+  const [mode, setMode] = useState<'login' | 'register' | 'forgot' | 'reset' | 'verify_2fa' | 'verify_email'>(initialMode);
   const [nameAr, setNameAr] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [resetCode, setResetCode] = useState('');
   const [newPassword, setNewPassword] = useState('');
+
+  // 2FA login challenge state
+  const [pending2faToken, setPending2faToken] = useState('');
+  const [twoFaCode, setTwoFaCode] = useState('');
+
+  // Post-register email OTP state
+  const [pendingRegToken, setPendingRegToken] = useState('');
+  const [pendingRegUser, setPendingRegUser] = useState<ManagedUserAccount | null>(null);
+  const [emailOtpCode, setEmailOtpCode] = useState('');
+  const [resendingOtp, setResendingOtp] = useState(false);
 
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
@@ -236,6 +248,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setErrorMsg(null);
     setInfoMsg(null);
     setGoogleLoading(false);
+    setPending2faToken('');
+    setTwoFaCode('');
+    setPendingRegToken('');
+    setPendingRegUser(null);
+    setEmailOtpCode('');
   }, [isOpen, initialMode]);
 
   useEffect(() => {
@@ -332,6 +349,44 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         setErrorMsg(data.error || c.errInvalid);
         return;
       }
+      if (data.requires2FA && data.pending2faToken) {
+        setPending2faToken(data.pending2faToken);
+        setTwoFaCode('');
+        setInfoMsg(data.message || 'أدخل رمز المصادقة الثنائية المكون من 6 أرقام لإكمال تسجيل الدخول.');
+        setMode('verify_2fa');
+        return;
+      }
+      onAuthSuccess(data.token, data.user);
+      onClose();
+    } catch {
+      setErrorMsg(c.errNetwork);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleVerify2faLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setLoading(true);
+    try {
+      const res = await fetch('/api/auth/login/verify-2fa', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'alisim',
+        },
+        body: JSON.stringify({
+          pending2faToken,
+          code: twoFaCode.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setErrorMsg(data.error || 'رمز المصادقة الثنائية غير صحيح.');
+        return;
+      }
       onAuthSuccess(data.token, data.user);
       onClose();
     } catch {
@@ -361,12 +416,75 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         setErrorMsg(data.error || c.errRegister);
         return;
       }
+      setPendingRegToken(data.token);
+      setPendingRegUser(data.user);
       onAuthSuccess(data.token, data.user);
+      setInfoMsg(
+        data.emailVerificationSent
+          ? `تم إنشاء حسابك وإرسال رمز تأكيد (6 أرقام) إلى بريدك ${data.user?.emailOrPhone || email}.`
+          : 'تم إنشاء حسابك بنجاح! يمكنك إدخال رمز تأكيد البريد الإلكتروني الآن أو تأكيده لاحقاً من إعدادات الأمان.'
+      );
+      setMode('verify_email');
+    } catch {
+      setErrorMsg(c.errNetwork);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleVerifyRegistrationEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setLoading(true);
+    try {
+      const res = await fetch('/api/auth/email/verify-code', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(pendingRegToken ? { Authorization: `Bearer ${pendingRegToken}` } : {}),
+        },
+        body: JSON.stringify({ code: emailOtpCode.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setErrorMsg(data.error || 'رمز تأكيد البريد غير صحيح.');
+        return;
+      }
+      if (pendingRegUser && pendingRegToken) {
+        onAuthSuccess(pendingRegToken, { ...pendingRegUser, emailVerified: true });
+      }
       onClose();
     } catch {
       setErrorMsg(c.errNetwork);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleResendRegistrationEmailCode = async () => {
+    setErrorMsg(null);
+    setResendingOtp(true);
+    try {
+      const res = await fetch('/api/auth/email/send-code', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(pendingRegToken ? { Authorization: `Bearer ${pendingRegToken}` } : {}),
+        },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setErrorMsg(data.error || 'تعذر إعادة إرسال رمز التأكيد.');
+        return;
+      }
+      setInfoMsg(data.message || 'تم إعادة إرسال رمز التأكيد إلى بريدك الإلكتروني.');
+    } catch {
+      setErrorMsg(c.errNetwork);
+    } finally {
+      setResendingOtp(false);
     }
   };
 
@@ -448,6 +566,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   ? c.loginTitle(platformName)
                   : mode === 'register'
                   ? c.registerTitle
+                  : mode === 'verify_2fa'
+                  ? 'التحقق بخطوتين (2FA)'
+                  : mode === 'verify_email'
+                  ? 'تأكيد البريد الإلكتروني'
                   : mode === 'forgot'
                   ? c.forgotTitle
                   : c.resetTitle}
@@ -776,6 +898,117 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 <ArrowRight className={`w-3.5 h-3.5 ${isRtl ? '' : 'rotate-180'}`} />
                 <span>{c.backToLogin}</span>
               </button>
+            </form>
+          )}
+          {mode === 'verify_2fa' && (
+            <form onSubmit={handleVerify2faLogin} className="space-y-3.5">
+              <div className="p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/30 text-xs text-slate-200 flex items-start gap-2.5">
+                <ShieldCheck className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
+                <span>
+                  افتح تطبيق المصادقة (Google Authenticator أو Authy) وأدخل الرمز المكوّن من 6 أرقام أو أحد رموز الاسترداد الطارئة.
+                </span>
+              </div>
+
+              <div>
+                <label className="text-[11px] font-bold text-slate-300 block mb-1">
+                  رمز المصادقة الثنائية (6 أرقام أو رمز استرداد)
+                </label>
+                <div className="relative">
+                  <KeyRound className={`w-4 h-4 text-cyan-400 absolute ${iconPos} top-1/2 -translate-y-1/2`} />
+                  <input
+                    type="text"
+                    required
+                    autoFocus
+                    value={twoFaCode}
+                    onChange={(e) => setTwoFaCode(e.target.value.trim().toUpperCase())}
+                    placeholder="123456"
+                    className={`w-full ${inputPad} py-2.5 text-sm font-mono font-bold tracking-[0.22em] text-center rounded-xl bg-[#070A12] border border-cyan-500/40 text-white focus:outline-none focus:border-cyan-400 tabular-nums`}
+                    dir="ltr"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={loading || twoFaCode.length < 6}
+                className="w-full py-2.5 rounded-xl bg-gradient-to-l from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 disabled:opacity-50 text-white text-xs font-extrabold cursor-pointer btn-solid-white"
+              >
+                {loading ? c.verifying : 'تأكيد والدخول إلى الحساب'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('login');
+                  setPending2faToken('');
+                  setTwoFaCode('');
+                  setErrorMsg(null);
+                }}
+                className="w-full py-2 text-xs font-bold text-slate-400 hover:text-white flex items-center justify-center gap-1 cursor-pointer"
+              >
+                <ArrowRight className={`w-3.5 h-3.5 ${isRtl ? '' : 'rotate-180'}`} />
+                <span>{c.backToLogin}</span>
+              </button>
+            </form>
+          )}
+
+          {mode === 'verify_email' && (
+            <form onSubmit={handleVerifyRegistrationEmail} className="space-y-3.5">
+              <div className="p-3 rounded-xl bg-indigo-500/15 border border-cyan-500/30 text-xs text-slate-200 flex items-start gap-2.5">
+                <Mail className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
+                <span>
+                  أدخل رمز التأكيد المكوّن من 6 أرقام الذي وصل إلى بريدك{' '}
+                  <strong className="font-mono text-cyan-300" dir="ltr">
+                    {pendingRegUser?.emailOrPhone || email}
+                  </strong>
+                  .
+                </span>
+              </div>
+
+              <div>
+                <label className="text-[11px] font-bold text-slate-300 block mb-1">
+                  رمز تأكيد البريد الإلكتروني (6 أرقام)
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  required
+                  autoFocus
+                  value={emailOtpCode}
+                  onChange={(e) => setEmailOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="000000"
+                  className="w-full px-3 py-2.5 text-base font-mono font-black tracking-[0.3em] text-center rounded-xl bg-[#070A12] border border-cyan-500/40 text-white focus:outline-none focus:border-cyan-400 tabular-nums"
+                  dir="ltr"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={loading || emailOtpCode.length !== 6}
+                className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-extrabold cursor-pointer btn-solid-white"
+              >
+                {loading ? c.verifying : 'تأكيد البريد الإلكتروني الآن'}
+              </button>
+
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={resendingOtp}
+                  onClick={handleResendRegistrationEmailCode}
+                  className="text-[11px] font-bold text-cyan-400 hover:underline flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                >
+                  <Send className="w-3 h-3" />
+                  <span>{resendingOtp ? 'جاري الإرسال...' : 'إعادة إرسال الرمز'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="text-[11px] font-bold text-slate-400 hover:text-white cursor-pointer"
+                >
+                  تأكيد لاحقاً من حسابي
+                </button>
+              </div>
             </form>
           )}
         </div>

@@ -56,6 +56,7 @@ import {
   Power,
   BellRing,
   Zap,
+  Mail,
 } from 'lucide-react';
 import {
   PlatformSettings,
@@ -521,6 +522,22 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [testResult, setTestResult] = useState<Record<string, unknown> | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // User delete confirmation modal state
+  const [pendingDeleteUser, setPendingDeleteUser] = useState<ManagedUserAccount | null>(null);
+  const [deletingUser, setDeletingUser] = useState(false);
+
+  // Admin Email Delivery Settings (Resend / Brevo for branded OTP verification emails)
+  const [emailProvider, setEmailProvider] = useState<'resend' | 'brevo' | 'none'>('resend');
+  const [emailFromName, setEmailFromName] = useState('alisim');
+  const [emailFromAddress, setEmailFromAddress] = useState('');
+  const [emailApiKeyInput, setEmailApiKeyInput] = useState('');
+  const [emailHasApiKey, setEmailHasApiKey] = useState(false);
+  const [emailMaskedKey, setEmailMaskedKey] = useState('');
+  const [emailTestTarget, setEmailTestTarget] = useState('');
+  const [savingEmailCfg, setSavingEmailCfg] = useState(false);
+  const [testingEmailSend, setTestingEmailSend] = useState(false);
+  const [emailFeedback, setEmailFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
   // Live Support Center state
   const [supportThreads, setSupportThreads] = useState<SupportConversation[]>([]);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
@@ -541,6 +558,89 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       setLowBalanceThreshold(String(settings.lowProviderBalanceThresholdUsd));
     }
   }, [settings.usdToSypRate, settings.usdToTryRate, settings.lowProviderBalanceThresholdUsd]);
+
+  useEffect(() => {
+    if (activeSection !== 'api_cloud' || !isSuperAdmin || !authToken) return;
+    let cancelled = false;
+    fetch('/api/admin/email-settings', {
+      headers: { Authorization: `Bearer ${authToken}` },
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled || !data) return;
+        setEmailProvider(data.provider === 'brevo' ? 'brevo' : data.provider === 'none' ? 'none' : 'resend');
+        setEmailFromName(String(data.fromName || 'alisim'));
+        setEmailFromAddress(String(data.fromEmail || ''));
+        setEmailHasApiKey(Boolean(data.hasApiKey));
+        setEmailMaskedKey(String(data.maskedApiKey || ''));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSection, isSuperAdmin, authToken]);
+
+  const handleSaveEmailDeliveryConfig = async () => {
+    if (!authToken) return;
+    setSavingEmailCfg(true);
+    setEmailFeedback(null);
+    try {
+      const res = await fetch('/api/admin/email-settings', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          provider: emailProvider,
+          fromName: emailFromName.trim() || 'alisim',
+          fromEmail: emailFromAddress.trim(),
+          apiKey: emailApiKeyInput.trim() || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setEmailFeedback({ type: 'error', text: data?.error || 'تعذر حفظ إعدادات البريد الإلكتروني.' });
+      } else {
+        setEmailHasApiKey(Boolean(data.hasApiKey));
+        setEmailMaskedKey(String(data.maskedApiKey || ''));
+        setEmailApiKeyInput('');
+        setEmailFeedback({ type: 'success', text: 'تم حفظ إعدادات بوابة إرسال البريد الإلكتروني بنجاح.' });
+      }
+    } catch {
+      setEmailFeedback({ type: 'error', text: 'تعذر الاتصال بالخادم.' });
+    } finally {
+      setSavingEmailCfg(false);
+    }
+  };
+
+  const handleSendTestBrandedEmail = async () => {
+    if (!authToken) return;
+    setTestingEmailSend(true);
+    setEmailFeedback(null);
+    try {
+      const res = await fetch('/api/admin/email-settings/test', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          toEmail: emailTestTarget.trim() || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setEmailFeedback({ type: 'error', text: data?.error || 'تعذر إرسال البريد التجريبي.' });
+      } else {
+        setEmailFeedback({ type: 'success', text: data?.message || 'تم إرسال رسالة الاختبار بنجاح!' });
+      }
+    } catch {
+      setEmailFeedback({ type: 'error', text: 'تعذر الاتصال بالخادم.' });
+    } finally {
+      setTestingEmailSend(false);
+    }
+  };
 
   const fetchVouchersList = async () => {
     if (!authToken || !isSuperAdmin) return;
@@ -2625,30 +2725,9 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                                     </button>
                                     <button
                                       type="button"
-                                      onClick={async () => {
-                                        try {
-                                          const res = await fetch(
-                                            `/api/admin/staff/${encodeURIComponent(u.id)}`,
-                                            {
-                                              method: 'DELETE',
-                                              headers: { Authorization: `Bearer ${authToken}` },
-                                            }
-                                          );
-                                          if (!res.ok) {
-                                            const d = await res.json().catch(() => ({}));
-                                            showSavedFeedback(d.error || 'تعذر حذف الحساب.');
-                                            return;
-                                          }
-                                        } catch {
-                                          // ignore
-                                        }
-                                        onUpdateManagedUsers(
-                                          managedUsers.filter((usr) => usr.id !== u.id)
-                                        );
-                                        showSavedFeedback('تم حذف الحساب.');
-                                      }}
+                                      onClick={() => setPendingDeleteUser(u)}
                                       className="p-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 cursor-pointer"
-                                      title="حذف الحساب"
+                                      title="حذف الحساب نهائياً"
                                     >
                                       <Trash2 className="w-4 h-4" />
                                     </button>
@@ -5234,6 +5313,120 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                 </button>
               </div>
 
+              {/* Branded Email Verification & Delivery Provider (Resend / Brevo) */}
+              <div className="cyber-glass rounded-2xl p-4 space-y-3 border border-cyan-500/25">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-black text-white flex items-center gap-2">
+                      <Mail className="w-4 h-4 text-cyan-400" />
+                      <span>بوابة رسائل تأكيد البريد الإلكتروني (Branded Email OTP)</span>
+                    </h3>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      إرسال رموز التحقق (6 أرقام) بقالب المنصة الرسمي عبر Resend أو Brevo — يُحفظ المفتاح بأمان في الخادم فقط
+                    </p>
+                  </div>
+                  <span
+                    className={`px-2.5 py-1 rounded-xl text-[11px] font-extrabold border ${
+                      emailHasApiKey && emailProvider !== 'none'
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                        : 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                    }`}
+                  >
+                    {emailHasApiKey && emailProvider !== 'none'
+                      ? `مربوط (${emailProvider.toUpperCase()}) · ${emailMaskedKey}`
+                      : 'بانتظار مفتاح الإرسال'}
+                  </span>
+                </div>
+
+                {emailFeedback && (
+                  <div
+                    className={`p-2.5 rounded-xl text-[11px] font-bold border ${
+                      emailFeedback.type === 'success'
+                        ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-300'
+                        : 'bg-rose-500/10 border-rose-500/35 text-rose-300'
+                    }`}
+                  >
+                    {emailFeedback.text}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-300 block mb-1">مزود البريد</label>
+                    <select
+                      value={emailProvider}
+                      onChange={(e) => setEmailProvider(e.target.value as 'resend' | 'brevo' | 'none')}
+                      className="w-full px-3 py-2 text-xs font-bold rounded-xl bg-[#070A12] border border-white/10 text-white"
+                    >
+                      <option value="resend">Resend (موصى به)</option>
+                      <option value="brevo">Brevo (Sendinblue)</option>
+                      <option value="none">معطّل</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-300 block mb-1">اسم المرسل (يظهر للمستخدم)</label>
+                    <input
+                      type="text"
+                      value={emailFromName}
+                      onChange={(e) => setEmailFromName(e.target.value)}
+                      placeholder="alisim"
+                      className="w-full px-3 py-2 text-xs rounded-xl bg-[#070A12] border border-white/10 text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-300 block mb-1">بريد المرسل (From Email)</label>
+                    <input
+                      type="email"
+                      dir="ltr"
+                      value={emailFromAddress}
+                      onChange={(e) => setEmailFromAddress(e.target.value)}
+                      placeholder="noreply@yourdomain.com"
+                      className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-[#070A12] border border-white/10 text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-cyan-300 block mb-1">مفتاح API السري (Resend / Brevo)</label>
+                    <input
+                      type="password"
+                      dir="ltr"
+                      value={emailApiKeyInput}
+                      onChange={(e) => setEmailApiKeyInput(e.target.value)}
+                      placeholder={emailHasApiKey ? 'اتركه فارغاً للإبقاء على المفتاح الحالي' : 're_... أو xkeysib-...'}
+                      className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-[#070A12] border border-white/10 text-white"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={handleSaveEmailDeliveryConfig}
+                    disabled={savingEmailCfg}
+                    className="px-4 py-2 rounded-xl bg-gradient-to-l from-cyan-600 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 text-white text-xs font-black cursor-pointer disabled:opacity-50"
+                  >
+                    {savingEmailCfg ? 'جاري الحفظ...' : 'حفظ إعدادات البريد'}
+                  </button>
+                  <div className="flex items-center gap-1.5 flex-1 min-w-[220px]">
+                    <input
+                      type="email"
+                      dir="ltr"
+                      value={emailTestTarget}
+                      onChange={(e) => setEmailTestTarget(e.target.value)}
+                      placeholder="بريد لإرسال رسالة تجريبية (اختياري — بريد المدير افتراضياً)"
+                      className="flex-1 px-3 py-2 text-xs font-mono rounded-xl bg-[#070A12] border border-white/10 text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleSendTestBrandedEmail}
+                      disabled={testingEmailSend}
+                      className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black cursor-pointer disabled:opacity-50 shrink-0"
+                    >
+                      {testingEmailSend ? 'جاري الإرسال...' : 'إرسال بريد تجريبي'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
               <div className="cyber-glass rounded-2xl p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-sm font-black text-white flex items-center gap-2">
@@ -6613,6 +6806,115 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
           )}
         </div>
       </div>
+
+      {pendingDeleteUser && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="confirm-delete-user-title"
+        >
+          <div className="w-full max-w-md rounded-2xl cyber-glass border border-rose-500/45 shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 bg-[#070A12] border-b border-rose-500/25 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-rose-500/20 border border-rose-400/40 text-rose-400 flex items-center justify-center shrink-0">
+                  <Trash2 className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 id="confirm-delete-user-title" className="text-sm font-black text-white">
+                    تأكيد حذف المستخدم نهائياً
+                  </h3>
+                  <p className="text-[11px] text-rose-300/90">
+                    هذا الإجراء دائم ولا يمكن التراجع عنه
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={deletingUser}
+                onClick={() => setPendingDeleteUser(null)}
+                className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-slate-300 flex items-center justify-center cursor-pointer disabled:opacity-50"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <p className="text-xs text-slate-300 leading-relaxed">
+                هل أنت متأكد من رغبتك في حذف حساب المستخدم التالي نهائياً من قاعدة البيانات وإزالة محفظته وجلسات دخوله؟
+              </p>
+
+              <div className="p-3.5 rounded-xl bg-[#070A12] border border-white/10 space-y-1.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-400">الاسم:</span>
+                  <span className="font-extrabold text-white">{pendingDeleteUser.nameAr}</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-400">البريد الإلكتروني:</span>
+                  <span className="font-mono text-cyan-300" dir="ltr">
+                    {pendingDeleteUser.emailOrPhone}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-400">الدور:</span>
+                  <span className="font-bold text-amber-300">{pendingDeleteUser.role}</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-400">رصيد المحفظة:</span>
+                  <span className="font-mono font-black text-emerald-400 tabular-nums" dir="ltr">
+                    ${Number(pendingDeleteUser.balanceUsd || 0).toFixed(2)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={deletingUser}
+                  onClick={() => setPendingDeleteUser(null)}
+                  className="py-2.5 px-4 rounded-xl bg-white/10 hover:bg-white/15 text-slate-200 text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingUser}
+                  onClick={async () => {
+                    const target = pendingDeleteUser;
+                    if (!target) return;
+                    setDeletingUser(true);
+                    try {
+                      const res = await fetch(
+                        `/api/admin/staff/${encodeURIComponent(target.id)}`,
+                        {
+                          method: 'DELETE',
+                          headers: { Authorization: `Bearer ${authToken}` },
+                        }
+                      );
+                      const data = await res.json().catch(() => ({}));
+                      if (!res.ok) {
+                        showSavedFeedback(data.error || 'تعذر حذف الحساب من الخادم.');
+                        return;
+                      }
+                      onUpdateManagedUsers(managedUsers.filter((usr) => usr.id !== target.id));
+                      setPendingDeleteUser(null);
+                      showSavedFeedback(`تم حذف حساب ${target.nameAr} نهائياً من قاعدة البيانات.`);
+                    } catch {
+                      showSavedFeedback('تعذر الاتصال بالخادم لحذف الحساب.');
+                    } finally {
+                      setDeletingUser(false);
+                    }
+                  }}
+                  className="py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 btn-solid-white"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{deletingUser ? 'جاري الحذف...' : 'تأكيد الحذف النهائي'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {showSqlHubModal && (
         <SupabaseSqlHubModal

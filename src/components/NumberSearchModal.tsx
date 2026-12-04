@@ -101,8 +101,7 @@ export const NumberSearchModal: React.FC<NumberSearchModalProps> = ({
         useV2: true,
         selectedTierPriceUsd: tierToUse.finalPriceUsd,
         selectedTierPriceRub: baseUsd,
-        maxPrice: baseUsd > 0 ? String(Number((baseUsd * 1.05).toFixed(4))) : undefined,
-        providerIds: tierToUse.providerId !== 'direct' ? tierToUse.providerId : undefined,
+        maxPrice: baseUsd > 0 ? String(Number((baseUsd * 1.08).toFixed(4))) : undefined,
       };
 
       for (let attempt = 1; attempt <= MAX_AUTO_ATTEMPTS; attempt += 1) {

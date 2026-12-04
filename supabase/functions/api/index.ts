@@ -104,24 +104,43 @@ async function fetchDynamicCountries(): Promise<LiveGrizzlyCountryItem[]> {
 
   const list: LiveGrizzlyCountryItem[] = [];
   const seenIds = new Set<string>();
+  const handlerCountriesMap = new Map<string, any>();
 
-  try {
-    const resp = await fetch(
+  const [webRes, handlerRaw] = await Promise.all([
+    fetch(
       "https://grizzlysms.com/api/country?per-page=500&fields=external_id,name,phone_code,popular,sort,sort_list,status,slug,icon_id,name_intl",
       { signal: AbortSignal.timeout(8000) }
-    );
-    if (resp.ok) {
-      const rawList = await resp.json();
+    ).catch(() => null),
+    Deno.env.get("GRIZZLY_API_KEY")?.trim()
+      ? callGrizzlyApi({ action: "getCountries" }).catch(() => "")
+      : Promise.resolve(""),
+  ]);
+
+  if (handlerRaw && (handlerRaw.trim().startsWith("{") || handlerRaw.trim().startsWith("["))) {
+    try {
+      const parsed = JSON.parse(handlerRaw);
+      const entries = Array.isArray(parsed)
+        ? parsed.map((item: any) => [String(item?.id ?? ""), item])
+        : Object.entries(parsed);
+      for (const [k, val] of entries) {
+        const id = String((val as any)?.id ?? k).trim();
+        if (id) handlerCountriesMap.set(id, val);
+      }
+    } catch {}
+  }
+
+  if (webRes && webRes.ok) {
+    try {
+      const rawList = await webRes.json();
       if (Array.isArray(rawList)) {
         const active = rawList
-          .filter(
-            (c: any) =>
-              c &&
-              Number(c.status ?? 1) === 1 &&
-              c.external_id !== null &&
-              c.external_id !== undefined &&
-              String(c.external_id) !== ""
-          )
+          .filter((c: any) => {
+            if (!c || Number(c.status ?? 1) !== 1) return false;
+            const extId = c.external_id !== null && c.external_id !== undefined ? String(c.external_id).trim() : "";
+            if (!extId) return false;
+            if (handlerCountriesMap.size > 0 && !handlerCountriesMap.has(extId)) return false;
+            return true;
+          })
           .sort((a: any, b: any) => {
             const popA = Number(a.popular || 0);
             const popB = Number(b.popular || 0);
@@ -155,36 +174,25 @@ async function fetchDynamicCountries(): Promise<LiveGrizzlyCountryItem[]> {
           });
         }
       }
-    }
-  } catch {}
-
-  if (list.length === 0 && Deno.env.get("GRIZZLY_API_KEY")?.trim()) {
-    try {
-      const raw = await callGrizzlyApi({ action: "getCountries" });
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === "object") {
-        const entries = Array.isArray(parsed)
-          ? parsed.map((item: any) => [String(item?.id ?? ""), item])
-          : Object.entries(parsed);
-        for (const [k, val] of entries) {
-          const id = String((val as any)?.id ?? k).trim();
-          if (!id || seenIds.has(id)) continue;
-          seenIds.add(id);
-          const v = val as any;
-          const eng = String(v?.eng || v?.name || v?.title || `Country #${id}`).trim();
-          const dial = v?.phone_code ? `+${String(v.phone_code).replace(/^\+/, "")}` : "";
-          list.push({
-            id,
-            nameAr: eng,
-            nameEn: eng,
-            nameTr: eng,
-            iso2: String(v?.iso || v?.iso2 || id).toLowerCase(),
-            dialCode: dial,
-            region: "europe",
-          });
-        }
-      }
     } catch {}
+  }
+
+  if (handlerCountriesMap.size > 0) {
+    for (const [id, v] of handlerCountriesMap.entries()) {
+      if (!id || seenIds.has(id)) continue;
+      seenIds.add(id);
+      const eng = String(v?.eng || v?.name || v?.title || `Country #${id}`).trim();
+      const dial = v?.phone_code ? `+${String(v.phone_code).replace(/^\+/, "")}` : "";
+      list.push({
+        id,
+        nameAr: eng,
+        nameEn: eng,
+        nameTr: eng,
+        iso2: String(v?.iso || v?.iso2 || id).toLowerCase(),
+        dialCode: dial,
+        region: "europe",
+      });
+    }
   }
 
   if (list.length > 0) {
@@ -1727,42 +1735,41 @@ Deno.serve(async (req: Request) => {
               const cost = Number(vObj.price ?? vObj.cost ?? 0);
               const count = Number(vObj.count ?? 0);
               const byPrice = new Map<number, { providerIds: string[]; count: number; priceRub: number }>();
-              if (vObj.providers && typeof vObj.providers === "object") {
-                for (const [pId, pData] of Object.entries(vObj.providers)) {
-                  const pd = pData as any;
-                  const pPrices = Array.isArray(pd.price) ? pd.price.map(Number) : [Number(pd.price || cost)];
-                  const pid = String(pd.provider_id || pId);
-                  const pCount = Number(pd.count || 0);
-                  for (const pr of pPrices) {
-                    if (pr > 0) {
-                      const priceKey = Number(pr.toFixed(4));
-                      const existing = byPrice.get(priceKey);
-                      if (existing) {
-                        if (!existing.providerIds.includes(pid)) existing.providerIds.push(pid);
-                        existing.count += pCount;
-                      } else {
-                        byPrice.set(priceKey, {
-                          providerIds: [pid],
-                          count: pCount,
-                          priceRub: priceKey,
-                        });
-                      }
-                    }
-                  }
-                }
-              }
               const basePriceKey = Number(cost.toFixed(4));
-              if (basePriceKey > 0 && !byPrice.has(basePriceKey)) {
+              if (basePriceKey > 0) {
                 byPrice.set(basePriceKey, {
                   providerIds: ["direct"],
                   count,
                   priceRub: basePriceKey,
                 });
               }
+              if (vObj.providers && typeof vObj.providers === "object") {
+                for (const [, pData] of Object.entries(vObj.providers)) {
+                  const pd = pData as any;
+                  const pPrices = Array.isArray(pd.price) ? pd.price.map(Number) : [Number(pd.price || cost)];
+                  const pCount = Number(pd.count || 0);
+                  if (pCount <= 0) continue;
+                  for (const pr of pPrices) {
+                    if (pr > 0 && (cost <= 0 || pr >= cost * 0.995)) {
+                      const priceKey = Number(pr.toFixed(4));
+                      const existing = byPrice.get(priceKey);
+                      if (!existing) {
+                        byPrice.set(priceKey, {
+                          providerIds: ["direct"],
+                          count: pCount,
+                          priceRub: priceKey,
+                        });
+                      } else if (existing.providerIds[0] !== "direct") {
+                        existing.count += pCount;
+                      }
+                    }
+                  }
+                }
+              }
               const rawTiers = Array.from(byPrice.values())
                 .sort((a, b) => a.priceRub - b.priceRub)
                 .map((item) => ({
-                  providerId: item.providerIds.join(","),
+                  providerId: "direct",
                   count: item.count > 0 ? item.count : count,
                   priceRub: item.priceRub,
                 }));
@@ -1995,17 +2002,43 @@ Deno.serve(async (req: Request) => {
 
       const apiParams: Record<string, string> = {
         action: useV2 ? "getNumberV2" : "getNumber",
-        service: String(serviceCode),
-        country: country.id === "any" ? "any" : String(country.id),
+        service: String(serviceCode).trim(),
+        country: country.id === "any" ? "any" : String(country.id).trim(),
       };
-      if (maxPrice) apiParams.maxPrice = String(maxPrice);
-      else if (selectedTierPriceRub) apiParams.maxPrice = String(Number((Number(selectedTierPriceRub) * 1.05).toFixed(4)));
+      const numericMax = Number(maxPrice || 0);
+      const numericTierBase = Number(selectedTierPriceRub || 0);
+      const effectiveMaxPrice =
+        numericMax > 0
+          ? numericMax
+          : numericTierBase > 0
+          ? Number((numericTierBase * 1.08).toFixed(4))
+          : 0;
+      if (effectiveMaxPrice > 0) apiParams.maxPrice = String(effectiveMaxPrice);
       if (minPrice) apiParams.minPrice = String(minPrice);
-      if (providerIds) apiParams.providerIds = String(providerIds);
+      const cleanProviderId =
+        providerIds && /^\d+$/.test(String(providerIds).trim()) ? String(providerIds).trim() : "";
+      if (cleanProviderId) apiParams.providerIds = cleanProviderId;
       if (exceptProviderIds) apiParams.exceptProviderIds = String(exceptProviderIds);
       if (phoneException) apiParams.phoneException = String(phoneException);
 
-      const apiResp = await callGrizzlyApi(apiParams);
+      let apiResp = (await callGrizzlyApi(apiParams)).trim();
+      if (apiResp === "NO_NUMBERS" && apiParams.providerIds) {
+        const openParams = { ...apiParams };
+        delete openParams.providerIds;
+        apiResp = (await callGrizzlyApi(openParams)).trim();
+      }
+      if (useV2 && (apiResp.startsWith("WRONG_MAX_PRICE") || apiResp === "BAD_ACTION")) {
+        const fbParams: Record<string, string> = {
+          action: "getNumber",
+          service: apiParams.service,
+          country: apiParams.country,
+        };
+        if (effectiveMaxPrice > 0) {
+          fbParams.maxPrice = String(Number((effectiveMaxPrice * 1.05).toFixed(4)));
+        }
+        apiResp = (await callGrizzlyApi(fbParams)).trim();
+      }
+
       let activationId = "";
       let phoneNumber = "";
       let canGetAnotherSms = false;
@@ -2039,10 +2072,16 @@ Deno.serve(async (req: Request) => {
         phoneNumber = parts[2].startsWith("+") ? parts[2] : `+${parts[2]}`;
         cancelLockSec = MIN_SMS_CANCEL_LOCK_SEC;
         cancelAvailableAtMs = purchaseTimeMs + cancelLockSec * 1000;
-      } else if (apiResp === "NO_NUMBERS") {
+      } else if (apiResp === "NO_NUMBERS" || apiResp.startsWith("NO_NUMBERS")) {
         return jsonResponse({ error: "لم يتم العثور على رقم متاح بهذا السعر حالياً. اختر فئة سعرية أعلى وحاول مجدداً.", code: "NO_NUMBERS" }, 400);
-      } else if (apiResp === "NO_BALANCE") {
-        return jsonResponse({ error: "الخدمة مشغولة حالياً ولا تتوفر أرقام كافية، يرجى المحاولة بعد قليل أو التواصل مع الدعم.", code: "NO_BALANCE" }, 400);
+      } else if (apiResp === "NO_BALANCE" || apiResp.startsWith("NO_BALANCE")) {
+        return jsonResponse({ error: "رصيد المزود غير كافٍ مؤقتاً لتنفيذ الطلب، يرجى المحاولة بعد قليل أو التواصل مع الدعم.", code: "NO_BALANCE" }, 400);
+      } else if (apiResp === "BAD_SERVICE" || apiResp === "BAD_COUNTRY") {
+        return jsonResponse({ error: "هذا التطبيق أو الدولة غير مدعومين حالياً على الخادم الأساسي. يرجى اختيار دولة أخرى.", code: apiResp }, 400);
+      } else if (apiResp === "BAD_KEY") {
+        return jsonResponse({ error: "تعذر إتمام الطلب مؤقتاً بسبب إعدادات التفعيل، يرجى التواصل مع الإدارة.", code: "BAD_KEY" }, 400);
+      } else if (apiResp) {
+        return jsonResponse({ error: `تعذر إصدار الرقم من المزود (${apiResp.slice(0, 60)}).`, code: "UPSTREAM_ERROR" }, 400);
       }
 
       if (!activationId || !phoneNumber) {
@@ -2622,6 +2661,236 @@ Deno.serve(async (req: Request) => {
       });
     }
 
+    // --- Helper block: RFC 6238 TOTP 2FA & Branded Email OTP (Deno WebCrypto) ---
+    const EDGE_BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    const escapeHtmlEdge = (s: string) =>
+      String(s || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+
+    const sha256HexEdge = async (input: string): Promise<string> => {
+      const data = new TextEncoder().encode(String(input || ""));
+      const digest = await crypto.subtle.digest("SHA-256", data);
+      return Array.from(new Uint8Array(digest))
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("");
+    };
+
+    const timingSafeStrEqEdge = (a: string, b: string): boolean => {
+      if (!a || a.length !== b.length) return false;
+      let diff = 0;
+      for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+      return diff === 0;
+    };
+
+    const generateBase32SecretEdge = (len = 20): string => {
+      const bytes = new Uint8Array(len);
+      crypto.getRandomValues(bytes);
+      let bits = 0;
+      let value = 0;
+      let out = "";
+      for (const byte of bytes) {
+        value = (value << 8) | byte;
+        bits += 8;
+        while (bits >= 5) {
+          out += EDGE_BASE32[(value >>> (bits - 5)) & 31];
+          bits -= 5;
+        }
+      }
+      if (bits > 0) out += EDGE_BASE32[(value << (5 - bits)) & 31];
+      return out;
+    };
+
+    const decodeBase32Edge = (raw: string): Uint8Array => {
+      const clean = String(raw || "").toUpperCase().replace(/[^A-Z2-7]/g, "");
+      let bits = 0;
+      let value = 0;
+      const out: number[] = [];
+      for (const ch of clean) {
+        const idx = EDGE_BASE32.indexOf(ch);
+        if (idx === -1) continue;
+        value = (value << 5) | idx;
+        bits += 5;
+        if (bits >= 8) {
+          out.push((value >>> (bits - 8)) & 0xff);
+          bits -= 8;
+        }
+      }
+      return new Uint8Array(out);
+    };
+
+    const generateTotpCounterEdge = async (secretBase32: string, counter: number): Promise<string> => {
+      const keyBytes = decodeBase32Edge(secretBase32);
+      const cryptoKey = await crypto.subtle.importKey(
+        "raw",
+        keyBytes,
+        { name: "HMAC", hash: "SHA-1" },
+        false,
+        ["sign"]
+      );
+      const buf = new ArrayBuffer(8);
+      const view = new DataView(buf);
+      view.setUint32(0, Math.floor(counter / 0x100000000), false);
+      view.setUint32(4, counter >>> 0, false);
+      const sig = new Uint8Array(await crypto.subtle.sign("HMAC", cryptoKey, buf));
+      const offset = sig[sig.length - 1] & 0x0f;
+      const bin =
+        ((sig[offset] & 0x7f) << 24) |
+        ((sig[offset + 1] & 0xff) << 16) |
+        ((sig[offset + 2] & 0xff) << 8) |
+        (sig[offset + 3] & 0xff);
+      return String(bin % 1_000_000).padStart(6, "0");
+    };
+
+    const verifyTotpEdge = async (
+      secretBase32: string,
+      code: string,
+      windowSteps = 1,
+      lastUsedStep?: number
+    ): Promise<{ valid: boolean; matchedStep?: number }> => {
+      const clean = String(code || "").replace(/\s+/g, "");
+      if (!/^\d{6}$/.test(clean)) return { valid: false };
+      const currentStep = Math.floor(Date.now() / 30000);
+      for (let off = -windowSteps; off <= windowSteps; off++) {
+        const step = currentStep + off;
+        if (typeof lastUsedStep === "number" && step <= lastUsedStep) continue;
+        const expected = await generateTotpCounterEdge(secretBase32, step);
+        if (timingSafeStrEqEdge(clean, expected)) return { valid: true, matchedStep: step };
+      }
+      return { valid: false };
+    };
+
+    const hashRecoveryEdge = async (code: string) => {
+      const norm = String(code || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+      return sha256HexEdge(norm);
+    };
+
+    const getEdgeEmailConfig = async (sb: any) => {
+      const kvCfg = await getKvValue<any>(sb, "email_delivery_config", {});
+      const envResend = (Deno.env.get("RESEND_API_KEY") || "").trim();
+      const envBrevo = (Deno.env.get("BREVO_API_KEY") || "").trim();
+      const envFrom = (Deno.env.get("MAIL_FROM") || "").trim();
+      const envName = (Deno.env.get("MAIL_FROM_NAME") || "alisim").trim();
+      if (kvCfg && kvCfg.provider && kvCfg.provider !== "none" && kvCfg.apiKey) {
+        return {
+          provider: kvCfg.provider === "brevo" ? "brevo" : "resend",
+          apiKey: String(kvCfg.apiKey).trim(),
+          fromEmail: String(kvCfg.fromEmail || envFrom || "").trim(),
+          fromName: String(kvCfg.fromName || envName || "alisim").trim(),
+        };
+      }
+      if (envResend) return { provider: "resend", apiKey: envResend, fromEmail: envFrom, fromName: envName };
+      if (envBrevo) return { provider: "brevo", apiKey: envBrevo, fromEmail: envFrom, fromName: envName };
+      return { provider: "none", apiKey: "", fromEmail: envFrom, fromName: envName };
+    };
+
+    const buildEdgeVerificationHtml = (brand: string, recipient: string, code: string, purpose: string) => {
+      const safeBrand = escapeHtmlEdge(brand || "alisim");
+      const safeName = escapeHtmlEdge(recipient || "عميلنا العزيز");
+      const safeCode = escapeHtmlEdge(code);
+      const safePurpose = escapeHtmlEdge(purpose || "تأكيد البريد الإلكتروني لحسابك");
+      const year = new Date().getFullYear();
+      return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width,initial-scale=1.0" /><title>${safePurpose} — ${safeBrand}</title></head><body style="margin:0;padding:0;background-color:#060A14;font-family:'Segoe UI',Tahoma,Arial,sans-serif;color:#E2E8F0;direction:rtl;"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#060A14;padding:28px 14px;"><tr><td align="center"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:560px;background-color:#0D1322;border-radius:20px;border:1px solid #1E293B;overflow:hidden;"><tr><td style="height:5px;background:linear-gradient(90deg,#22D3EE 0%,#6366F1 55%,#0EA5E9 100%);">&nbsp;</td></tr><tr><td style="padding:28px 28px 20px;background:linear-gradient(180deg,#111A2E 0%,#0D1322 100%);border-bottom:1px solid rgba(148,163,184,0.12);"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr><td align="right" valign="middle"><table role="presentation" cellspacing="0" cellpadding="0" border="0"><tr><td style="width:48px;height:48px;border-radius:14px;background:linear-gradient(135deg,#0891B2 0%,#4F46E5 100%);text-align:center;vertical-align:middle;"><span style="display:inline-block;font-size:22px;font-weight:900;color:#FFFFFF;line-height:48px;font-family:monospace;">A</span></td><td style="padding-right:14px;"><div style="font-size:20px;font-weight:900;color:#FFFFFF;">${safeBrand}</div><div style="font-size:12px;color:#38BDF8;font-weight:600;margin-top:3px;">الأرقام الافتراضية الفورية وشرائح eSIM العالمية</div></td></tr></table></td><td align="left" valign="middle" style="text-align:left;"><span style="display:inline-block;padding:5px 11px;border-radius:999px;background-color:rgba(34,211,238,0.12);border:1px solid rgba(34,211,238,0.35);color:#67E8F9;font-size:11px;font-weight:700;">تحقق آمن</span></td></tr></table><table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin-top:18px;background-color:rgba(15,23,42,0.7);border:1px solid rgba(56,189,248,0.2);border-radius:12px;"><tr><td style="padding:10px 14px;text-align:center;font-size:11px;color:#94A3B8;"><span style="color:#38BDF8;font-weight:700;">●</span> تفعيل فوري لـ +200 دولة &nbsp;|&nbsp; <span style="color:#818CF8;font-weight:700;">●</span> شرائح eSIM 5G &nbsp;|&nbsp; <span style="color:#34D399;font-weight:700;">●</span> حماية متقدمة للحساب</td></tr></table></td></tr><tr><td style="padding:28px;"><h1 style="margin:0 0 10px;font-size:19px;font-weight:800;color:#FFFFFF;">مرحباً ${safeName} 👋</h1><p style="margin:0 0 22px;font-size:14px;line-height:1.8;color:#CBD5E1;">شكراً لانضمامك إلى <strong style="color:#FFFFFF;">${safeBrand}</strong>. لإتمام <strong style="color:#67E8F9;">${safePurpose}</strong> وتأمين حسابك، يرجى إدخال رمز التحقق المكوّن من 6 أرقام أدناه:</p><table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:0 0 22px;"><tr><td align="center" style="padding:22px 16px;background:linear-gradient(135deg,rgba(8,145,178,0.16) 0%,rgba(79,70,229,0.16) 100%);border:1.5px solid rgba(34,211,238,0.45);border-radius:16px;"><div style="font-size:11px;font-weight:700;color:#94A3B8;margin-bottom:8px;">رمز التحقق الخاص بك</div><div dir="ltr" style="font-family:'JetBrains Mono','Courier New',monospace;font-size:34px;font-weight:900;letter-spacing:10px;color:#FFFFFF;padding-left:10px;">${safeCode}</div><div style="font-size:11px;color:#38BDF8;margin-top:10px;font-weight:600;">صالح للاستخدام لمرة واحدة خلال 15 دقيقة</div></td></tr></table><table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:rgba(245,158,11,0.08);border:1px solid rgba(245,158,11,0.28);border-radius:12px;"><tr><td style="padding:12px 16px;font-size:12px;line-height:1.7;color:#FDE68A;"><strong>ملاحظة أمنية:</strong> لا تشارك هذا الرمز مع أي شخص تحت أي ظرف. إذا لم تقم أنت بهذا الطلب، يمكنك تجاهل هذه الرسالة بأمان.</td></tr></table></td></tr><tr><td style="padding:18px 28px;background-color:#080C17;border-top:1px solid rgba(148,163,184,0.1);text-align:center;"><div style="font-size:12px;font-weight:700;color:#94A3B8;margin-bottom:4px;">${safeBrand} — منصة الأرقام الافتراضية وشرائح eSIM</div><div style="font-size:11px;color:#64748B;">© ${year} ${safeBrand}. جميع الحقوق محفوظة.</div></td></tr></table></td></tr></table></body></html>`;
+    };
+
+    const sendEdgeEmail = async (cfg: any, to: string, recipientName: string, subject: string, html: string) => {
+      if (!cfg.apiKey || cfg.provider === "none") {
+        return { sent: false, provider: "none", error: "لم يتم ربط مزود إرسال البريد الإلكتروني (Resend أو Brevo) في لوحة التحكم بعد." };
+      }
+      try {
+        if (cfg.provider === "resend") {
+          const sender = cfg.fromEmail ? `${cfg.fromName} <${cfg.fromEmail}>` : `${cfg.fromName} <onboarding@resend.dev>`;
+          const r = await fetch("https://api.resend.com/emails", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${cfg.apiKey}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ from: sender, to: [to], subject, html }),
+            signal: AbortSignal.timeout(10000),
+          });
+          if (!r.ok) return { sent: false, provider: "resend", error: `Resend (${r.status}): ${(await r.text()).slice(0, 140)}` };
+          return { sent: true, provider: "resend" };
+        }
+        if (cfg.provider === "brevo") {
+          if (!cfg.fromEmail) return { sent: false, provider: "brevo", error: "يرجى تحديد بريد المرسل المعتمد في Brevo." };
+          const r = await fetch("https://api.brevo.com/v3/smtp/email", {
+            method: "POST",
+            headers: { "api-key": cfg.apiKey, "Content-Type": "application/json", Accept: "application/json" },
+            body: JSON.stringify({
+              sender: { name: cfg.fromName, email: cfg.fromEmail },
+              to: [{ email: to, name: recipientName || to }],
+              subject,
+              htmlContent: html,
+            }),
+            signal: AbortSignal.timeout(10000),
+          });
+          if (!r.ok) return { sent: false, provider: "brevo", error: `Brevo (${r.status}): ${(await r.text()).slice(0, 140)}` };
+          return { sent: true, provider: "brevo" };
+        }
+        return { sent: false, provider: "none", error: "مزود غير مدعوم." };
+      } catch (e: any) {
+        return { sent: false, provider: cfg.provider, error: e?.message || "تعذر الاتصال بمزود البريد." };
+      }
+    };
+
+    const getEdgeSecurityFlags = async (sb: any, userId: string, authProvider?: string) => {
+      const [twoFaMap, emailMap] = await Promise.all([
+        getKvValue<Record<string, any>>(sb, "user_2fa_configs", {}),
+        getKvValue<Record<string, any>>(sb, "user_email_verifications", {}),
+      ]);
+      const rec2fa = twoFaMap?.[userId];
+      const recEmail = emailMap?.[userId];
+      return {
+        twoFactorEnabled: Boolean(rec2fa?.enabled && rec2fa?.secret),
+        emailVerified: Boolean(recEmail?.verified || authProvider === "google"),
+        backupCodesRemaining: Array.isArray(rec2fa?.backupCodeHashes) ? rec2fa.backupCodeHashes.length : 0,
+      };
+    };
+
+    async function issueEdgeEmailOtp(sb: any, user: { id: string; email: string; name_ar?: string }) {
+      const otpMap = await getKvValue<Record<string, any>>(sb, "email_verification_codes", {});
+      const now = Date.now();
+      const existing = otpMap?.[user.id];
+      if (existing && now - Number(existing.lastSentAt || 0) < 60_000) {
+        const retryAfterSec = Math.ceil((60_000 - (now - Number(existing.lastSentAt))) / 1000);
+        return { ok: false, sent: false, retryAfterSec, error: `يرجى الانتظار ${retryAfterSec} ثانية قبل طلب رمز جديد.`, message: "" };
+      }
+      const withinHour = existing && now - Number(existing.hourlyWindowStart || 0) < 3600_000;
+      const hourlyCount = withinHour ? Number(existing.hourlyCount || 0) : 0;
+      if (hourlyCount >= 5) {
+        return { ok: false, sent: false, retryAfterSec: 600, error: "تجاوزت الحد المسموح لطلبات الرمز هذه الساعة.", message: "" };
+      }
+      const rand = new Uint32Array(1);
+      crypto.getRandomValues(rand);
+      const code = String(100000 + (rand[0] % 900000));
+      const salt = randomHex(12);
+      const codeHash = await sha256HexEdge(`${salt}::${code}`);
+      const nextMap = { ...(otpMap || {}) };
+      nextMap[user.id] = {
+        email: user.email,
+        codeHash,
+        salt,
+        expiresAt: now + 15 * 60_000,
+        attempts: 0,
+        lastSentAt: now,
+        hourlyCount: hourlyCount + 1,
+        hourlyWindowStart: withinHour ? existing.hourlyWindowStart : now,
+      };
+      await setKvValue(sb, "email_verification_codes", nextMap);
+      const cfg = await getEdgeEmailConfig(sb);
+      const brand = cfg.fromName || "alisim";
+      const html = buildEdgeVerificationHtml(brand, user.name_ar || user.email.split("@")[0], code, "تأكيد البريد الإلكتروني لحسابك");
+      const res = await sendEdgeEmail(cfg, user.email, user.name_ar || "", `رمز تأكيد البريد الإلكتروني (${code}) — ${brand}`, html);
+      return {
+        ok: true,
+        sent: res.sent,
+        message: res.sent
+          ? `تم إرسال رمز التأكيد (6 أرقام) إلى ${user.email} بنجاح! صالح لمدة 15 دقيقة.`
+          : res.error || "تعذر إرسال البريد الإلكتروني حالياً.",
+      };
+    }
+
     if (method === "POST" && path === "/api/auth/register") {
       const nameAr = String(body?.nameAr || "").trim();
       const email = String(body?.email || "").trim().toLowerCase();
@@ -2679,9 +2948,24 @@ Deno.serve(async (req: Request) => {
         }, { onConflict: "user_id" }),
       ]);
       const token = await createSession(supabase, newUserId, newRow.role);
-      return jsonResponse({ token, user: sanitizeDbUser(newRow) }, 200, {
-        "Set-Cookie": buildSessionSetCookie(token),
-      });
+      let emailVerificationSent = false;
+      try {
+        const emRes = await issueEdgeEmailOtp(supabase, {
+          id: newUserId,
+          email,
+          name_ar: nameAr,
+        });
+        emailVerificationSent = emRes.sent;
+      } catch {}
+      return jsonResponse(
+        {
+          token,
+          user: { ...sanitizeDbUser(newRow), emailVerified: false, twoFactorEnabled: false },
+          emailVerificationSent,
+        },
+        200,
+        { "Set-Cookie": buildSessionSetCookie(token) }
+      );
     }
 
     if (method === "POST" && path === "/api/auth/login") {
@@ -2693,10 +2977,29 @@ Deno.serve(async (req: Request) => {
       if (!user) return jsonResponse({ error: "بيانات الدخول غير صحيحة." }, 401);
       if (user.is_suspended) return jsonResponse({ error: "هذا الحساب موقوف حالياً من الإدارة." }, 403);
 
-      // Verify strictly against the password_hash & password_salt stored in the database
       const { hash } = await hashPassword(password, user.password_salt || "");
       if (!user.password_hash || hash !== user.password_hash) {
         return jsonResponse({ error: "البريد الإلكتروني أو كلمة المرور غير صحيحة." }, 401);
+      }
+
+      const secFlags = await getEdgeSecurityFlags(supabase, String(user.id), user.auth_provider);
+      if (secFlags.twoFactorEnabled) {
+        const pending2faToken = randomHex(24);
+        const tokenHash = await sha256HexEdge(pending2faToken);
+        const pendingMap = await getKvValue<Record<string, any>>(supabase, "pending_2fa_logins", {});
+        const now = Date.now();
+        const cleaned: Record<string, any> = {};
+        for (const [k, v] of Object.entries(pendingMap || {})) {
+          if (v && Number((v as any).expiresAt) > now) cleaned[k] = v;
+        }
+        cleaned[tokenHash] = { userId: String(user.id), email: String(user.email), expiresAt: now + 5 * 60_000, attempts: 0 };
+        await setKvValue(supabase, "pending_2fa_logins", cleaned);
+        return jsonResponse({
+          requires2FA: true,
+          pending2faToken,
+          email: user.email,
+          message: "يرجى إدخال رمز المصادقة الثنائية (6 أرقام) من تطبيق Authenticator لإتمام الدخول.",
+        });
       }
 
       const { data: w } = await supabase.from("user_wallets").select("balance_usd").eq("user_id", user.id).maybeSingle();
@@ -2708,10 +3011,255 @@ Deno.serve(async (req: Request) => {
       await supabase.from("auth_users").update({ last_active_at: Date.now() }).eq("id", user.id);
       const token = await createSession(supabase, user.id, user.role);
       return jsonResponse(
-        { token, user: sanitizeDbUser(user, getKycForUser(kycMap, String(user.id))) },
+        {
+          token,
+          user: {
+            ...sanitizeDbUser(user, getKycForUser(kycMap, String(user.id))),
+            emailVerified: secFlags.emailVerified,
+            twoFactorEnabled: secFlags.twoFactorEnabled,
+          },
+        },
         200,
         { "Set-Cookie": buildSessionSetCookie(token) }
       );
+    }
+
+    if (method === "POST" && path === "/api/auth/login/verify-2fa") {
+      const pendingToken = String(body?.pending2faToken || "").trim();
+      const code = String(body?.code || "").trim();
+      if (!pendingToken || !code) return jsonResponse({ error: "يرجى إدخال رمز المصادقة الثنائية." }, 400);
+      const tokenHash = await sha256HexEdge(pendingToken);
+      const pendingMap = await getKvValue<Record<string, any>>(supabase, "pending_2fa_logins", {});
+      const entry = pendingMap?.[tokenHash];
+      if (!entry || Date.now() > Number(entry.expiresAt || 0)) {
+        return jsonResponse({ error: "انتهت صلاحية جلسة التحقق بخطوتين. يرجى تسجيل الدخول مجدداً." }, 401);
+      }
+      if (Number(entry.attempts || 0) >= 5) {
+        const nextP = { ...(pendingMap || {}) };
+        delete nextP[tokenHash];
+        await setKvValue(supabase, "pending_2fa_logins", nextP);
+        return jsonResponse({ error: "تم تجاوز عدد المحاولات المسموح بها." }, 429);
+      }
+      const twoFaMap = await getKvValue<Record<string, any>>(supabase, "user_2fa_configs", {});
+      const rec = twoFaMap?.[entry.userId];
+      if (!rec?.enabled || !rec?.secret) return jsonResponse({ error: "تعذر التحقق من إعدادات المصادقة الثنائية." }, 400);
+      const totpCheck = await verifyTotpEdge(rec.secret, code, 1, rec.lastUsedStep);
+      const normHash = await hashRecoveryEdge(code);
+      const backupIdx = (rec.backupCodeHashes || []).findIndex((h: string) => timingSafeStrEqEdge(h, normHash));
+      if (!totpCheck.valid && backupIdx === -1) {
+        await setKvValue(supabase, "pending_2fa_logins", {
+          ...(pendingMap || {}),
+          [tokenHash]: { ...entry, attempts: Number(entry.attempts || 0) + 1 },
+        });
+        return jsonResponse({ error: "رمز المصادقة الثنائية غير صحيح." }, 401);
+      }
+      const nextP = { ...(pendingMap || {}) };
+      delete nextP[tokenHash];
+      const updated2fa = {
+        ...rec,
+        lastUsedStep: totpCheck.valid ? totpCheck.matchedStep : rec.lastUsedStep,
+        backupCodeHashes:
+          backupIdx !== -1 ? rec.backupCodeHashes.filter((_: string, idx: number) => idx !== backupIdx) : rec.backupCodeHashes,
+      };
+      await Promise.all([
+        setKvValue(supabase, "pending_2fa_logins", nextP),
+        setKvValue(supabase, "user_2fa_configs", { ...(twoFaMap || {}), [entry.userId]: updated2fa }),
+      ]);
+      const { data: user } = await supabase.from("auth_users").select("*").eq("id", entry.userId).maybeSingle();
+      if (!user) return jsonResponse({ error: "الحساب غير موجود." }, 404);
+      const { data: w } = await supabase.from("user_wallets").select("balance_usd").eq("user_id", user.id).maybeSingle();
+      if (w && w.balance_usd !== undefined) user.balance_usd = Number(w.balance_usd || 0);
+      const [kycMap, flags] = await Promise.all([
+        loadKycMap(supabase),
+        getEdgeSecurityFlags(supabase, String(user.id), user.auth_provider),
+      ]);
+      const token = await createSession(supabase, user.id, user.role);
+      return jsonResponse(
+        {
+          token,
+          user: {
+            ...sanitizeDbUser(user, getKycForUser(kycMap, String(user.id))),
+            emailVerified: flags.emailVerified,
+            twoFactorEnabled: flags.twoFactorEnabled,
+          },
+        },
+        200,
+        { "Set-Cookie": buildSessionSetCookie(token) }
+      );
+    }
+
+    if (method === "GET" && path === "/api/auth/security/status") {
+      const user = await getAuthUser(req, supabase);
+      if (!user) return jsonResponse({ error: "غير مسجل الدخول." }, 401);
+      const [flags, cfg] = await Promise.all([
+        getEdgeSecurityFlags(supabase, String(user.id), user.auth_provider),
+        getEdgeEmailConfig(supabase),
+      ]);
+      return jsonResponse({
+        ...flags,
+        email: user.email,
+        emailProviderConfigured: cfg.provider !== "none" && Boolean(cfg.apiKey),
+      });
+    }
+
+    if (method === "POST" && path === "/api/auth/2fa/setup") {
+      const user = await getAuthUser(req, supabase);
+      if (!user) return jsonResponse({ error: "غير مسجل الدخول." }, 401);
+      const twoFaMap = await getKvValue<Record<string, any>>(supabase, "user_2fa_configs", {});
+      if (twoFaMap?.[user.id]?.enabled && twoFaMap?.[user.id]?.secret) {
+        return jsonResponse({ error: "المصادقة الثنائية مفعّلة بالفعل." }, 400);
+      }
+      const secret = generateBase32SecretEdge(20);
+      await setKvValue(supabase, "user_2fa_configs", {
+        ...(twoFaMap || {}),
+        [user.id]: { enabled: false, pendingSecret: secret, backupCodeHashes: [] },
+      });
+      const issuer = (Deno.env.get("MAIL_FROM_NAME") || "alisim").trim() || "alisim";
+      const otpauthUrl = `otpauth://totp/${encodeURIComponent(`${issuer}:${user.email}`)}?secret=${encodeURIComponent(secret)}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30`;
+      return jsonResponse({ secret, otpauthUrl, issuer });
+    }
+
+    if (method === "POST" && path === "/api/auth/2fa/enable") {
+      const user = await getAuthUser(req, supabase);
+      if (!user) return jsonResponse({ error: "غير مسجل الدخول." }, 401);
+      const code = String(body?.code || "").trim();
+      const twoFaMap = await getKvValue<Record<string, any>>(supabase, "user_2fa_configs", {});
+      const rec = twoFaMap?.[user.id];
+      if (!rec?.pendingSecret) return jsonResponse({ error: "يرجى بدء إعداد المصادقة الثنائية أولاً." }, 400);
+      const check = await verifyTotpEdge(rec.pendingSecret, code, 1);
+      if (!check.valid) return jsonResponse({ error: "رمز التحقق غير صحيح. تأكد من وقت جهازك وأدخل الرمز الحالي." }, 400);
+      const plain: string[] = [];
+      const hashes: string[] = [];
+      for (let i = 0; i < 8; i++) {
+        const c = `${randomHex(2).toUpperCase()}-${randomHex(2).toUpperCase()}`;
+        plain.push(c);
+        hashes.push(await hashRecoveryEdge(c));
+      }
+      await setKvValue(supabase, "user_2fa_configs", {
+        ...(twoFaMap || {}),
+        [user.id]: {
+          enabled: true,
+          secret: rec.pendingSecret,
+          backupCodeHashes: hashes,
+          enabledAt: Date.now(),
+          lastUsedStep: check.matchedStep,
+        },
+      });
+      return jsonResponse({ ok: true, enabled: true, backupCodes: plain });
+    }
+
+    if (method === "POST" && path === "/api/auth/2fa/disable") {
+      const user = await getAuthUser(req, supabase);
+      if (!user) return jsonResponse({ error: "غير مسجل الدخول." }, 401);
+      const code = String(body?.code || "").trim();
+      const twoFaMap = await getKvValue<Record<string, any>>(supabase, "user_2fa_configs", {});
+      const rec = twoFaMap?.[user.id];
+      if (!rec?.enabled || !rec?.secret) return jsonResponse({ error: "المصادقة الثنائية غير مفعّلة." }, 400);
+      const check = await verifyTotpEdge(rec.secret, code, 1, rec.lastUsedStep);
+      const normHash = await hashRecoveryEdge(code);
+      const bIdx = (rec.backupCodeHashes || []).findIndex((h: string) => timingSafeStrEqEdge(h, normHash));
+      if (!check.valid && bIdx === -1) return jsonResponse({ error: "رمز المصادقة أو رمز الاسترداد غير صحيح." }, 400);
+      const nextMap = { ...(twoFaMap || {}) };
+      delete nextMap[user.id];
+      await setKvValue(supabase, "user_2fa_configs", nextMap);
+      return jsonResponse({ ok: true, enabled: false });
+    }
+
+    if (method === "POST" && path === "/api/auth/email/send-code") {
+      const user = await getAuthUser(req, supabase);
+      if (!user) return jsonResponse({ error: "غير مسجل الدخول." }, 401);
+      const flags = await getEdgeSecurityFlags(supabase, String(user.id), user.auth_provider);
+      if (flags.emailVerified) {
+        return jsonResponse({ ok: true, sent: false, alreadyVerified: true, message: "بريدك الإلكتروني مؤكد بالفعل ✓" });
+      }
+      const result = await issueEdgeEmailOtp(supabase, user);
+      if (!result.ok) return jsonResponse({ error: result.error, retryAfterSec: result.retryAfterSec }, 429);
+      return jsonResponse({ ok: true, sent: result.sent, email: user.email, expiresInSec: 900, message: result.message });
+    }
+
+    if (method === "POST" && path === "/api/auth/email/verify-code") {
+      const user = await getAuthUser(req, supabase);
+      if (!user) return jsonResponse({ error: "غير مسجل الدخول." }, 401);
+      const code = String(body?.code || "").trim();
+      if (!/^\d{6}$/.test(code)) return jsonResponse({ error: "يرجى إدخال رمز التأكيد المكوّن من 6 أرقام." }, 400);
+      const otpMap = await getKvValue<Record<string, any>>(supabase, "email_verification_codes", {});
+      const rec = otpMap?.[user.id];
+      if (!rec || Date.now() > Number(rec.expiresAt || 0)) {
+        return jsonResponse({ error: "انتهت صلاحية الرمز أو لم يتم طلبه بعد." }, 400);
+      }
+      if (Number(rec.attempts || 0) >= 5) {
+        const nextM = { ...(otpMap || {}) };
+        delete nextM[user.id];
+        await setKvValue(supabase, "email_verification_codes", nextM);
+        return jsonResponse({ error: "تم تجاوز المحاولات المسموح بها." }, 429);
+      }
+      const cand = await sha256HexEdge(`${rec.salt}::${code}`);
+      if (!timingSafeStrEqEdge(cand, rec.codeHash)) {
+        await setKvValue(supabase, "email_verification_codes", {
+          ...(otpMap || {}),
+          [user.id]: { ...rec, attempts: Number(rec.attempts || 0) + 1 },
+        });
+        return jsonResponse({ error: "رمز تأكيد البريد غير صحيح." }, 400);
+      }
+      const nextOtp = { ...(otpMap || {}) };
+      delete nextOtp[user.id];
+      const verMap = await getKvValue<Record<string, any>>(supabase, "user_email_verifications", {});
+      await Promise.all([
+        setKvValue(supabase, "email_verification_codes", nextOtp),
+        setKvValue(supabase, "user_email_verifications", { ...(verMap || {}), [user.id]: { verified: true, verifiedAt: Date.now() } }),
+      ]);
+      return jsonResponse({ ok: true, emailVerified: true, message: "تم تأكيد بريدك الإلكتروني بنجاح ✓" });
+    }
+
+    if (method === "GET" && path === "/api/admin/email-settings") {
+      const admin = await getAuthUser(req, supabase);
+      if (!admin || admin.role !== "ADMIN") return jsonResponse({ error: "صلاحيات المدير العام مطلوبة." }, 403);
+      const cfg = await getEdgeEmailConfig(supabase);
+      return jsonResponse({
+        provider: cfg.provider,
+        fromEmail: cfg.fromEmail,
+        fromName: cfg.fromName,
+        hasApiKey: Boolean(cfg.apiKey),
+        maskedApiKey: maskKey(cfg.apiKey),
+      });
+    }
+
+    if (method === "POST" && path === "/api/admin/email-settings") {
+      const admin = await getAuthUser(req, supabase);
+      if (!admin || admin.role !== "ADMIN") return jsonResponse({ error: "صلاحيات المدير العام مطلوبة." }, 403);
+      const pRaw = String(body?.provider || "resend").toLowerCase();
+      const provider = pRaw === "brevo" ? "brevo" : pRaw === "none" ? "none" : "resend";
+      const existing = await getEdgeEmailConfig(supabase);
+      const nextCfg = {
+        provider,
+        apiKey: String(body?.apiKey || "").trim() || existing.apiKey || "",
+        fromEmail: String(body?.fromEmail || "").trim().slice(0, 160) || existing.fromEmail || "",
+        fromName: String(body?.fromName || "alisim").trim().slice(0, 80) || "alisim",
+      };
+      await setKvValue(supabase, "email_delivery_config", nextCfg);
+      return jsonResponse({
+        ok: true,
+        provider: nextCfg.provider,
+        fromEmail: nextCfg.fromEmail,
+        fromName: nextCfg.fromName,
+        hasApiKey: Boolean(nextCfg.apiKey),
+        maskedApiKey: maskKey(nextCfg.apiKey),
+      });
+    }
+
+    if (method === "POST" && path === "/api/admin/email-settings/test") {
+      const admin = await getAuthUser(req, supabase);
+      if (!admin || admin.role !== "ADMIN") return jsonResponse({ error: "صلاحيات المدير العام مطلوبة." }, 403);
+      const toEmail = String(body?.toEmail || admin.email || "").trim();
+      if (!toEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(toEmail)) {
+        return jsonResponse({ error: "يرجى إدخال بريد إلكتروني صحيح." }, 400);
+      }
+      const cfg = await getEdgeEmailConfig(supabase);
+      const brand = cfg.fromName || "alisim";
+      const html = buildEdgeVerificationHtml(brand, admin.name_ar || "المدير العام", "482916", "اختبار قالب البريد الرسمي للمنصة");
+      const res = await sendEdgeEmail(cfg, toEmail, admin.name_ar || "", `اختبار قالب رسائل التحقق — ${brand}`, html);
+      if (!res.sent) return jsonResponse({ error: res.error || "تعذر إرسال البريد التجريبي." }, 400);
+      return jsonResponse({ ok: true, message: `تم إرسال بريد تجريبي بنجاح إلى ${toEmail} عبر ${res.provider.toUpperCase()}!` });
     }
 
     if (method === "GET" && path === "/api/auth/me") {
@@ -2719,12 +3267,20 @@ Deno.serve(async (req: Request) => {
       if (!resolved) return jsonResponse({ error: "غير مسجل الدخول." }, 401);
       const { user, token } = resolved;
       const newExp = Date.now() + MAX_SESSION_TTL_SEC * 1000;
-      const [kycMap] = await Promise.all([
+      const [kycMap, secFlags] = await Promise.all([
         loadKycMap(supabase),
+        getEdgeSecurityFlags(supabase, String(user.id), user.auth_provider),
         supabase.from("auth_sessions").update({ expires_at: newExp }).eq("token", token),
       ]);
       return jsonResponse(
-        { user: sanitizeDbUser(user, getKycForUser(kycMap, String(user.id))), token },
+        {
+          user: {
+            ...sanitizeDbUser(user, getKycForUser(kycMap, String(user.id))),
+            emailVerified: secFlags.emailVerified,
+            twoFactorEnabled: secFlags.twoFactorEnabled,
+          },
+          token,
+        },
         200,
         { "Set-Cookie": buildSessionSetCookie(token) }
       );
@@ -4125,34 +4681,102 @@ Deno.serve(async (req: Request) => {
       let fetchedTry: number | null = null;
       let sourceLabel = "CACHED_RATE";
 
+      const normalizeSyp = (v: number): number | null => {
+        if (!Number.isFinite(v) || v <= 0) return null;
+        if (v >= 500 && v <= 500000) return Math.round(v);
+        if (v >= 20 && v < 500) return Math.round(v * 100);
+        return null;
+      };
+
+      const extractSpTodayHtmlRates = (html: string): { buyOld: number | null; sellOld: number | null } => {
+        const cleanNum = (s?: string) => {
+          if (!s) return null;
+          const n = Number(String(s).replace(/,/g, "").trim());
+          return Number.isFinite(n) && n > 0 ? n : null;
+        };
+        const oldAr = Array.from(html.matchAll(/\(\s*([\d,]+(?:\.\d+)?)\s*قديمة\s*\)/g)).map((m) => cleanNum(m[1]));
+        if (oldAr.length >= 2 && oldAr[0] && oldAr[1]) return { buyOld: oldAr[0], sellOld: oldAr[1] };
+        const oldEn = Array.from(html.matchAll(/\(\s*([\d,]+(?:\.\d+)?)\s*old\s*\)/gi)).map((m) => cleanNum(m[1]));
+        if (oldEn.length >= 2 && oldEn[0] && oldEn[1]) return { buyOld: oldEn[0], sellOld: oldEn[1] };
+        const newAr = Array.from(html.matchAll(/([\d,]+(?:\.\d+)?)\s*ليرة\s*جديدة/g)).map((m) => cleanNum(m[1]));
+        if (newAr.length >= 2 && newAr[0] && newAr[1]) {
+          return { buyOld: Math.round(newAr[0] * 100), sellOld: Math.round(newAr[1] * 100) };
+        }
+        return { buyOld: null, sellOld: null };
+      };
+
+      // 1) Official SP-Today v2 API when valid key exists
       if (apiKey) {
         try {
           const resp = await fetch(`https://api-v2.sp-today.com/api/v1/currencies?key=${encodeURIComponent(apiKey)}`, {
-            headers: { Accept: "application/json", Authorization: `Bearer ${apiKey}` },
+            headers: { Accept: "application/json", Authorization: `Bearer ${apiKey}`, "X-API-Key": apiKey },
             signal: AbortSignal.timeout(6000),
           });
           if (resp.ok) {
             const json: any = await resp.json();
-            const list = Array.isArray(json?.data?.currencies) ? json.data.currencies : Array.isArray(json?.currencies) ? json.currencies : [];
+            const list = Array.isArray(json?.data?.currencies)
+              ? json.data.currencies
+              : Array.isArray(json?.currencies)
+              ? json.currencies
+              : [];
             const usdItem = list.find((i: any) => String(i?.code || "").toUpperCase() === "USD");
-            const usdDam = usdItem?.cities?.damascus || usdItem;
-            const askUsd = Number(usdDam?.sell || usdDam?.ask || usdDam?.buy || 0);
-            if (askUsd > 500) {
-              fetchedSyp = Math.round(askUsd);
+            const tryItem = list.find((i: any) => String(i?.code || "").toUpperCase() === "TRY");
+            const usdDam = usdItem?.cities?.damascus || usdItem?.cities?.aleppo || usdItem;
+            const tryDam = tryItem?.cities?.damascus || tryItem?.cities?.aleppo || tryItem;
+            const norm = normalizeSyp(Number(usdDam?.sell || usdDam?.ask || usdDam?.buy || 0));
+            if (norm) {
+              fetchedSyp = norm;
               sourceLabel = "SYRIA_TODAY_LIVE_API";
+            }
+            const askTryRaw = Number(tryDam?.sell || tryDam?.ask || tryDam?.buy || 0);
+            const tryOld = askTryRaw > 0 && askTryRaw < 20 ? askTryRaw * 100 : askTryRaw;
+            if (fetchedSyp && tryOld > 10) {
+              fetchedTry = Number((fetchedSyp / tryOld).toFixed(2));
             }
           }
         } catch {}
       }
 
+      // 2) Live SP-Today Damascus market feed (sp-today.com)
+      if (!fetchedSyp) {
+        try {
+          const spHeaders = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
+            "Accept-Language": "ar,en;q=0.9",
+          };
+          const [usdRes, tryRes] = await Promise.all([
+            fetch("https://sp-today.com/currency/us_dollar", { headers: spHeaders, signal: AbortSignal.timeout(7000) }),
+            fetch("https://sp-today.com/currency/turkish_lira", { headers: spHeaders, signal: AbortSignal.timeout(7000) }).catch(() => null),
+          ]);
+          if (usdRes.ok) {
+            const usdParsed = extractSpTodayHtmlRates(await usdRes.text());
+            const liveSell = normalizeSyp(usdParsed.sellOld || usdParsed.buyOld || 0);
+            if (liveSell) {
+              fetchedSyp = liveSell;
+              sourceLabel = "SYRIA_TODAY_LIVE_MARKET";
+            }
+          }
+          if (fetchedSyp && tryRes && tryRes.ok) {
+            const tryParsed = extractSpTodayHtmlRates(await tryRes.text());
+            const trySyp = tryParsed.sellOld || tryParsed.buyOld || 0;
+            if (trySyp > 10) {
+              fetchedTry = Number((fetchedSyp / trySyp).toFixed(2));
+            }
+          }
+        } catch {}
+      }
+
+      // 3) Global TRY & fallback SYP
       try {
         const fxResp = await fetch("https://open.er-api.com/v6/latest/USD", { signal: AbortSignal.timeout(5000) });
         if (fxResp.ok) {
           const fxJson: any = await fxResp.json();
-          if (Number(fxJson?.rates?.TRY) > 5) fetchedTry = Number(Number(fxJson.rates.TRY).toFixed(2));
+          if (!fetchedTry && Number(fxJson?.rates?.TRY) > 5) {
+            fetchedTry = Number(Number(fxJson.rates.TRY).toFixed(2));
+          }
           if (!fetchedSyp && Number(fxJson?.rates?.SYP) > 1000) {
             fetchedSyp = Math.round(Number(fxJson.rates.SYP));
-            sourceLabel = "OPEN_FX_LIVE";
+            sourceLabel = "OPEN_FX_FALLBACK";
           }
         }
       } catch {}
@@ -4160,7 +4784,10 @@ Deno.serve(async (req: Request) => {
       const finalSyp = fetchedSyp || cfg.usdToSypRate;
       const finalTry = fetchedTry || cfg.usdToTryRate;
       if (fetchedSyp || fetchedTry) {
-        await supabase.from("app_settings").update({ usd_to_syp_rate: finalSyp, usd_to_try_rate: finalTry }).eq("id", "global_config");
+        await supabase
+          .from("app_settings")
+          .update({ usd_to_syp_rate: finalSyp, usd_to_try_rate: finalTry, updated_at: new Date().toISOString() })
+          .eq("id", "global_config");
       }
 
       return jsonResponse({
@@ -4415,13 +5042,27 @@ Deno.serve(async (req: Request) => {
     }
 
     if (method === "DELETE" && path.startsWith("/api/admin/staff/")) {
-      const id = path.split("/")[4];
+      const caller = await getAuthUser(req, supabase);
+      if (!caller || caller.role !== "ADMIN") {
+        return jsonResponse({ error: "يتطلب هذا الإجراء صلاحية المدير العام." }, 403);
+      }
+      const id = decodeURIComponent(path.split("/")[4] || "").trim();
+      if (!id) return jsonResponse({ error: "معرف المستخدم غير صالح." }, 400);
       const { data: target } = await supabase.from("auth_users").select("*").eq("id", id).maybeSingle();
-      if (target?.role === "ADMIN" || target?.is_protected_admin) {
+      const targetEmail = String(target?.email || "").toLowerCase();
+      const isOwnerTarget = targetEmail === OWNER_ADMIN_EMAIL || id === "usr-admin-1";
+      const isSelf = id === String(caller.id);
+      if (isOwnerTarget || isSelf || (target?.is_protected_admin && String(caller.email).toLowerCase() !== OWNER_ADMIN_EMAIL)) {
         return jsonResponse({ error: "حساب المدير العام محمي أمنياً ولا يمكن حذفه." }, 403);
       }
-      await supabase.from("auth_users").delete().eq("id", id);
-      return jsonResponse({ ok: true });
+      await Promise.all([
+        supabase.from("auth_sessions").delete().eq("user_id", id),
+        supabase.from("user_wallets").delete().eq("user_id", id),
+        supabase.from("support_conversations").delete().eq("user_id", id),
+        supabase.from("user_favorites").delete().eq("user_id", id),
+        supabase.from("auth_users").delete().eq("id", id),
+      ]);
+      return jsonResponse({ ok: true, deletedUserId: id });
     }
 
     if (path === "/api/admin/audit-logs") {

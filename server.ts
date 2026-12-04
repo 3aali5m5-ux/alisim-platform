@@ -7,6 +7,18 @@ import dotenv from 'dotenv';
 import path from 'path';
 import fs from 'fs';
 import * as webpushModule from 'web-push';
+import {
+  generateBase32Secret,
+  verifyTotpCode,
+  buildTotpOtpAuthUrl,
+  generateRecoveryCodes,
+  hashNormalizedToken,
+  sha256Hex,
+  constantTimeHexEqual,
+  buildVerificationEmailHtml,
+  sendPlatformEmail,
+  type EmailDeliveryConfig,
+} from './src/server/securityAndEmail';
 const webpush: any = (webpushModule as any).default || webpushModule;
 
 dotenv.config({ override: true });
@@ -1337,16 +1349,44 @@ async function fetchDynamicCountries(): Promise<LiveGrizzlyCountryItem[]> {
   const list: LiveGrizzlyCountryItem[] = [];
   const seenIds = new Set<string>();
 
-  try {
-    const resp = await fetch(
+  // Fetch authoritative handler_api getCountries alongside public catalog for strict ID compatibility
+  const handlerCountriesMap = new Map<string, any>();
+  const [webRes, handlerRaw] = await Promise.all([
+    fetch(
       'https://grizzlysms.com/api/country?per-page=500&fields=external_id,name,phone_code,popular,sort,sort_list,status,slug,icon_id,name_intl',
       { signal: AbortSignal.timeout(8000) }
-    );
-    if (resp.ok) {
-      const rawList = await resp.json();
+    ).catch(() => null),
+    serverConfig.grizzlyApiKey.trim()
+      ? callGrizzlyApi({ action: 'getCountries' }).catch(() => '')
+      : Promise.resolve(''),
+  ]);
+
+  if (handlerRaw && (handlerRaw.trim().startsWith('{') || handlerRaw.trim().startsWith('['))) {
+    try {
+      const parsed = JSON.parse(handlerRaw);
+      const entries = Array.isArray(parsed)
+        ? parsed.map((item: any) => [String(item?.id ?? ''), item])
+        : Object.entries(parsed);
+      for (const [k, val] of entries) {
+        const id = String((val as any)?.id ?? k).trim();
+        if (id) handlerCountriesMap.set(id, val);
+      }
+    } catch {}
+  }
+
+  if (webRes && webRes.ok) {
+    try {
+      const rawList = await webRes.json();
       if (Array.isArray(rawList)) {
         const active = rawList
-          .filter((c: any) => c && Number(c.status ?? 1) === 1 && c.external_id !== null && c.external_id !== undefined && String(c.external_id) !== '')
+          .filter((c: any) => {
+            if (!c || Number(c.status ?? 1) !== 1) return false;
+            const extId = c.external_id !== null && c.external_id !== undefined ? String(c.external_id).trim() : '';
+            if (!extId) return false;
+            // Exclude non-existent IDs that handler_api.php does not recognize
+            if (handlerCountriesMap.size > 0 && !handlerCountriesMap.has(extId)) return false;
+            return true;
+          })
           .sort((a: any, b: any) => {
             const popA = Number(a.popular || 0);
             const popB = Number(b.popular || 0);
@@ -1380,38 +1420,26 @@ async function fetchDynamicCountries(): Promise<LiveGrizzlyCountryItem[]> {
           });
         }
       }
-    }
-  } catch {
-    // Fallback to handler_api getCountries if public catalog endpoint times out
+    } catch {}
   }
 
-  if (list.length === 0 && serverConfig.grizzlyApiKey.trim()) {
-    try {
-      const raw = await callGrizzlyApi({ action: 'getCountries' });
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object') {
-        const entries = Array.isArray(parsed)
-          ? parsed.map((item: any) => [String(item?.id ?? ''), item])
-          : Object.entries(parsed);
-        for (const [k, val] of entries) {
-          const id = String((val as any)?.id ?? k).trim();
-          if (!id || seenIds.has(id)) continue;
-          seenIds.add(id);
-          const v = val as any;
-          const eng = String(v?.eng || v?.name || v?.title || `Country #${id}`).trim();
-          const dial = v?.phone_code ? `+${String(v.phone_code).replace(/^\+/, '')}` : '';
-          list.push({
-            id,
-            nameAr: eng,
-            nameEn: eng,
-            nameTr: eng,
-            iso2: String(v?.iso || v?.iso2 || id).toLowerCase(),
-            dialCode: dial,
-            region: 'europe',
-          });
-        }
-      }
-    } catch {}
+  // Append any valid countries present in handler_api getCountries that were missing from public web catalog
+  if (handlerCountriesMap.size > 0) {
+    for (const [id, v] of handlerCountriesMap.entries()) {
+      if (!id || seenIds.has(id)) continue;
+      seenIds.add(id);
+      const eng = String(v?.eng || v?.name || v?.title || `Country #${id}`).trim();
+      const dial = v?.phone_code ? `+${String(v.phone_code).replace(/^\+/, '')}` : '';
+      list.push({
+        id,
+        nameAr: eng,
+        nameEn: eng,
+        nameTr: eng,
+        iso2: String(v?.iso || v?.iso2 || id).toLowerCase(),
+        dialCode: dial,
+        region: 'europe',
+      });
+    }
   }
 
   if (list.length > 0) {
@@ -1640,36 +1668,38 @@ app.get('/api/grizzly/sms/catalog', async (req, res) => {
             const cost = Number(vObj.price ?? vObj.cost ?? 0);
             const count = Number(vObj.count ?? 0);
             const byPrice = new Map<string, { providerId: string; count: number; priceRub: number }>();
+            // Always anchor Tier 0 to Grizzly's official headline market price with open provider routing ('direct')
+            // so we never trap buyers inside a throttled sub-market phantom provider that returns NO_NUMBERS.
+            if (cost > 0) {
+              const basePriceKey = Number(cost.toFixed(4)).toFixed(4);
+              byPrice.set(basePriceKey, {
+                providerId: 'direct',
+                count,
+                priceRub: Number(cost.toFixed(4)),
+              });
+            }
             if (vObj.providers && typeof vObj.providers === 'object') {
               for (const [pId, pData] of Object.entries(vObj.providers)) {
                 const pd = pData as any;
                 const pPrices = Array.isArray(pd.price) ? pd.price.map(Number) : [Number(pd.price || cost)];
                 const pCount = Number(pd.count || 0);
+                if (pCount <= 0) continue;
                 for (const pr of pPrices) {
-                  if (pr > 0) {
+                  // Ignore phantom sub-market prices strictly below Grizzly's official market price
+                  if (pr > 0 && (cost <= 0 || pr >= cost * 0.995)) {
                     const priceKey = Number(pr.toFixed(4)).toFixed(4);
                     const existing = byPrice.get(priceKey);
                     if (!existing) {
                       byPrice.set(priceKey, {
-                        providerId: String(pd.provider_id || pId),
-                        count: pCount > 0 ? pCount : count,
+                        providerId: 'direct',
+                        count: pCount,
                         priceRub: Number(pr.toFixed(4)),
                       });
-                    } else if (pCount > 0) {
+                    } else if (existing.providerId !== 'direct') {
                       existing.count += pCount;
                     }
                   }
                 }
-              }
-            }
-            if (cost > 0) {
-              const basePriceKey = Number(cost.toFixed(4)).toFixed(4);
-              if (!byPrice.has(basePriceKey)) {
-                byPrice.set(basePriceKey, {
-                  providerId: 'direct',
-                  count,
-                  priceRub: Number(cost.toFixed(4)),
-                });
               }
             }
             const rawTiers = Array.from(byPrice.values()).sort((a, b) => a.priceRub - b.priceRub);
@@ -1954,20 +1984,52 @@ app.post('/api/grizzly/sms/buy', async (req, res) => {
     try {
       const apiParams: Record<string, string> = {
         action: useV2 ? 'getNumberV2' : 'getNumber',
-        service: String(serviceCode),
-        country: country.id === 'any' ? 'any' : String(country.id),
+        service: String(serviceCode).trim(),
+        country: country.id === 'any' ? 'any' : String(country.id).trim(),
       };
-      if (maxPrice) {
-        apiParams.maxPrice = String(maxPrice);
-      } else if (selectedTierPriceRub) {
-        apiParams.maxPrice = String(Number((Number(selectedTierPriceRub) * 1.05).toFixed(4)));
+      const numericMax = Number(maxPrice || 0);
+      const numericTierBase = Number(selectedTierPriceRub || 0);
+      const effectiveMaxPrice =
+        numericMax > 0
+          ? numericMax
+          : numericTierBase > 0
+          ? Number((numericTierBase * 1.08).toFixed(4))
+          : 0;
+      if (effectiveMaxPrice > 0) {
+        apiParams.maxPrice = String(effectiveMaxPrice);
       }
       if (minPrice) apiParams.minPrice = String(minPrice);
-      if (providerIds) apiParams.providerIds = String(providerIds);
+      // Only forward providerIds if a single clean numeric provider ID was explicitly specified
+      const cleanProviderId =
+        providerIds && /^\d+$/.test(String(providerIds).trim()) ? String(providerIds).trim() : '';
+      if (cleanProviderId) apiParams.providerIds = cleanProviderId;
       if (exceptProviderIds) apiParams.exceptProviderIds = String(exceptProviderIds);
       if (phoneException) apiParams.phoneException = String(phoneException);
 
-      const apiResp = await callGrizzlyApi(apiParams);
+      let apiResp = (await callGrizzlyApi(apiParams)).trim();
+
+      // If locked providerIds returned NO_NUMBERS, immediately retry with open provider routing (same maxPrice)
+      if (apiResp === 'NO_NUMBERS' && apiParams.providerIds) {
+        const openParams = { ...apiParams };
+        delete openParams.providerIds;
+        apiResp = (await callGrizzlyApi(openParams)).trim();
+      }
+
+      // If getNumberV2 returned WRONG_MAX_PRICE or BAD_ACTION, fall back cleanly to getNumber
+      if (
+        useV2 &&
+        (apiResp.startsWith('WRONG_MAX_PRICE') || apiResp === 'BAD_ACTION')
+      ) {
+        const fallbackParams: Record<string, string> = {
+          action: 'getNumber',
+          service: apiParams.service,
+          country: apiParams.country,
+        };
+        if (effectiveMaxPrice > 0) {
+          fallbackParams.maxPrice = String(Number((effectiveMaxPrice * 1.05).toFixed(4)));
+        }
+        apiResp = (await callGrizzlyApi(fallbackParams)).trim();
+      }
 
       if (apiResp.startsWith('{')) {
         const parsed = JSON.parse(apiResp);
@@ -2000,14 +2062,14 @@ app.post('/api/grizzly/sms/buy', async (req, res) => {
         cancelLockSec = MIN_SMS_CANCEL_LOCK_SEC;
         cancelAvailableAtMs = purchaseTimeMs + cancelLockSec * 1000;
         isLiveApi = true;
-      } else if (apiResp === 'NO_NUMBERS') {
+      } else if (apiResp === 'NO_NUMBERS' || apiResp.startsWith('NO_NUMBERS')) {
         return res.status(400).json({
           error: 'لم يتم العثور على رقم متاح بهذا السعر حالياً. اختر فئة سعرية أعلى من القائمة أدناه وحاول مجدداً.',
           code: 'NO_NUMBERS',
         });
-      } else if (apiResp === 'NO_BALANCE') {
+      } else if (apiResp === 'NO_BALANCE' || apiResp.startsWith('NO_BALANCE')) {
         return res.status(400).json({
-          error: 'الخدمة مشغولة حالياً ولا تتوفر أرقام كافية، يرجى المحاولة بعد قليل أو التواصل مع الدعم.',
+          error: 'رصيد المزود غير كافٍ مؤقتاً لتنفيذ الطلب، يرجى المحاولة بعد قليل أو التواصل مع الدعم.',
           code: 'NO_BALANCE',
         });
       } else if (apiResp === 'BAD_KEY') {
@@ -2015,15 +2077,26 @@ app.post('/api/grizzly/sms/buy', async (req, res) => {
           error: 'تعذر إتمام الطلب مؤقتاً بسبب إعدادات التفعيل، يرجى التواصل مع الإدارة.',
           code: 'BAD_KEY',
         });
+      } else if (apiResp === 'BAD_SERVICE' || apiResp === 'BAD_COUNTRY') {
+        return res.status(400).json({
+          error: 'هذا التطبيق أو الدولة غير مدعومين حالياً على الخادم الأساسي. يرجى تحديث القائمة واختيار دولة أخرى.',
+          code: apiResp,
+        });
       } else if (apiResp.includes('SERVICE_UNAVAILABLE_REGION')) {
         return res.status(400).json({
           error: 'الخدمة غير متاحة مؤقتاً في هذه المنطقة.',
           code: 'REGION_ERROR',
         });
+      } else if (apiResp) {
+        return res.status(400).json({
+          error: `تعذر إصدار الرقم من المزود (${apiResp.slice(0, 60)}). يرجى اختيار فئة سعرية أخرى أو دولة أخرى.`,
+          code: 'UPSTREAM_ERROR',
+        });
       }
     } catch {
       return res.status(500).json({
         error: 'تعذر إتمام الاتصال بخدمة التفعيل حالياً، يرجى المحاولة مجدداً.',
+        code: 'UPSTREAM_NETWORK_ERROR',
       });
     }
   }
@@ -3703,7 +3776,19 @@ app.post('/api/auth/register', async (req, res) => {
   }
   const token = createSessionToken(newUser.id, newUser.role);
   setSessionCookie(req, res, token);
-  res.json({ token, user: sanitizeUser(newUser) });
+
+  // Dispatch branded 6-digit email verification code automatically (non-blocking)
+  let emailVerificationSent = false;
+  try {
+    const emailRes = await issueAndSendEmailVerificationCode(newUser);
+    emailVerificationSent = emailRes.sent;
+  } catch {}
+
+  res.json({
+    token,
+    user: { ...sanitizeUser(newUser), emailVerified: false, twoFactorEnabled: false },
+    emailVerificationSent,
+  });
 });
 
 app.post('/api/auth/login', async (req, res) => {
@@ -3726,10 +3811,462 @@ app.post('/api/auth/login', async (req, res) => {
     return res.status(401).json({ error: 'البريد الإلكتروني أو كلمة المرور غير صحيحة.' });
   }
 
+  const secFlags = await getUserSecurityFlags(user.id, user.authProvider);
+  if (secFlags.twoFactorEnabled) {
+    const pending2faToken = crypto.randomBytes(24).toString('hex');
+    const pendingMap = await getKvValue<Record<string, { userId: string; email: string; expiresAt: number; attempts: number }>>(
+      'pending_2fa_logins',
+      {}
+    );
+    const now = Date.now();
+    const cleaned: Record<string, { userId: string; email: string; expiresAt: number; attempts: number }> = {};
+    for (const [k, v] of Object.entries(pendingMap || {})) {
+      if (v && Number(v.expiresAt) > now) cleaned[k] = v;
+    }
+    cleaned[sha256Hex(pending2faToken)] = {
+      userId: user.id,
+      email: user.email,
+      expiresAt: now + 5 * 60_000,
+      attempts: 0,
+    };
+    await setKvValue('pending_2fa_logins', cleaned);
+    return res.json({
+      requires2FA: true,
+      pending2faToken,
+      email: user.email,
+      message: 'يرجى إدخال رمز المصادقة الثنائية (6 أرقام) من تطبيق Authenticator لإتمام الدخول.',
+    });
+  }
+
   user.lastActiveAt = Date.now();
   const token = createSessionToken(user.id, user.role);
   setSessionCookie(req, res, token);
-  res.json({ token, user: sanitizeUser(user) });
+  res.json({
+    token,
+    user: {
+      ...sanitizeUser(user),
+      emailVerified: secFlags.emailVerified,
+      twoFactorEnabled: secFlags.twoFactorEnabled,
+    },
+  });
+});
+
+// ============================================================================
+// REAL TOTP 2FA (RFC 6238) + BRANDED EMAIL OTP VERIFICATION & ADMIN MAIL CONFIG
+// ============================================================================
+
+interface StoredUser2faConfig {
+  enabled: boolean;
+  secret?: string;
+  pendingSecret?: string;
+  backupCodeHashes: string[];
+  enabledAt?: number;
+  lastUsedStep?: number;
+}
+
+interface StoredEmailOtpRecord {
+  email: string;
+  codeHash: string;
+  salt: string;
+  expiresAt: number;
+  attempts: number;
+  lastSentAt: number;
+  hourlyCount: number;
+  hourlyWindowStart: number;
+}
+
+async function getEffectiveEmailDeliveryConfig(): Promise<EmailDeliveryConfig> {
+  const kvCfg = await getKvValue<Partial<EmailDeliveryConfig>>('email_delivery_config', {});
+  const envResend = (process.env.RESEND_API_KEY || '').trim();
+  const envBrevo = (process.env.BREVO_API_KEY || '').trim();
+  const envFrom = (process.env.MAIL_FROM || '').trim();
+  const envName = (process.env.MAIL_FROM_NAME || 'alisim').trim();
+
+  if (kvCfg && kvCfg.provider && kvCfg.provider !== 'none' && kvCfg.apiKey) {
+    return {
+      provider: kvCfg.provider === 'brevo' ? 'brevo' : 'resend',
+      apiKey: String(kvCfg.apiKey).trim(),
+      fromEmail: String(kvCfg.fromEmail || envFrom || '').trim(),
+      fromName: String(kvCfg.fromName || envName || 'alisim').trim(),
+    };
+  }
+  if (envResend) {
+    return { provider: 'resend', apiKey: envResend, fromEmail: envFrom, fromName: envName };
+  }
+  if (envBrevo) {
+    return { provider: 'brevo', apiKey: envBrevo, fromEmail: envFrom, fromName: envName };
+  }
+  return { provider: 'none', apiKey: '', fromEmail: envFrom, fromName: envName };
+}
+
+async function getUserSecurityFlags(
+  userId: string,
+  authProvider?: string
+): Promise<{ twoFactorEnabled: boolean; emailVerified: boolean; backupCodesRemaining: number }> {
+  const [twoFaMap, emailMap] = await Promise.all([
+    getKvValue<Record<string, StoredUser2faConfig>>('user_2fa_configs', {}),
+    getKvValue<Record<string, { verified: boolean; verifiedAt?: number }>>('user_email_verifications', {}),
+  ]);
+  const rec2fa = twoFaMap?.[userId];
+  const recEmail = emailMap?.[userId];
+  return {
+    twoFactorEnabled: Boolean(rec2fa?.enabled && rec2fa?.secret),
+    emailVerified: Boolean(recEmail?.verified || authProvider === 'google'),
+    backupCodesRemaining: Array.isArray(rec2fa?.backupCodeHashes) ? rec2fa.backupCodeHashes.length : 0,
+  };
+}
+
+async function issueAndSendEmailVerificationCode(user: AuthRecord): Promise<{
+  ok: boolean;
+  sent: boolean;
+  retryAfterSec?: number;
+  error?: string;
+  message: string;
+}> {
+  const otpMap = await getKvValue<Record<string, StoredEmailOtpRecord>>('email_verification_codes', {});
+  const now = Date.now();
+  const existing = otpMap?.[user.id];
+
+  if (existing && now - Number(existing.lastSentAt || 0) < 60_000) {
+    const retryAfterSec = Math.ceil((60_000 - (now - Number(existing.lastSentAt))) / 1000);
+    return {
+      ok: false,
+      sent: false,
+      retryAfterSec,
+      error: `يرجى الانتظار ${retryAfterSec} ثانية قبل طلب رمز تأكيد جديد.`,
+      message: `يرجى الانتظار ${retryAfterSec} ثانية قبل طلب رمز جديد.`,
+    };
+  }
+
+  const withinHour = existing && now - Number(existing.hourlyWindowStart || 0) < 3600_000;
+  const hourlyCount = withinHour ? Number(existing.hourlyCount || 0) : 0;
+  if (hourlyCount >= 5) {
+    return {
+      ok: false,
+      sent: false,
+      retryAfterSec: 600,
+      error: 'تجاوزت الحد المسموح به لطلبات الرمز خلال هذه الساعة. يرجى المحاولة لاحقاً.',
+      message: 'تجاوزت الحد المسموح به لطلبات الرمز.',
+    };
+  }
+
+  const code = String(crypto.randomInt(100000, 999999));
+  const salt = crypto.randomBytes(12).toString('hex');
+  const codeHash = sha256Hex(`${salt}::${code}`);
+
+  const nextMap = { ...(otpMap || {}) };
+  nextMap[user.id] = {
+    email: user.email,
+    codeHash,
+    salt,
+    expiresAt: now + 15 * 60_000,
+    attempts: 0,
+    lastSentAt: now,
+    hourlyCount: hourlyCount + 1,
+    hourlyWindowStart: withinHour ? existing!.hourlyWindowStart : now,
+  };
+  await setKvValue('email_verification_codes', nextMap);
+
+  const emailCfg = await getEffectiveEmailDeliveryConfig();
+  const brandName = emailCfg.fromName || 'alisim';
+  const html = buildVerificationEmailHtml({
+    platformName: brandName,
+    recipientName: user.nameAr || user.email.split('@')[0],
+    code,
+    expiresMinutes: 15,
+    purposeTitle: 'تأكيد البريد الإلكتروني لحسابك',
+  });
+
+  const sendRes = await sendPlatformEmail(emailCfg, {
+    to: user.email,
+    recipientName: user.nameAr,
+    subject: `رمز تأكيد البريد الإلكتروني (${code}) — ${brandName}`,
+    html,
+  });
+
+  if (!sendRes.sent) {
+    return {
+      ok: true,
+      sent: false,
+      message: sendRes.error || 'تعذر إرسال البريد الإلكتروني حالياً. يرجى التواصل مع الإدارة لتفعيل مزود البريد.',
+    };
+  }
+  return {
+    ok: true,
+    sent: true,
+    message: `تم إرسال رمز التأكيد (6 أرقام) إلى ${user.email} بنجاح! صالح لمدة 15 دقيقة.`,
+  };
+}
+
+app.get('/api/auth/security/status', requireAuth, async (req, res) => {
+  const user: AuthRecord = (req as any).authUser;
+  const [flags, emailCfg] = await Promise.all([
+    getUserSecurityFlags(user.id, user.authProvider),
+    getEffectiveEmailDeliveryConfig(),
+  ]);
+  res.json({
+    ...flags,
+    email: user.email,
+    emailProviderConfigured: emailCfg.provider !== 'none' && Boolean(emailCfg.apiKey),
+  });
+});
+
+app.post('/api/auth/2fa/setup', requireAuth, async (req, res) => {
+  const user: AuthRecord = (req as any).authUser;
+  const twoFaMap = await getKvValue<Record<string, StoredUser2faConfig>>('user_2fa_configs', {});
+  const existing = twoFaMap?.[user.id];
+  if (existing?.enabled && existing?.secret) {
+    return res.status(400).json({ error: 'المصادقة الثنائية مفعّلة بالفعل لهذا الحساب.' });
+  }
+  const secret = generateBase32Secret(20);
+  const nextMap: Record<string, StoredUser2faConfig> = {
+    ...(twoFaMap || {}),
+    [user.id]: {
+      enabled: false,
+      pendingSecret: secret,
+      backupCodeHashes: [],
+    },
+  };
+  await setKvValue('user_2fa_configs', nextMap);
+  const issuer = (process.env.MAIL_FROM_NAME || 'alisim').trim() || 'alisim';
+  const otpauthUrl = buildTotpOtpAuthUrl(user.email, secret, issuer);
+  res.json({ secret, otpauthUrl, issuer });
+});
+
+app.post('/api/auth/2fa/enable', requireAuth, async (req, res) => {
+  const user: AuthRecord = (req as any).authUser;
+  const code = String(req.body?.code || '').trim();
+  const twoFaMap = await getKvValue<Record<string, StoredUser2faConfig>>('user_2fa_configs', {});
+  const rec = twoFaMap?.[user.id];
+  if (!rec?.pendingSecret) {
+    return res.status(400).json({ error: 'يرجى بدء إعداد المصادقة الثنائية أولاً وتوليد رمز QR.' });
+  }
+  const verified = verifyTotpCode(rec.pendingSecret, code, 1);
+  if (!verified.valid) {
+    return res.status(400).json({ error: 'رمز التحقق غير صحيح. تأكد من ضبط وقت جهازك وأدخل الرمز الحالي المكون من 6 أرقام.' });
+  }
+  const recovery = generateRecoveryCodes(8);
+  const nextMap: Record<string, StoredUser2faConfig> = {
+    ...(twoFaMap || {}),
+    [user.id]: {
+      enabled: true,
+      secret: rec.pendingSecret,
+      backupCodeHashes: recovery.hashes,
+      enabledAt: Date.now(),
+      lastUsedStep: verified.matchedStep,
+    },
+  };
+  await setKvValue('user_2fa_configs', nextMap);
+  res.json({ ok: true, enabled: true, backupCodes: recovery.plain });
+});
+
+app.post('/api/auth/2fa/disable', requireAuth, async (req, res) => {
+  const user: AuthRecord = (req as any).authUser;
+  const code = String(req.body?.code || '').trim();
+  const twoFaMap = await getKvValue<Record<string, StoredUser2faConfig>>('user_2fa_configs', {});
+  const rec = twoFaMap?.[user.id];
+  if (!rec?.enabled || !rec?.secret) {
+    return res.status(400).json({ error: 'المصادقة الثنائية غير مفعّلة لهذا الحساب.' });
+  }
+  const totpCheck = verifyTotpCode(rec.secret, code, 1, rec.lastUsedStep);
+  const normHash = hashNormalizedToken(code);
+  const backupMatchIdx = (rec.backupCodeHashes || []).findIndex((h) => constantTimeHexEqual(h, normHash));
+  if (!totpCheck.valid && backupMatchIdx === -1) {
+    return res.status(400).json({ error: 'رمز المصادقة الثنائية أو رمز الاسترداد غير صحيح.' });
+  }
+  const nextMap = { ...(twoFaMap || {}) };
+  delete nextMap[user.id];
+  await setKvValue('user_2fa_configs', nextMap);
+  res.json({ ok: true, enabled: false });
+});
+
+app.post('/api/auth/login/verify-2fa', async (req, res) => {
+  const pendingToken = String(req.body?.pending2faToken || '').trim();
+  const code = String(req.body?.code || '').trim();
+  if (!pendingToken || !code) {
+    return res.status(400).json({ error: 'يرجى إدخال رمز المصادقة الثنائية لإتمام تسجيل الدخول.' });
+  }
+  const tokenHash = sha256Hex(pendingToken);
+  const pendingMap = await getKvValue<Record<string, { userId: string; email: string; expiresAt: number; attempts: number }>>(
+    'pending_2fa_logins',
+    {}
+  );
+  const entry = pendingMap?.[tokenHash];
+  if (!entry || Date.now() > Number(entry.expiresAt || 0)) {
+    return res.status(401).json({ error: 'انتهت صلاحية جلسة التحقق بخطوتين. يرجى تسجيل الدخول مجدداً.' });
+  }
+  if (Number(entry.attempts || 0) >= 5) {
+    const nextPending = { ...(pendingMap || {}) };
+    delete nextPending[tokenHash];
+    await setKvValue('pending_2fa_logins', nextPending);
+    return res.status(429).json({ error: 'تم تجاوز عدد المحاولات المسموح بها. يرجى إعادة تسجيل الدخول.' });
+  }
+
+  const twoFaMap = await getKvValue<Record<string, StoredUser2faConfig>>('user_2fa_configs', {});
+  const rec = twoFaMap?.[entry.userId];
+  if (!rec?.enabled || !rec?.secret) {
+    return res.status(400).json({ error: 'تعذر التحقق من إعدادات المصادقة الثنائية.' });
+  }
+
+  const totpCheck = verifyTotpCode(rec.secret, code, 1, rec.lastUsedStep);
+  const normHash = hashNormalizedToken(code);
+  const backupIdx = (rec.backupCodeHashes || []).findIndex((h) => constantTimeHexEqual(h, normHash));
+
+  if (!totpCheck.valid && backupIdx === -1) {
+    const nextPending = { ...(pendingMap || {}) };
+    nextPending[tokenHash] = { ...entry, attempts: Number(entry.attempts || 0) + 1 };
+    await setKvValue('pending_2fa_logins', nextPending);
+    return res.status(401).json({ error: 'رمز المصادقة الثنائية غير صحيح. حاول مجدداً.' });
+  }
+
+  // Consume single-use pending token & update anti-replay step / backup code list
+  const nextPending = { ...(pendingMap || {}) };
+  delete nextPending[tokenHash];
+  const updated2fa: StoredUser2faConfig = {
+    ...rec,
+    lastUsedStep: totpCheck.valid ? totpCheck.matchedStep : rec.lastUsedStep,
+    backupCodeHashes:
+      backupIdx !== -1
+        ? rec.backupCodeHashes.filter((_, idx) => idx !== backupIdx)
+        : rec.backupCodeHashes,
+  };
+  await Promise.all([
+    setKvValue('pending_2fa_logins', nextPending),
+    setKvValue('user_2fa_configs', { ...(twoFaMap || {}), [entry.userId]: updated2fa }),
+  ]);
+
+  const user = await syncAuthUserFromSupabase(entry.email);
+  if (!user) return res.status(404).json({ error: 'الحساب غير موجود.' });
+  user.lastActiveAt = Date.now();
+  const token = createSessionToken(user.id, user.role);
+  setSessionCookie(req, res, token);
+  const flags = await getUserSecurityFlags(user.id, user.authProvider);
+  res.json({
+    token,
+    user: { ...sanitizeUser(user), emailVerified: flags.emailVerified, twoFactorEnabled: flags.twoFactorEnabled },
+  });
+});
+
+app.post('/api/auth/email/send-code', requireAuth, async (req, res) => {
+  const user: AuthRecord = (req as any).authUser;
+  const flags = await getUserSecurityFlags(user.id, user.authProvider);
+  if (flags.emailVerified) {
+    return res.json({ ok: true, sent: false, alreadyVerified: true, message: 'بريدك الإلكتروني مؤكد بالفعل ✓' });
+  }
+  const result = await issueAndSendEmailVerificationCode(user);
+  if (!result.ok) {
+    return res.status(429).json({ error: result.error, retryAfterSec: result.retryAfterSec });
+  }
+  res.json({
+    ok: true,
+    sent: result.sent,
+    email: user.email,
+    expiresInSec: 900,
+    message: result.message,
+  });
+});
+
+app.post('/api/auth/email/verify-code', requireAuth, async (req, res) => {
+  const user: AuthRecord = (req as any).authUser;
+  const code = String(req.body?.code || '').trim();
+  if (!/^\d{6}$/.test(code)) {
+    return res.status(400).json({ error: 'يرجى إدخال رمز التأكيد المكوّن من 6 أرقام.' });
+  }
+  const otpMap = await getKvValue<Record<string, StoredEmailOtpRecord>>('email_verification_codes', {});
+  const rec = otpMap?.[user.id];
+  if (!rec || Date.now() > Number(rec.expiresAt || 0)) {
+    return res.status(400).json({ error: 'انتهت صلاحية رمز التأكيد أو لم يتم طلبه بعد. اطلب رمزاً جديداً.' });
+  }
+  if (Number(rec.attempts || 0) >= 5) {
+    const nextMap = { ...(otpMap || {}) };
+    delete nextMap[user.id];
+    await setKvValue('email_verification_codes', nextMap);
+    return res.status(429).json({ error: 'تم تجاوز المحاولات المسموح بها. يرجى طلب رمز تأكيد جديد.' });
+  }
+  const candidateHash = sha256Hex(`${rec.salt}::${code}`);
+  if (!constantTimeHexEqual(candidateHash, rec.codeHash)) {
+    const nextMap = { ...(otpMap || {}), [user.id]: { ...rec, attempts: Number(rec.attempts || 0) + 1 } };
+    await setKvValue('email_verification_codes', nextMap);
+    return res.status(400).json({ error: 'رمز تأكيد البريد غير صحيح.' });
+  }
+
+  const nextOtpMap = { ...(otpMap || {}) };
+  delete nextOtpMap[user.id];
+  const emailVerMap = await getKvValue<Record<string, { verified: boolean; verifiedAt: number }>>(
+    'user_email_verifications',
+    {}
+  );
+  await Promise.all([
+    setKvValue('email_verification_codes', nextOtpMap),
+    setKvValue('user_email_verifications', {
+      ...(emailVerMap || {}),
+      [user.id]: { verified: true, verifiedAt: Date.now() },
+    }),
+  ]);
+  res.json({ ok: true, emailVerified: true, message: 'تم تأكيد بريدك الإلكتروني بنجاح ✓' });
+});
+
+app.get('/api/admin/email-settings', requireAdmin, async (_req, res) => {
+  const cfg = await getEffectiveEmailDeliveryConfig();
+  res.json({
+    provider: cfg.provider,
+    fromEmail: cfg.fromEmail,
+    fromName: cfg.fromName,
+    hasApiKey: Boolean(cfg.apiKey),
+    maskedApiKey: maskKey(cfg.apiKey),
+  });
+});
+
+app.post('/api/admin/email-settings', requireAdmin, async (req, res) => {
+  const providerRaw = String(req.body?.provider || 'resend').toLowerCase();
+  const provider: 'resend' | 'brevo' | 'none' =
+    providerRaw === 'brevo' ? 'brevo' : providerRaw === 'none' ? 'none' : 'resend';
+  const fromEmail = String(req.body?.fromEmail || '').trim().slice(0, 160);
+  const fromName = String(req.body?.fromName || 'alisim').trim().slice(0, 80) || 'alisim';
+  const apiKeyInput = String(req.body?.apiKey || '').trim();
+  const existing = await getEffectiveEmailDeliveryConfig();
+  const nextCfg: EmailDeliveryConfig = {
+    provider,
+    apiKey: apiKeyInput || existing.apiKey || '',
+    fromEmail: fromEmail || existing.fromEmail || '',
+    fromName,
+  };
+  await setKvValue('email_delivery_config', nextCfg);
+  res.json({
+    ok: true,
+    provider: nextCfg.provider,
+    fromEmail: nextCfg.fromEmail,
+    fromName: nextCfg.fromName,
+    hasApiKey: Boolean(nextCfg.apiKey),
+    maskedApiKey: maskKey(nextCfg.apiKey),
+  });
+});
+
+app.post('/api/admin/email-settings/test', requireAdmin, async (req, res) => {
+  const admin: AuthRecord = (req as any).authUser;
+  const toEmail = String(req.body?.toEmail || admin.email || '').trim();
+  if (!toEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(toEmail)) {
+    return res.status(400).json({ error: 'يرجى إدخال بريد إلكتروني صحيح للإرسال التجريبي.' });
+  }
+  const cfg = await getEffectiveEmailDeliveryConfig();
+  const brandName = cfg.fromName || 'alisim';
+  const html = buildVerificationEmailHtml({
+    platformName: brandName,
+    recipientName: admin.nameAr || 'المدير العام',
+    code: '482916',
+    expiresMinutes: 15,
+    purposeTitle: 'اختبار قالب البريد الرسمي للمنصة',
+  });
+  const sendRes = await sendPlatformEmail(cfg, {
+    to: toEmail,
+    recipientName: admin.nameAr,
+    subject: `اختبار قالب رسائل التحقق — ${brandName}`,
+    html,
+  });
+  if (!sendRes.sent) {
+    return res.status(400).json({ error: sendRes.error || 'تعذر إرسال البريد التجريبي.' });
+  }
+  res.json({ ok: true, message: `تم إرسال بريد تجريبي بنجاح إلى ${toEmail} عبر ${sendRes.provider.toUpperCase()}!` });
 });
 
 function buildSafeGoogleRedirectUri(req: express.Request): string {
@@ -4433,8 +4970,18 @@ app.get('/api/auth/me', requireAuth, async (req, res) => {
     supabasePatch('auth_sessions', `token=eq.${encodeURIComponent(token)}`, { expires_at: newExp }).catch(() => {});
     setSessionCookie(req, res, token);
   }
-  await loadKycMap();
-  res.json({ user: sanitizeUser(user), token: token || undefined });
+  const [, secFlags] = await Promise.all([
+    loadKycMap(),
+    getUserSecurityFlags(user.id, user.authProvider),
+  ]);
+  res.json({
+    user: {
+      ...sanitizeUser(user),
+      emailVerified: secFlags.emailVerified,
+      twoFactorEnabled: secFlags.twoFactorEnabled,
+    },
+    token: token || undefined,
+  });
 });
 
 app.post('/api/auth/profile', requireAuth, (req, res) => {
@@ -4712,26 +5259,70 @@ app.patch('/api/admin/staff/:id', requireAdmin, (req, res) => {
   res.json({ user: sanitizeUser(target), balanceUsd: target.balanceUsd });
 });
 
-app.delete('/api/admin/staff/:id', requireAdmin, (req, res) => {
+app.delete('/api/admin/staff/:id', requireAdmin, async (req, res) => {
   const actor: AuthRecord = (req as any).authUser;
-  const targetId = String(req.params.id);
-  const target = Array.from(authUsers.values()).find((u) => u.id === targetId);
-  if (!target) {
-    return res.status(404).json({ error: 'المستخدم غير موجود.' });
+  const targetId = String(req.params.id || '').trim();
+  if (!targetId) {
+    return res.status(400).json({ error: 'معرف المستخدم غير صالح.' });
   }
-  if (
-    target.role === 'ADMIN' ||
-    target.isProtectedAdmin ||
-    target.email === OWNER_ADMIN_EMAIL ||
-    target.id === actor.id
-  ) {
+  let target = Array.from(authUsers.values()).find((u) => u.id === targetId);
+  if (!target) {
+    const dbRows = await supabaseSelect<any>(
+      'auth_users',
+      `?id=eq.${encodeURIComponent(targetId)}&limit=1`
+    );
+    if (dbRows?.[0]) {
+      target = {
+        id: String(dbRows[0].id),
+        nameAr: String(dbRows[0].name_ar || 'مستخدم'),
+        email: String(dbRows[0].email || '').toLowerCase(),
+        role: (dbRows[0].role || 'USER') as AuthRecord['role'],
+        isProtectedAdmin: Boolean(dbRows[0].is_protected_admin),
+        authProvider: 'email',
+        balanceUsd: Number(dbRows[0].balance_usd || 0),
+        totalSpentUsd: Number(dbRows[0].total_spent_usd || 0),
+        ordersCount: Number(dbRows[0].orders_count || 0),
+        lastActiveAt: Number(dbRows[0].last_active_at || Date.now()),
+      };
+    }
+  }
+  const targetEmail = (target?.email || '').toLowerCase();
+  const isOwnerTarget = targetEmail === OWNER_ADMIN_EMAIL || targetId === 'usr-admin-1';
+  const isSelf = targetId === actor.id;
+  if (isOwnerTarget || isSelf || (target && target.isProtectedAdmin && actor.email !== OWNER_ADMIN_EMAIL)) {
     return res.status(403).json({
       error: 'حساب المدير العام محمي أمنياً ولا يمكن حذفه نهائياً.',
     });
   }
-  authUsers.delete(target.email);
-  appendStaffAuditLog(actor, 'STAFF_DELETE', `${target.nameAr} (${target.email})`);
-  res.json({ ok: true });
+
+  // Delete permanently from Supabase tables so deleted accounts never reappear on refresh
+  const encId = encodeURIComponent(targetId);
+  await Promise.all([
+    supabaseDelete('auth_sessions', `user_id=eq.${encId}`),
+    supabaseDelete('user_wallets', `user_id=eq.${encId}`),
+    supabaseDelete('support_conversations', `user_id=eq.${encId}`),
+    supabaseDelete('user_favorites', `user_id=eq.${encId}`),
+    supabaseDelete('auth_users', `id=eq.${encId}`),
+  ]);
+
+  // Evict from memory and invalidate active sessions
+  if (targetEmail) {
+    authUsers.delete(targetEmail);
+  }
+  for (const [k, u] of authUsers.entries()) {
+    if (u.id === targetId) authUsers.delete(k);
+  }
+  for (const [tok, sess] of activeSessions.entries()) {
+    if (sess.userId === targetId) activeSessions.delete(tok);
+  }
+  persistAuthSessionsToDisk();
+
+  appendStaffAuditLog(
+    actor,
+    'STAFF_DELETE',
+    `${target?.nameAr || targetId} (${targetEmail || targetId})`
+  );
+  res.json({ ok: true, deletedUserId: targetId });
 });
 
 // ============================================================================
@@ -6286,6 +6877,38 @@ let lastSyriaTodaySync: {
   error: null,
 };
 
+function normalizeSpTodaySypRate(rawVal: number): number | null {
+  if (!Number.isFinite(rawVal) || rawVal <= 0) return null;
+  // Support both old SYP (~10,000 - 30,000) and redenominated new SYP (~100 - 300 -> x100)
+  if (rawVal >= 500 && rawVal <= 500000) return Math.round(rawVal);
+  if (rawVal >= 20 && rawVal < 500) return Math.round(rawVal * 100);
+  return null;
+}
+
+function extractSpTodayHtmlCurrencyRates(html: string): { buyOld: number | null; sellOld: number | null } {
+  const cleanNum = (s?: string) => {
+    if (!s) return null;
+    const n = Number(String(s).replace(/,/g, '').trim());
+    return Number.isFinite(n) && n > 0 ? n : null;
+  };
+  // Pattern 1: Arabic Schema.org FAQ / live card: "(15,350 قديمة) للشراء و 154.50 ليرة جديدة (15,450 قديمة) للبيع"
+  const oldArMatches = Array.from(html.matchAll(/\(\s*([\d,]+(?:\.\d+)?)\s*قديمة\s*\)/g)).map((m) => cleanNum(m[1]));
+  if (oldArMatches.length >= 2 && oldArMatches[0] && oldArMatches[1]) {
+    return { buyOld: oldArMatches[0], sellOld: oldArMatches[1] };
+  }
+  // Pattern 2: English Schema.org FAQ: "(15,350 old) for buying and ... (15,450 old) for selling"
+  const oldEnMatches = Array.from(html.matchAll(/\(\s*([\d,]+(?:\.\d+)?)\s*old\s*\)/gi)).map((m) => cleanNum(m[1]));
+  if (oldEnMatches.length >= 2 && oldEnMatches[0] && oldEnMatches[1]) {
+    return { buyOld: oldEnMatches[0], sellOld: oldEnMatches[1] };
+  }
+  // Pattern 3: Redenominated new SYP only: "153.50 ليرة جديدة ... 154.50 ليرة جديدة"
+  const newArMatches = Array.from(html.matchAll(/([\d,]+(?:\.\d+)?)\s*ليرة\s*جديدة/g)).map((m) => cleanNum(m[1]));
+  if (newArMatches.length >= 2 && newArMatches[0] && newArMatches[1]) {
+    return { buyOld: Math.round(newArMatches[0] * 100), sellOld: Math.round(newArMatches[1] * 100) };
+  }
+  return { buyOld: null, sellOld: null };
+}
+
 async function fetchSyriaTodayLiveRates() {
   const apiKey = serverConfig.syriaTodayApiKey.trim();
   let fetchedSyp: number | null = null;
@@ -6294,7 +6917,7 @@ async function fetchSyriaTodayLiveRates() {
   let sourceLabel = 'CACHED_RATE';
   let errorMsg: string | null = null;
 
-  // 1) Official SP-Today v2 API (/api/v1/currencies)
+  // 1) Official SP-Today v2 API (/api/v1/currencies) when a valid key is configured
   if (apiKey) {
     const candidateEndpoints = [
       `https://api-v2.sp-today.com/api/v1/currencies?key=${encodeURIComponent(apiKey)}`,
@@ -6317,7 +6940,6 @@ async function fetchSyriaTodayLiveRates() {
         if (!resp.ok) continue;
         const json: any = await resp.json();
 
-        // SP-Today v2 schema: { ok: true, data: { cities: [...], currencies: [{ code: "USD", cities: { damascus: { buy, sell } } }] } }
         const list = Array.isArray(json?.data?.currencies)
           ? json.data.currencies
           : Array.isArray(json?.currencies)
@@ -6330,28 +6952,28 @@ async function fetchSyriaTodayLiveRates() {
 
         if (list.length > 0) {
           const usdItem = list.find(
-            (i: any) =>
-              String(i?.code || i?.symbol || i?.name || '').toUpperCase() === 'USD'
+            (i: any) => String(i?.code || i?.symbol || i?.name || '').toUpperCase() === 'USD'
           );
           const tryItem = list.find(
-            (i: any) =>
-              String(i?.code || i?.symbol || i?.name || '').toUpperCase() === 'TRY'
+            (i: any) => String(i?.code || i?.symbol || i?.name || '').toUpperCase() === 'TRY'
           );
           const usdDamascus = usdItem?.cities?.damascus || usdItem?.cities?.aleppo || usdItem;
           const tryDamascus = tryItem?.cities?.damascus || tryItem?.cities?.aleppo || tryItem;
 
-          const askUsd = Number(
+          const askUsdRaw = Number(
             usdDamascus?.sell || usdDamascus?.ask || usdDamascus?.buy || usdDamascus?.rate || usdDamascus?.price
           );
-          if (Number.isFinite(askUsd) && askUsd > 500) {
-            fetchedSyp = Math.round(askUsd);
+          const normSyp = normalizeSpTodaySypRate(askUsdRaw);
+          if (normSyp) {
+            fetchedSyp = normSyp;
             sourceLabel = 'SYRIA_TODAY_LIVE_API';
           }
-          const askTry = Number(
+          const askTryRaw = Number(
             tryDamascus?.sell || tryDamascus?.ask || tryDamascus?.buy || tryDamascus?.rate
           );
-          if (fetchedSyp && Number.isFinite(askTry) && askTry > 10) {
-            fetchedTry = Number((fetchedSyp / askTry).toFixed(2));
+          const tryOld = askTryRaw > 0 && askTryRaw < 20 ? askTryRaw * 100 : askTryRaw;
+          if (fetchedSyp && Number.isFinite(tryOld) && tryOld > 10) {
+            fetchedTry = Number((fetchedSyp / tryOld).toFixed(2));
           }
           if (fetchedSyp) break;
         }
@@ -6361,7 +6983,44 @@ async function fetchSyriaTodayLiveRates() {
     }
   }
 
-  // 2) Live global USD -> TRY & RUB reference via Open Exchange Rate API
+  // 2) Live SP-Today Damascus market feed (sp-today.com/currency/us_dollar + turkish_lira)
+  if (!fetchedSyp) {
+    try {
+      const spHeaders = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
+        'Accept-Language': 'ar,en;q=0.9',
+      };
+      const [usdRes, tryRes] = await Promise.all([
+        fetch('https://sp-today.com/currency/us_dollar', {
+          headers: spHeaders,
+          signal: AbortSignal.timeout(7000),
+        }),
+        fetch('https://sp-today.com/currency/turkish_lira', {
+          headers: spHeaders,
+          signal: AbortSignal.timeout(7000),
+        }).catch(() => null),
+      ]);
+      if (usdRes.ok) {
+        const usdHtml = await usdRes.text();
+        const usdParsed = extractSpTodayHtmlCurrencyRates(usdHtml);
+        const liveSell = normalizeSpTodaySypRate(usdParsed.sellOld || usdParsed.buyOld || 0);
+        if (liveSell) {
+          fetchedSyp = liveSell;
+          sourceLabel = 'SYRIA_TODAY_LIVE_MARKET';
+        }
+      }
+      if (fetchedSyp && tryRes && tryRes.ok) {
+        const tryHtml = await tryRes.text();
+        const tryParsed = extractSpTodayHtmlCurrencyRates(tryHtml);
+        const trySyp = tryParsed.sellOld || tryParsed.buyOld || 0;
+        if (trySyp > 10) {
+          fetchedTry = Number((fetchedSyp / trySyp).toFixed(2));
+        }
+      }
+    } catch {}
+  }
+
+  // 3) Live global USD -> TRY & RUB reference via Open Exchange Rate API (only fallback for SYP if SP-Today unreachable)
   try {
     const controller = new AbortController();
     const t = setTimeout(() => controller.abort(), 5000);
@@ -6382,7 +7041,7 @@ async function fetchSyriaTodayLiveRates() {
       const sypRate = Number(fxJson?.rates?.SYP);
       if (!fetchedSyp && Number.isFinite(sypRate) && sypRate > 1000) {
         fetchedSyp = Math.round(sypRate);
-        sourceLabel = apiKey ? 'SYRIA_TODAY_FALLBACK_OPEN_FX' : 'OPEN_FX_LIVE';
+        sourceLabel = 'OPEN_FX_FALLBACK';
       }
     }
   } catch {
@@ -6398,6 +7057,19 @@ async function fetchSyriaTodayLiveRates() {
   }
   if (fetchedTry) {
     serverConfig.usdToTryRate = fetchedTry;
+  }
+  if (fetchedRubToUsd) {
+    serverConfig.rubToUsdRate = fetchedRubToUsd;
+  }
+
+  // Persist freshly synced rates to Supabase app_settings so all endpoints & reloads match immediately
+  if (fetchedSyp || fetchedTry) {
+    supabasePatch('app_settings', 'id=eq.global_config', {
+      usd_to_syp_rate: serverConfig.usdToSypRate,
+      usd_to_try_rate: serverConfig.usdToTryRate,
+      rub_to_usd_rate: serverConfig.rubToUsdRate,
+      updated_at: new Date().toISOString(),
+    }).catch(() => {});
   }
 
   lastSyriaTodaySync = {

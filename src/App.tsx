@@ -75,6 +75,7 @@ import { getAllCodesForOrder } from './components/LiveOtpPanel';
 import { OtpActivationModal } from './components/OtpActivationModal';
 import { NumberSearchModal } from './components/NumberSearchModal';
 import { AuthModal } from './components/AuthModal';
+import { AccountSecurityPanel } from './components/AccountSecurityPanel';
 import { SupportChatWidget } from './components/SupportChatWidget';
 import { GuidesAndDisclaimerModal } from './components/GuidesAndDisclaimerModal';
 import {
@@ -202,6 +203,7 @@ export default function App() {
   );
   const [profileMenuOpen, setProfileMenuOpen] = useState<boolean>(false);
   const [editProfileOpen, setEditProfileOpen] = useState<boolean>(false);
+  const [profileModalTab, setProfileModalTab] = useState<'profile' | 'security'>('profile');
   const [profileNameDraft, setProfileNameDraft] = useState<string>('');
   const [profileAvatarDraft, setProfileAvatarDraft] = useState<string>('');
   const [currencyAnimating, setCurrencyAnimating] = useState<boolean>(false);
@@ -1280,7 +1282,7 @@ export default function App() {
         return {
           success: false,
           error: data.error || 'تعذر شراء الرقم في هذه الفئة السعرية',
-          code: data.code || 'NO_NUMBERS',
+          code: data.code || 'UPSTREAM_ERROR',
         };
       }
       const order: ActiveSmsOrder = data.order;
@@ -2196,6 +2198,7 @@ export default function App() {
     }
     setProfileNameDraft(authUser.nameAr);
     setProfileAvatarDraft(authUser.avatarUrl || '');
+    setProfileModalTab('profile');
     setProfileMenuOpen(false);
     setEditProfileOpen(true);
   };
@@ -2824,17 +2827,18 @@ export default function App() {
         </div>
       </header>
 
-      {/* Edit Profile Modal */}
+      {/* Edit Profile & Account Security (2FA / Email Verification) Modal */}
       {editProfileOpen && authUser && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <form
-            onSubmit={handleSaveProfile}
-            className="cyber-glass rounded-2xl p-5 max-w-md w-full space-y-4 border border-cyan-500/40 shadow-2xl"
-          >
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+          <div className="cyber-glass rounded-2xl p-5 max-w-md w-full space-y-4 border border-cyan-500/40 shadow-2xl my-6 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-2 border-b border-white/10">
               <h3 className="text-sm font-black text-white flex items-center gap-2">
                 <UserCog className="w-4 h-4 text-cyan-400" />
-                <span>{t(lang, 'edit_profile')}</span>
+                <span>
+                  {profileModalTab === 'security'
+                    ? 'الأمان والتحقق (2FA والبريد)'
+                    : t(lang, 'edit_profile')}
+                </span>
               </h3>
               <button
                 type="button"
@@ -2845,74 +2849,132 @@ export default function App() {
               </button>
             </div>
 
-            <div className="space-y-3">
-              <div>
-                <label className="text-[11px] text-slate-400 block mb-1">
-                  {lang === 'ar'
-                    ? 'الاسم الظاهر'
-                    : lang === 'tr'
-                    ? 'Görünen Ad'
-                    : 'Display Name'}
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={profileNameDraft}
-                  onChange={(e) => setProfileNameDraft(e.target.value)}
-                  className="w-full px-3 py-2 text-xs rounded-xl bg-[#070A12] border border-white/10 text-white"
-                />
-              </div>
-              <div>
-                <label className="text-[11px] text-slate-400 block mb-1">
-                  {lang === 'ar'
-                    ? 'البريد الإلكتروني'
-                    : lang === 'tr'
-                    ? 'E-posta Adresi'
-                    : 'Email Address'}
-                </label>
-                <input
-                  type="text"
-                  disabled
-                  value={authUser.emailOrPhone}
-                  className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-[#070A12] border border-white/10 text-slate-400 opacity-70"
-                  dir="ltr"
-                />
-              </div>
-              <div>
-                <label className="text-[11px] text-slate-400 block mb-1">
-                  {lang === 'ar'
-                    ? 'رابط الصورة الشخصية (اختياري)'
-                    : lang === 'tr'
-                    ? 'Profil Resmi URL (isteğe bağlı)'
-                    : 'Avatar Image URL (optional)'}
-                </label>
-                <input
-                  type="url"
-                  value={profileAvatarDraft}
-                  onChange={(e) => setProfileAvatarDraft(e.target.value)}
-                  placeholder="https://..."
-                  className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-[#070A12] border border-white/10 text-white"
-                  dir="ltr"
-                />
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-2">
+            {/* Profile vs Security Tab Switcher */}
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#070A12] border border-white/10">
               <button
                 type="button"
-                onClick={() => setEditProfileOpen(false)}
-                className="px-4 py-2 rounded-xl bg-white/5 text-xs font-bold text-slate-300 cursor-pointer"
+                onClick={() => setProfileModalTab('profile')}
+                className={`py-2 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+                  profileModalTab === 'profile'
+                    ? 'bg-gradient-to-l from-indigo-600 to-cyan-600 text-white btn-solid-white'
+                    : 'text-slate-400 hover:text-white'
+                }`}
               >
-                {lang === 'ar' ? 'إلغاء' : lang === 'tr' ? 'İptal' : 'Cancel'}
+                <UserCog className="w-3.5 h-3.5" />
+                <span>البيانات الشخصية</span>
               </button>
               <button
-                type="submit"
-                className="px-5 py-2 rounded-xl bg-gradient-to-l from-indigo-600 to-cyan-600 text-white text-xs font-extrabold cursor-pointer btn-solid-white"
+                type="button"
+                onClick={() => setProfileModalTab('security')}
+                className={`py-2 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+                  profileModalTab === 'security'
+                    ? 'bg-gradient-to-l from-indigo-600 to-cyan-600 text-white btn-solid-white'
+                    : 'text-slate-400 hover:text-white'
+                }`}
               >
-                {lang === 'ar' ? 'حفظ التغييرات' : lang === 'tr' ? 'Değişiklikleri Kaydet' : 'Save Changes'}
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>الأمان و 2FA</span>
+                {(!authUser.emailVerified || !authUser.twoFactorEnabled) && (
+                  <span className="w-2 h-2 rounded-full bg-amber-400" />
+                )}
               </button>
             </div>
-          </form>
+
+            {profileModalTab === 'profile' ? (
+              <form onSubmit={handleSaveProfile} className="space-y-4">
+                <div className="space-y-3">
+                  <div>
+                    <label className="text-[11px] text-slate-400 block mb-1">
+                      {lang === 'ar'
+                        ? 'الاسم الظاهر'
+                        : lang === 'tr'
+                        ? 'Görünen Ad'
+                        : 'Display Name'}
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={profileNameDraft}
+                      onChange={(e) => setProfileNameDraft(e.target.value)}
+                      className="w-full px-3 py-2 text-xs rounded-xl bg-[#070A12] border border-white/10 text-white"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-[11px] text-slate-400">
+                        {lang === 'ar'
+                          ? 'البريد الإلكتروني'
+                          : lang === 'tr'
+                          ? 'E-posta Adresi'
+                          : 'Email Address'}
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setProfileModalTab('security')}
+                        className={`text-[10px] font-bold cursor-pointer ${
+                          authUser.emailVerified ? 'text-emerald-400' : 'text-amber-300 hover:underline'
+                        }`}
+                      >
+                        {authUser.emailVerified ? 'موثّق ✓' : 'تأكيد البريد الآن ←'}
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      disabled
+                      value={authUser.emailOrPhone}
+                      className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-[#070A12] border border-white/10 text-slate-400 opacity-70"
+                      dir="ltr"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-slate-400 block mb-1">
+                      {lang === 'ar'
+                        ? 'رابط الصورة الشخصية (اختياري)'
+                        : lang === 'tr'
+                        ? 'Profil Resmi URL (isteğe bağlı)'
+                        : 'Avatar Image URL (optional)'}
+                    </label>
+                    <input
+                      type="url"
+                      value={profileAvatarDraft}
+                      onChange={(e) => setProfileAvatarDraft(e.target.value)}
+                      placeholder="https://..."
+                      className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-[#070A12] border border-white/10 text-white"
+                      dir="ltr"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditProfileOpen(false)}
+                    className="px-4 py-2 rounded-xl bg-white/5 text-xs font-bold text-slate-300 cursor-pointer"
+                  >
+                    {lang === 'ar' ? 'إلغاء' : lang === 'tr' ? 'İptal' : 'Cancel'}
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-5 py-2 rounded-xl bg-gradient-to-l from-indigo-600 to-cyan-600 text-white text-xs font-extrabold cursor-pointer btn-solid-white"
+                  >
+                    {lang === 'ar' ? 'حفظ التغييرات' : lang === 'tr' ? 'Değişiklikleri Kaydet' : 'Save Changes'}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              authToken && (
+                <AccountSecurityPanel
+                  lang={lang}
+                  authToken={authToken}
+                  user={authUser}
+                  onSecurityUpdated={(patch) => {
+                    setAuthUser((prev) => (prev ? { ...prev, ...patch } : prev));
+                  }}
+                  onNotify={(type, msg) => showToast(type === 'error' ? 'error' : 'success', msg)}
+                />
+              )
+            )}
+          </div>
         </div>
       )}
 

@@ -299,6 +299,8 @@ export interface ManagedUserAccount {
   authProvider?: 'email' | 'google';
   kycStatus?: KycStatus;
   kycRejectionReason?: string | null;
+  emailVerified?: boolean;
+  twoFactorEnabled?: boolean;
   isCurrentSession?: boolean;
   isSuspended?: boolean;
   lastActiveAt: number;
