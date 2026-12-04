@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="simBodyGrad" x1="112" y1="88" x2="368" y2="436" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="50%" stop-color="#6366F1"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="chipGrad" x1="168" y1="210" x2="312" y2="334" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDE68A"/>
+      <stop offset="55%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#B45309"/>
+    </linearGradient>
+    <linearGradient id="waveGrad" x1="336" y1="72" x2="462" y2="196" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22D3EE"/>
+      <stop offset="100%" stop-color="#6366F1"/>
+    </linearGradient>
+  </defs>
+  <!-- Nano SIM Body (Transparent Canvas, Zero Box Background) -->
+  <path d="M156 108H288L356 176V396C356 415.882 339.882 432 320 432H156C136.118 432 120 415.882 120 396V144C120 124.118 136.118 108 156 108Z" fill="url(#simBodyGrad)" stroke="#38BDF8" stroke-width="14" stroke-linejoin="round"/>
+  <!-- Gold Microchip -->
+  <rect x="172" y="216" width="132" height="110" rx="22" fill="url(#chipGrad)" stroke="#FEF3C7" stroke-width="6"/>
+  <line x1="238" y1="216" x2="238" y2="326" stroke="#78350F" stroke-width="9"/>
+  <line x1="172" y1="271" x2="304" y2="271" stroke="#78350F" stroke-width="9"/>
+  <!-- Wireless Signal Waves -->
+  <path d="M350 112C382 126 404 148 418 180" stroke="url(#waveGrad)" stroke-width="18" stroke-linecap="round"/>
+  <path d="M372 72C420 94 452 126 474 174" stroke="#22D3EE" stroke-width="18" stroke-linecap="round"/>
+</svg>
