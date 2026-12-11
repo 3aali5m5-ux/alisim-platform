@@ -1570,34 +1570,18 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
                       </div>
                     )}
 
-                    {transferMemoTag && (
-                      <div className="pt-1">
-                        <div className="text-[10px] text-amber-300 font-bold mb-1">
+                    <div className="pt-1">
+                      <div className="flex items-start gap-2 bg-amber-500/10 border border-amber-400/30 rounded-xl px-3 py-2 text-[11px] text-amber-200 leading-relaxed">
+                        <AlertCircle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                        <span>
                           {lang === 'tr'
-                            ? 'Özel Transfer Kodu (Açıklamaya yazın):'
+                            ? 'Lütfen transfer yaparken açıklama/not alanını boş bırakın, ardından uygulama tarafından verilen işlem numarasını aşağıya girin.'
                             : lang === 'en'
-                            ? 'Your Unique Transfer Memo Tag (put in transfer note):'
-                            : 'رمز التحويل المميز الخاص بحسابك (أضفه في ملاحظة التحويل):'}
-                        </div>
-                        <div className="flex items-center gap-2 bg-amber-500/10 border border-amber-400/35 rounded-xl px-3 py-1.5">
-                          <code className="text-xs font-mono font-black text-amber-300 flex-1" dir="ltr">
-                            {transferMemoTag}
-                          </code>
-                          <button
-                            type="button"
-                            onClick={() => copyText('memo', transferMemoTag)}
-                            className="px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-[10px] font-bold text-amber-200 flex items-center gap-1 shrink-0 cursor-pointer"
-                          >
-                            {copiedKey === 'memo' ? (
-                              <Check className="w-3 h-3 text-emerald-400" />
-                            ) : (
-                              <Copy className="w-3 h-3" />
-                            )}
-                            <span>{copiedKey === 'memo' ? t(lang, 'copied') : t(lang, 'copy')}</span>
-                          </button>
-                        </div>
+                            ? 'Please leave the transfer note/memo field blank when sending, then enter the transaction reference number below.'
+                            : 'يرجى ترك خانة الملاحظة فارغة تماماً عند التحويل، ثم إدخال رقم العملية الصادر من التطبيق في الحقل أدناه.'}
+                        </span>
                       </div>
-                    )}
+                    </div>
                   </div>
 
                   {/* QR Display (Admin custom QR image preferred, fallback to SVG QR) */}
