@@ -559,12 +559,44 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     }
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        onUpdateCmsConfig({ ...cmsConfig, siteLogoUrl: reader.result });
+      if (typeof reader.result !== 'string') return;
+      const rawDataUrl = reader.result;
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = 512;
+          canvas.height = 512;
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.clearRect(0, 0, 512, 512);
+            const scale = Math.min(512 / (img.naturalWidth || 512), 512 / (img.naturalHeight || 512));
+            const dw = Math.round((img.naturalWidth || 512) * scale);
+            const dh = Math.round((img.naturalHeight || 512) * scale);
+            const dx = Math.round((512 - dw) / 2);
+            const dy = Math.round((512 - dh) / 2);
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(img, dx, dy, dw, dh);
+            const normalizedPng = canvas.toDataURL('image/png');
+            onUpdateCmsConfig({ ...cmsConfig, siteLogoUrl: normalizedPng });
+          } else {
+            onUpdateCmsConfig({ ...cmsConfig, siteLogoUrl: rawDataUrl });
+          }
+        } catch {
+          onUpdateCmsConfig({ ...cmsConfig, siteLogoUrl: rawDataUrl });
+        }
+        showSavedFeedback(
+          'تم تجهيز الشعار الجديد بدقة 512×512 وتطبيقه على الإشعارات والواجهة. اضغط على زر الحفظ لتثبيته في قاعدة البيانات.'
+        );
+      };
+      img.onerror = () => {
+        onUpdateCmsConfig({ ...cmsConfig, siteLogoUrl: rawDataUrl });
         showSavedFeedback(
           'تم اختيار الشعار الجديد وتطبيقه على الإشعارات والتطبيق. اضغط على زر الحفظ لتثبيته في قاعدة البيانات.'
         );
-      }
+      };
+      img.src = rawDataUrl;
     };
     reader.readAsDataURL(file);
   };

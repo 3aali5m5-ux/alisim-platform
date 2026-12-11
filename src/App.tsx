@@ -323,10 +323,17 @@ export default function App() {
     // Sync browser favicons, Apple touch icons, and notification service icons dynamically
     setPlatformNotificationIcon(rawLogo);
     document
-      .querySelectorAll<HTMLLinkElement>('link[rel="icon"], link[rel="shortcut icon"], link[rel="apple-touch-icon"]')
+      .querySelectorAll<HTMLLinkElement>('link[rel="icon"], link[rel="shortcut icon"]')
       .forEach((linkEl) => {
         linkEl.href = rawLogo;
       });
+    if (!rawLogo.startsWith('data:')) {
+      document
+        .querySelectorAll<HTMLLinkElement>('link[rel="apple-touch-icon"]')
+        .forEach((linkEl) => {
+          linkEl.href = rawLogo;
+        });
+    }
 
     const setMetaTag = (attr: 'name' | 'property', key: string, value: string) => {
       let el = document.querySelector<HTMLMetaElement>(`meta[${attr}="${key}"]`);
@@ -357,35 +364,9 @@ export default function App() {
       }
     }
 
-    // Point manifest link to dynamic server-rendered manifest (real HTTPS JSON, never blob:)
-    // so Admin CMS logo/name changes sync directly into PWA home-screen installation and updates.
-    let manifestLink = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
-    if (!manifestLink) {
-      manifestLink = document.createElement('link');
-      manifestLink.rel = 'manifest';
-      document.head.appendChild(manifestLink);
-    }
-    const logoSignature = `${siteName}|${(cmsConfig.appShortName || '').trim()}|${rawLogo.slice(0, 80)}|${rawLogo.length}`;
-    let versionHash = 0;
-    for (let i = 0; i < logoSignature.length; i += 1) {
-      versionHash = (versionHash * 31 + logoSignature.charCodeAt(i)) >>> 0;
-    }
-    const host = window.location.hostname;
-    const isStaticPagesHost =
-      host.endsWith('.github.io') ||
-      host.endsWith('.pages.dev') ||
-      host.endsWith('.netlify.app') ||
-      host.endsWith('.vercel.app');
-    const baseDirPath = window.location.pathname.endsWith('/')
-      ? window.location.pathname
-      : `${window.location.pathname.slice(0, window.location.pathname.lastIndexOf('/') + 1)}`;
-    const manifestApiBase = isStaticPagesHost
-      ? 'https://kfraikkxjixyybvlzuce.supabase.co/functions/v1/api/manifest.webmanifest'
-      : '/api/manifest.webmanifest';
-    const dynamicManifestHref = `${manifestApiBase}?origin=${encodeURIComponent(window.location.origin)}&base=${encodeURIComponent(baseDirPath || '/')}&v=${versionHash.toString(36)}`;
-    if (manifestLink.getAttribute('href') !== dynamicManifestHref) {
-      manifestLink.setAttribute('href', dynamicManifestHref);
-    }
+    // Keep the static same-origin <link rel="manifest" href="./manifest.webmanifest" /> intact!
+    // Swapping manifest href at runtime to a cross-origin URL or mismatched icon dimensions
+    // prevents Chrome/Android from firing beforeinstallprompt and breaks PWA installation.
   }, [cmsConfig.platformName, cmsConfig.appShortName, cmsConfig.siteLogoUrl]);
 
   // Ensure non-staff never stays on Admin/Moderator section
