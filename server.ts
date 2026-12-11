@@ -5763,7 +5763,19 @@ app.post('/api/topups', async (req, res) => {
   const cleanRef = String(referenceId || '').trim();
   const normRef = normalizePaymentRef(cleanRef);
   const numAmount = Number(amountOriginal);
-  const eqUsd = Number(equivalentUsd);
+  const rawCur = String(currencyOriginal || 'USD').trim().toUpperCase();
+  const normCurrency: 'USD' | 'USDT' | 'SYP' | 'TRY' =
+    rawCur === 'SYP' || rawCur === 'TRY' || rawCur === 'USDT' ? rawCur : 'USD';
+  const sypRate = Math.max(100, Number(serverConfig.usdToSypRate || 14800));
+  const tryRate = Math.max(1, Number(serverConfig.usdToTryRate || 42));
+  const computedEqUsd =
+    normCurrency === 'SYP'
+      ? numAmount / sypRate
+      : normCurrency === 'TRY'
+      ? numAmount / tryRate
+      : numAmount;
+  const eqUsd = Number(computedEqUsd.toFixed(4));
+  const eqSyp = normCurrency === 'SYP' ? Math.round(numAmount) : Math.round(eqUsd * sypRate);
 
   if (!gatewayId || !cleanRef || !Number.isFinite(numAmount) || numAmount <= 0 || !Number.isFinite(eqUsd) || eqUsd <= 0) {
     return res.status(400).json({ error: 'بيانات طلب الشحن غير مكتملة.' });
@@ -5834,9 +5846,9 @@ app.post('/api/topups', async (req, res) => {
     gatewayNameAr: String(gatewayNameAr || gatewayId),
     referenceId: cleanRef,
     amountOriginal: numAmount,
-    currencyOriginal: ['USD', 'USDT', 'SYP', 'TRY'].includes(currencyOriginal) ? currencyOriginal : 'USD',
+    currencyOriginal: normCurrency,
     equivalentUsd: Number(eqUsd.toFixed(2)),
-    equivalentSyp: Math.round(Number(equivalentSyp) || eqUsd * serverConfig.usdToSypRate),
+    equivalentSyp: eqSyp,
     receiptImageUrl: safeReceipt,
     receiptArchiveId,
     receiptSizeBytes,

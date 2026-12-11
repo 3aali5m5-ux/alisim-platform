@@ -4273,11 +4273,22 @@ Deno.serve(async (req: Request) => {
     if (method === "POST" && path === "/api/topups") {
       const authUser = await getAuthUser(req, supabase);
       const cfg = await getAppSettings(supabase);
-      const { gatewayId, gatewayNameAr, referenceId, amountOriginal, currencyOriginal, equivalentUsd, equivalentSyp } = body;
+      const { gatewayId, gatewayNameAr, referenceId, amountOriginal, currencyOriginal } = body;
       const cleanRef = String(referenceId || "").trim();
       const numAmount = Number(amountOriginal);
-      const eqUsd = Number(equivalentUsd);
-      if (!gatewayId || !cleanRef || !Number.isFinite(numAmount) || numAmount <= 0) {
+      const rawCur = String(currencyOriginal || "USD").trim().toUpperCase();
+      const normCurrency = ["USD", "USDT", "SYP", "TRY"].includes(rawCur) ? rawCur : "USD";
+      const sypRate = Math.max(100, Number(cfg.usdToSypRate || 14800));
+      const tryRate = Math.max(1, Number(cfg.usdToTryRate || 42));
+      const computedEqUsd =
+        normCurrency === "SYP"
+          ? numAmount / sypRate
+          : normCurrency === "TRY"
+          ? numAmount / tryRate
+          : numAmount;
+      const eqUsd = Number(computedEqUsd.toFixed(4));
+      const eqSyp = normCurrency === "SYP" ? Math.round(numAmount) : Math.round(eqUsd * sypRate);
+      if (!gatewayId || !cleanRef || !Number.isFinite(numAmount) || numAmount <= 0 || !Number.isFinite(eqUsd) || eqUsd <= 0) {
         return jsonResponse({ error: "بيانات طلب الشحن غير مكتملة." }, 400);
       }
 
@@ -4322,18 +4333,23 @@ Deno.serve(async (req: Request) => {
         gateway_name_ar: String(gatewayNameAr || gatewayId),
         reference_id: cleanRef,
         amount_original: numAmount,
-        currency_original: currencyOriginal || "USD",
+        currency_original: normCurrency,
         equivalent_usd: Number(eqUsd.toFixed(2)),
-        equivalent_syp: Math.round(Number(equivalentSyp) || eqUsd * cfg.usdToSypRate),
+        equivalent_syp: eqSyp,
         status: "PENDING",
         created_at: nowIso,
       });
 
-      // Check PostgreSQL ShamCash trigger or call claim_shamcash_topup RPC
+      // Check PostgreSQL ShamCash trigger or call claim_shamcash_topup RPC with all 4 required parameters
       let { data: checkRow } = await supabase.from("topup_requests").select("*").eq("id", topUpId).maybeSingle();
       if (checkRow && checkRow.status === "PENDING" && isShamCash) {
         try {
-          await supabase.rpc("claim_shamcash_topup", { p_topup_id: topUpId });
+          await supabase.rpc("claim_shamcash_topup", {
+            p_topup_id: topUpId,
+            p_user_id: String(authUser?.id || "guest"),
+            p_reference_id: cleanRef,
+            p_requested_usd: Number(eqUsd.toFixed(4)),
+          });
           const refreshed = await supabase.from("topup_requests").select("*").eq("id", topUpId).maybeSingle();
           if (refreshed.data) checkRow = refreshed.data;
         } catch {}
@@ -4389,9 +4405,9 @@ Deno.serve(async (req: Request) => {
           gatewayNameAr: String(gatewayNameAr || gatewayId),
           referenceId: cleanRef,
           amountOriginal: numAmount,
-          currencyOriginal: currencyOriginal || "USD",
+          currencyOriginal: normCurrency,
           equivalentUsd: Number((checkRow?.equivalent_usd ?? eqUsd).toFixed(2)),
-          equivalentSyp: Math.round(Number(checkRow?.equivalent_syp ?? equivalentSyp ?? eqUsd * cfg.usdToSypRate)),
+          equivalentSyp: Math.round(Number(checkRow?.equivalent_syp ?? eqSyp)),
           status: checkRow?.status || "PENDING",
           createdAt: Date.now(),
         },
@@ -4412,7 +4428,12 @@ Deno.serve(async (req: Request) => {
 
       if (row.status === "PENDING" && /sham|شام/i.test(`${row.gateway_id} ${row.gateway_name_ar}`)) {
         try {
-          await supabase.rpc("claim_shamcash_topup", { p_topup_id: topUpId });
+          await supabase.rpc("claim_shamcash_topup", {
+            p_topup_id: topUpId,
+            p_user_id: String(row.user_id),
+            p_reference_id: String(row.reference_id || ""),
+            p_requested_usd: Number(row.equivalent_usd || 0),
+          });
           const refreshed = await supabase.from("topup_requests").select("*").eq("id", topUpId).maybeSingle();
           if (refreshed.data) row = refreshed.data;
         } catch {}
@@ -4450,7 +4471,10 @@ Deno.serve(async (req: Request) => {
       let newBalanceUsd: number | undefined;
       if (row.status === "APPROVED") {
         const { data: w } = await supabase.from("user_wallets").select("balance_usd").eq("user_id", row.user_id).maybeSingle();
-        if (w) newBalanceUsd = Number(w.balance_usd || 0);
+        if (w) {
+          newBalanceUsd = Number(w.balance_usd || 0);
+          await supabase.from("auth_users").update({ balance_usd: newBalanceUsd }).eq("id", row.user_id);
+        }
       }
 
       const mappedTopUp = {

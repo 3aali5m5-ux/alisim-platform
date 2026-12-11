@@ -260,6 +260,7 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
   );
   const [pendingShamCashReqId, setPendingShamCashReqId] = useState<string | null>(null);
   const [shamCashPollElapsedSec, setShamCashPollElapsedSec] = useState(0);
+  const [shamCashCurrency, setShamCashCurrency] = useState<'USD' | 'SYP'>('USD');
 
   // Gift Card / Voucher Redemption state
   const [voucherCode, setVoucherCode] = useState('');
@@ -703,12 +704,31 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
     }
   };
 
+  const activeGatewayCurrency: SupportedCurrency = isShamCashGateway
+    ? shamCashCurrency
+    : selectedGateway?.currency || 'USD';
+
+  const activeMinAmount = useMemo(() => {
+    if (!selectedGateway) return 1;
+    const baseMin = Number(selectedGateway.minTopUpAmount || 1);
+    if (isShamCashGateway && shamCashCurrency === 'SYP') {
+      const rate = rates.usdToSypRate || 14800;
+      const baseUsd = selectedGateway.currency === 'SYP' ? baseMin / rate : baseMin;
+      return Math.max(1000, Math.round(baseUsd * rate));
+    }
+    if (isShamCashGateway && shamCashCurrency === 'USD' && selectedGateway.currency === 'SYP') {
+      const rate = rates.usdToSypRate || 14800;
+      return Math.max(1, Number((baseMin / rate).toFixed(2)));
+    }
+    return baseMin;
+  }, [selectedGateway, isShamCashGateway, shamCashCurrency, rates.usdToSypRate]);
+
   const estimatedUsd = useMemo(() => {
     if (!selectedGateway) return 0;
     const val = Number(amountInput);
     if (!Number.isFinite(val) || val <= 0) return 0;
-    return convertCurrencyToUsd(val, selectedGateway.currency, rates);
-  }, [amountInput, selectedGateway, rates]);
+    return convertCurrencyToUsd(val, activeGatewayCurrency, rates);
+  }, [amountInput, selectedGateway, activeGatewayCurrency, rates]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -716,15 +736,15 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
 
     const numAmount = Number(amountInput);
     const cleanSelectedName = getCleanPaymentMethodName(selectedGateway.nameAr, lang);
-    if (!Number.isFinite(numAmount) || numAmount < selectedGateway.minTopUpAmount) {
+    if (!Number.isFinite(numAmount) || numAmount < activeMinAmount) {
       setFeedback({
         type: 'error',
         text:
           lang === 'tr'
-            ? `${cleanSelectedName} ile minimum yükleme tutarı ${selectedGateway.minTopUpAmount.toLocaleString('en-US')} ${selectedGateway.currency}.`
+            ? `${cleanSelectedName} ile minimum yükleme tutarı ${activeMinAmount.toLocaleString('en-US')} ${activeGatewayCurrency}.`
             : lang === 'en'
-            ? `Minimum top-up amount via ${cleanSelectedName} is ${selectedGateway.minTopUpAmount.toLocaleString('en-US')} ${selectedGateway.currency}.`
-            : `الحد الأدنى للشحن عبر ${cleanSelectedName} هو ${selectedGateway.minTopUpAmount.toLocaleString('en-US')} ${selectedGateway.currency}.`,
+            ? `Minimum top-up amount via ${cleanSelectedName} is ${activeMinAmount.toLocaleString('en-US')} ${activeGatewayCurrency}.`
+            : `الحد الأدنى للشحن عبر ${cleanSelectedName} هو ${activeMinAmount.toLocaleString('en-US')} ${activeGatewayCurrency === 'SYP' ? 'ل.س' : activeGatewayCurrency}.`,
       });
       return;
     }
@@ -786,7 +806,7 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
         gateway: selectedGateway,
         referenceId: referenceId.trim(),
         amountOriginal: numAmount,
-        currencyOriginal: selectedGateway.currency,
+        currencyOriginal: activeGatewayCurrency,
         receiptImageUrl: receiptDataUrl || undefined,
         customFieldValues: Object.keys(collectedCustom).length > 0 ? collectedCustom : undefined,
       });
@@ -1624,10 +1644,89 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
 
                 {/* Top-Up Submission Form */}
                 <form onSubmit={handleSubmit} className="space-y-3.5">
+                  {isShamCashGateway && (
+                    <div className="p-3 rounded-xl bg-[#070A12] border border-white/10 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-extrabold text-slate-200">
+                          {lang === 'tr'
+                            ? 'Transfer Para Birimi'
+                            : lang === 'en'
+                            ? 'Transfer Currency'
+                            : 'عملة الحوالة عبر شام كاش'}
+                        </span>
+                        <span className="text-[11px] font-mono tabular-nums text-cyan-300">
+                          1$ = {Math.round(rates.usdToSypRate || 14800).toLocaleString('en-US')}{' '}
+                          {lang === 'en' || lang === 'tr' ? 'SYP' : 'ل.س'}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (shamCashCurrency !== 'USD') {
+                              setShamCashCurrency('USD');
+                              setAmountInput('');
+                              setFeedback(null);
+                            }
+                          }}
+                          className={`px-3 py-2.5 rounded-xl border text-xs font-extrabold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                            shamCashCurrency === 'USD'
+                              ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 shadow-sm'
+                              : 'bg-[#0B0F1A] border-white/10 text-slate-300 hover:border-white/25'
+                          }`}
+                        >
+                          <span className="font-mono font-black">$</span>
+                          <span>
+                            {lang === 'tr'
+                              ? 'Amerikan Doları (USD)'
+                              : lang === 'en'
+                              ? 'US Dollar (USD)'
+                              : 'دولار أمريكي (USD)'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (shamCashCurrency !== 'SYP') {
+                              setShamCashCurrency('SYP');
+                              setAmountInput('');
+                              setFeedback(null);
+                            }
+                          }}
+                          className={`px-3 py-2.5 rounded-xl border text-xs font-extrabold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                            shamCashCurrency === 'SYP'
+                              ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200 shadow-sm'
+                              : 'bg-[#0B0F1A] border-white/10 text-slate-300 hover:border-white/25'
+                          }`}
+                        >
+                          <span className="font-bold">ل.س</span>
+                          <span>
+                            {lang === 'tr'
+                              ? 'Suriye Lirası (SYP)'
+                              : lang === 'en'
+                              ? 'Syrian Pound (SYP)'
+                              : 'ليرة سورية (SYP)'}
+                          </span>
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-slate-400 leading-relaxed">
+                        {lang === 'tr'
+                          ? 'Aynı ShamCash hesabına USD veya SYP gönderebilirsiniz; bakiye gelen gerçek tutara göre otomatik olarak dolara çevrilip eklenir.'
+                          : lang === 'en'
+                          ? 'Send either USD or SYP to the same ShamCash wallet; your account is automatically credited in USD based on the actual received transfer.'
+                          : 'يمكنك التحويل إلى نفس حساب شام كاش بالدولار أو بالليرة السورية، ويتم تحويل المبلغ تلقائياً إلى رصيدك بالدولار وفق المبلغ الواصل فعلياً.'}
+                      </p>
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="text-xs font-bold text-slate-300 block mb-1">
-                        {t(lang, 'amount')} ({selectedGateway.currency}) *
+                        {t(lang, 'amount')} (
+                        {activeGatewayCurrency === 'SYP' && lang === 'ar'
+                          ? 'ل.س SYP'
+                          : activeGatewayCurrency}
+                        ) *
                       </label>
                       <input
                         type="number"
@@ -1635,13 +1734,22 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
                         required
                         value={amountInput}
                         onChange={(e) => setAmountInput(e.target.value)}
-                        placeholder={`Min ${selectedGateway.minTopUpAmount}`}
-                        className="w-full px-3.5 py-2.5 text-xs font-mono rounded-xl bg-[#070A12] border border-white/10 text-white focus:outline-none focus:border-cyan-400"
+                        placeholder={`Min ${activeMinAmount.toLocaleString('en-US')}`}
+                        className="w-full px-3.5 py-2.5 text-xs font-mono tabular-nums rounded-xl bg-[#070A12] border border-white/10 text-white focus:outline-none focus:border-cyan-400"
                         dir="ltr"
                       />
                       {estimatedUsd > 0 && (
-                        <div className="text-[11px] font-mono text-emerald-400 mt-1">
-                          ≈ ${estimatedUsd.toFixed(2)} USD
+                        <div className="text-[11px] font-mono tabular-nums text-emerald-400 mt-1 flex items-center justify-between gap-2">
+                          <span>≈ ${estimatedUsd.toFixed(2)} USD</span>
+                          {isShamCashGateway && shamCashCurrency === 'USD' && (
+                            <span className="text-slate-400">
+                              ≈{' '}
+                              {Math.round(
+                                estimatedUsd * (rates.usdToSypRate || 14800)
+                              ).toLocaleString('en-US')}{' '}
+                              ل.س
+                            </span>
+                          )}
                         </div>
                       )}
                     </div>
