@@ -5050,9 +5050,12 @@ app.get('/api/kyc/me', requireAuth, async (req, res) => {
   const user: AuthRecord = (req as any).authUser;
   const map = await loadKycMap();
   const rec = map[user.id] || null;
+  const kycStatus = rec ? rec.status : 'NOT_SUBMITTED';
   res.json({
-    status: rec ? rec.status : 'NOT_SUBMITTED',
+    status: kycStatus,
+    kycStatus,
     rejectionReason: rec?.rejectionReason || null,
+    kycRejectionReason: rec?.rejectionReason || null,
     record: rec,
   });
 });

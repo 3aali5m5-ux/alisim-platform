@@ -4093,9 +4093,12 @@ Deno.serve(async (req: Request) => {
       if (!user) return jsonResponse({ error: "يرجى تسجيل الدخول أولاً." }, 401);
       const kycMap = await loadKycMap(supabase);
       const rec = kycMap[String(user.id)] || null;
+      const kycStatus = rec ? rec.status : "NOT_SUBMITTED";
       return jsonResponse({
-        status: rec ? rec.status : "NOT_SUBMITTED",
+        status: kycStatus,
+        kycStatus,
         rejectionReason: rec?.rejectionReason || null,
+        kycRejectionReason: rec?.rejectionReason || null,
         record: rec,
       });
     }

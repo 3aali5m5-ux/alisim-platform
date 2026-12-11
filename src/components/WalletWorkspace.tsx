@@ -285,8 +285,10 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
       });
       if (!res.ok) return;
       const data = await res.json();
-      const nextStatus: KycStatus = data.kycStatus || 'NOT_SUBMITTED';
-      const nextReason: string | null = data.rejectionReason || null;
+      const nextStatus: KycStatus =
+        data.kycStatus || data.status || data.record?.status || 'NOT_SUBMITTED';
+      const nextReason: string | null =
+        data.rejectionReason || data.kycRejectionReason || data.record?.rejectionReason || null;
       setKycStatusState(nextStatus);
       setKycRejectionReasonState(nextReason);
       onKycUpdated?.(nextStatus, nextReason);
