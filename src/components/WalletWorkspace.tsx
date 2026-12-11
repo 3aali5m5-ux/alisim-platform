@@ -43,7 +43,12 @@ import {
   convertCurrencyToUsd,
   ExchangeRatesConfig,
 } from '../services/hybridSyncEngine';
-import { WaitingSignalOrb } from './LoadingVisuals';
+import {
+  WaitingSignalOrb,
+  PaymentMonitorCard,
+  KycReviewScannerVisual,
+  IndeterminateScanBar,
+} from './LoadingVisuals';
 import { t } from '../i18n';
 import {
   useAutoTranslateBatch,
@@ -1241,6 +1246,26 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
                     </div>
                   )}
 
+                  {verifyingDirect && (
+                    <PaymentMonitorCard
+                      mode="blockchain"
+                      tone="emerald"
+                      gatewayLabel={
+                        selectedGateway.code === 'binance'
+                          ? 'Binance Pay'
+                          : selectedGateway.code === 'usdt_trc20'
+                          ? 'شبكة TRON'
+                          : 'شبكة BSC'
+                      }
+                      title="جاري المراقبة والمطابقة التلقائية الفورية..."
+                      subtitle={
+                        selectedGateway.code === 'binance'
+                          ? 'يتم الآن فحص سجل Binance Pay الحقيقي ومطابقة رقم الطلب والمبلغ لإضافة رصيدك فوراً.'
+                          : 'يتم الآن قراءة المعاملة مباشرة من البلوكتشين ومطابقة العنوان والمبلغ لإضافة رصيدك فوراً.'
+                      }
+                    />
+                  )}
+
                   <button
                     type="submit"
                     disabled={verifyingDirect || !directRecipientAddress}
@@ -1291,14 +1316,17 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
                 </div>
 
                 {kycStatusState === 'PENDING' ? (
-                  <div className="p-5 rounded-2xl bg-[#070A12] border border-cyan-500/40 text-center space-y-3 flex flex-col items-center">
-                    <WaitingSignalOrb size="md" tone="amber" />
+                  <div className="scan-surface-sheen p-5 rounded-2xl bg-[#070A12] border border-amber-500/40 text-center space-y-3.5 flex flex-col items-center">
+                    <KycReviewScannerVisual />
                     <h4 className="text-sm font-black text-white">
                       طلب توثيق هويتك قيد المراجعة الآن
                     </h4>
                     <p className="text-xs text-slate-300 leading-relaxed max-w-md mx-auto">
-                      استلمت الإدارة صور الهوية الخاصة بك وتقوم بمراجعتها. ستصلك إشعار فوري داخل حسابك بمجرد الموافقة لتتمكن من الشحن عبر شام كاش تلقائياً.
+                      استلمت الإدارة صور الهوية الخاصة بك وتقوم بمراجعتها. سيصلك إشعار فوري داخل حسابك بمجرد الموافقة لتتمكن من الشحن عبر شام كاش تلقائياً.
                     </p>
+                    <div className="w-full max-w-xs">
+                      <IndeterminateScanBar tone="amber" />
+                    </div>
                     <button
                       type="button"
                       onClick={fetchMyKycStatus}
@@ -1482,14 +1510,14 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
                 )}
 
                 {pendingShamCashReqId && (
-                  <div className="p-3.5 rounded-xl bg-cyan-500/15 border border-cyan-400/40 text-cyan-200 text-xs flex items-center justify-between gap-2">
-                    <WaitingSignalOrb
-                      size="sm"
-                      tone="cyan"
-                      label="جاري انتظار تأكيد الحوالة تلقائياً من شام كاش..."
-                      sublabel={`سيضاف الرصيد فوراً خلال ثوانٍ فور وصول إشعار الحوالة (${shamCashPollElapsedSec}s)`}
-                    />
-                  </div>
+                  <PaymentMonitorCard
+                    mode="webhook"
+                    tone="cyan"
+                    gatewayLabel={selectedGateway.nameAr || 'شام كاش'}
+                    elapsedSec={shamCashPollElapsedSec}
+                    title="جاري المراقبة والمطابقة التلقائية الفورية..."
+                    subtitle="النظام يراقب إشعارات الحوالات الواردة لحظياً؛ سيتم إضافة الرصيد إلى محفظتك تلقائياً فور وصول إشعار التحويل."
+                  />
                 )}
                 {/* Instructions Banner */}
                 {selectedGateway.instructionsAr && (
@@ -1813,13 +1841,29 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
                     </div>
                   )}
 
+                  {submitting && (
+                    <div className="space-y-2">
+                      <IndeterminateScanBar tone="cyan" />
+                    </div>
+                  )}
+
                   <button
                     type="submit"
                     disabled={submitting}
                     className="w-full py-3 rounded-xl bg-gradient-to-l from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 shadow-lg transition-transform active:scale-[0.99] cursor-pointer disabled:opacity-50 btn-solid-white"
                   >
-                    <Sparkles className="w-4 h-4" />
-                    <span>{submitting ? '...' : t(lang, 'submit_topup')}</span>
+                    {submitting ? (
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-4 h-4" />
+                    )}
+                    <span>
+                      {submitting
+                        ? isShamCashGateway
+                          ? 'جاري تفعيل المراقبة والمطابقة التلقائية...'
+                          : 'جاري إرسال الطلب...'
+                        : t(lang, 'submit_topup')}
+                    </span>
                   </button>
                 </form>
               </>
@@ -1843,12 +1887,20 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
           <div className="space-y-2">
             {topUpRequests.slice(0, 10).map((req) => {
               const cleanReqGwName = getCleanPaymentMethodName(req.gatewayNameAr, lang);
+              const isPendingReq = req.status === 'PENDING';
               return (
                 <div
                   key={req.id}
-                  className="p-3 rounded-xl bg-[#070A12] border border-white/10 flex flex-wrap items-center justify-between gap-2.5"
+                  className={`p-3 rounded-xl bg-[#070A12] border flex flex-wrap items-center justify-between gap-2.5 ${
+                    isPendingReq
+                      ? 'scan-surface-sheen border-amber-500/35'
+                      : 'border-white/10'
+                  }`}
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
+                    {isPendingReq && !req.receiptImageUrl && (
+                      <WaitingSignalOrb size="sm" tone="amber" variant="radar" />
+                    )}
                     {req.receiptImageUrl && (
                       <img
                         src={req.receiptImageUrl}

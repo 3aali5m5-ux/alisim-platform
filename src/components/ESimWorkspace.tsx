@@ -25,6 +25,7 @@ import { useAutoTranslateBatch } from '../services/dynamicTranslator';
 import {
   ESimPlansSkeleton,
   WaitingSignalOrb,
+  IndeterminateScanBar,
   CatalogPagination,
 } from './LoadingVisuals';
 
@@ -693,10 +694,11 @@ export const ESimWorkspace: React.FC<ESimWorkspaceProps> = ({
 
             {/* Buying / Provisioning Waiting Indicator */}
             {buyingPlanId && (
-              <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between gap-2">
+              <div className="scan-surface-sheen p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/35 space-y-2.5">
                 <WaitingSignalOrb
                   size="sm"
                   tone="emerald"
+                  variant="radar"
                   label={c.issuing}
                   sublabel={
                     lang === 'tr'
@@ -706,6 +708,7 @@ export const ESimWorkspace: React.FC<ESimWorkspaceProps> = ({
                       : 'جاري تجهيز رمز QR وملف التثبيت...'
                   }
                 />
+                <IndeterminateScanBar tone="emerald" />
               </div>
             )}
 
@@ -713,10 +716,11 @@ export const ESimWorkspace: React.FC<ESimWorkspaceProps> = ({
             <div className="min-h-[520px] flex flex-col justify-between">
               {loadingESim ? (
                 <div className="space-y-3">
-                  <div className="p-2.5 rounded-xl bg-cyan-500/10 border border-cyan-500/25">
+                  <div className="scan-surface-sheen p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/25 space-y-2.5">
                     <WaitingSignalOrb
                       size="sm"
                       tone="cyan"
+                      variant="orbit"
                       label={
                         lang === 'tr'
                           ? 'eSIM veri paketleri güncelleniyor...'
@@ -725,6 +729,7 @@ export const ESimWorkspace: React.FC<ESimWorkspaceProps> = ({
                           : 'جاري تحميل باقات eSIM المتاحة...'
                       }
                     />
+                    <IndeterminateScanBar tone="cyan" />
                   </div>
                   <ESimPlansSkeleton cards={6} />
                 </div>

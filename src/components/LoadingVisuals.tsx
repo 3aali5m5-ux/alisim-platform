@@ -1,10 +1,11 @@
 import React from 'react';
-import { ChevronRight, ChevronLeft } from 'lucide-react';
+import { ChevronRight, ChevronLeft, ShieldCheck, Wallet, Check, Radio } from 'lucide-react';
 import { AppLanguage } from '../types';
 
 export interface WaitingSignalOrbProps {
   size?: 'sm' | 'md' | 'lg';
   tone?: 'cyan' | 'emerald' | 'amber';
+  variant?: 'orbit' | 'radar' | 'wave' | 'shield' | 'ledger';
   label?: string;
   sublabel?: string;
   className?: string;
@@ -12,92 +13,158 @@ export interface WaitingSignalOrbProps {
 
 const TONE_MAP = {
   cyan: {
-    outerRing: 'stroke-cyan-400/30',
+    outerRing: 'stroke-cyan-400/25',
     sweepPrimary: 'stroke-cyan-400',
     sweepSecondary: 'stroke-indigo-400',
+    rippleBorder: 'border-cyan-400/50',
+    beamFrom: 'rgba(34, 211, 238, 0.42)',
+    beamTo: 'rgba(34, 211, 238, 0)',
     coreFill: 'bg-cyan-400/20 border-cyan-400/50 text-cyan-300',
-    coreDot: 'bg-cyan-400',
+    coreDot: 'bg-cyan-400 shadow-[0_0_12px_rgba(34,211,238,0.85)]',
+    barFill: 'bg-cyan-400',
     text: 'text-cyan-200',
+    gradientBar: 'from-indigo-500 via-cyan-400 to-emerald-400',
   },
   emerald: {
-    outerRing: 'stroke-emerald-400/30',
+    outerRing: 'stroke-emerald-400/25',
     sweepPrimary: 'stroke-emerald-400',
     sweepSecondary: 'stroke-cyan-400',
+    rippleBorder: 'border-emerald-400/50',
+    beamFrom: 'rgba(52, 211, 153, 0.42)',
+    beamTo: 'rgba(52, 211, 153, 0)',
     coreFill: 'bg-emerald-400/20 border-emerald-400/50 text-emerald-300',
-    coreDot: 'bg-emerald-400',
+    coreDot: 'bg-emerald-400 shadow-[0_0_12px_rgba(52,211,153,0.85)]',
+    barFill: 'bg-emerald-400',
     text: 'text-emerald-200',
+    gradientBar: 'from-emerald-500 via-cyan-400 to-teal-300',
   },
   amber: {
-    outerRing: 'stroke-amber-400/30',
+    outerRing: 'stroke-amber-400/25',
     sweepPrimary: 'stroke-amber-400',
     sweepSecondary: 'stroke-orange-400',
+    rippleBorder: 'border-amber-400/50',
+    beamFrom: 'rgba(251, 191, 36, 0.42)',
+    beamTo: 'rgba(251, 191, 36, 0)',
     coreFill: 'bg-amber-400/20 border-amber-400/50 text-amber-300',
-    coreDot: 'bg-amber-400',
+    coreDot: 'bg-amber-400 shadow-[0_0_12px_rgba(251,191,36,0.85)]',
+    barFill: 'bg-amber-400',
     text: 'text-amber-200',
+    gradientBar: 'from-amber-500 via-orange-400 to-yellow-300',
   },
 };
 
 export const WaitingSignalOrb: React.FC<WaitingSignalOrbProps> = ({
   size = 'md',
   tone = 'cyan',
+  variant = 'orbit',
   label,
   sublabel,
   className = '',
 }) => {
   const palette = TONE_MAP[tone];
   const dim =
-    size === 'sm' ? 'w-7 h-7' : size === 'lg' ? 'w-16 h-16' : 'w-11 h-11';
+    size === 'sm' ? 'w-8 h-8' : size === 'lg' ? 'w-20 h-20' : 'w-12 h-12';
   const dotDim =
-    size === 'sm' ? 'w-2 h-2' : size === 'lg' ? 'w-4 h-4' : 'w-2.5 h-2.5';
+    size === 'sm' ? 'w-2 h-2' : size === 'lg' ? 'w-3.5 h-3.5' : 'w-2.5 h-2.5';
+  const gradId = `radar-grad-${tone}-${size}-${variant}`;
 
   return (
-    <div className={`inline-flex items-center gap-2.5 min-w-0 ${className}`}>
+    <div className={`inline-flex items-center gap-3 min-w-0 ${className}`}>
       <div
         className={`relative ${dim} flex items-center justify-center shrink-0`}
         aria-hidden="true"
       >
-        <svg
-          viewBox="0 0 64 64"
-          className="w-full h-full orbit-spin"
-          fill="none"
-        >
-          <circle
-            cx="32"
-            cy="32"
-            r="27"
-            strokeWidth="2.5"
-            className={palette.outerRing}
-          />
-          <circle
-            cx="32"
-            cy="32"
-            r="27"
-            strokeWidth="3"
-            strokeLinecap="round"
-            strokeDasharray="48 122"
-            className={palette.sweepPrimary}
-          />
-        </svg>
-
-        <svg
-          viewBox="0 0 64 64"
-          className="w-[74%] h-[74%] absolute orbit-spin-reverse"
-          fill="none"
-        >
-          <circle
-            cx="32"
-            cy="32"
-            r="24"
-            strokeWidth="2.5"
-            strokeLinecap="round"
-            strokeDasharray="34 118"
-            className={palette.sweepSecondary}
-          />
-        </svg>
-
+        {/* Expanding ambient signal rings */}
         <span
-          className={`absolute rounded-full ${dotDim} ${palette.coreDot} shadow-sm`}
+          className={`absolute inset-0 rounded-full border ${palette.rippleBorder} signal-ripple`}
         />
+        {size !== 'sm' && (
+          <span
+            className={`absolute inset-0 rounded-full border ${palette.rippleBorder} signal-ripple-delayed`}
+          />
+        )}
+
+        {variant === 'radar' ? (
+          <>
+            <svg viewBox="0 0 80 80" className="w-full h-full" fill="none">
+              <defs>
+                <linearGradient id={gradId} x1="40" y1="40" x2="72" y2="14" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stopColor={palette.beamFrom} />
+                  <stop offset="100%" stopColor={palette.beamTo} />
+                </linearGradient>
+              </defs>
+              {/* Precision concentric reticle rings */}
+              <circle cx="40" cy="40" r="35" strokeWidth="1.25" className={palette.outerRing} />
+              <circle cx="40" cy="40" r="24" strokeWidth="1" strokeDasharray="3 4" className={palette.outerRing} />
+              <circle cx="40" cy="40" r="13" strokeWidth="1" className={palette.outerRing} />
+              {/* Reticle crosshairs */}
+              <line x1="40" y1="7" x2="40" y2="73" strokeWidth="0.75" className={palette.outerRing} />
+              <line x1="7" y1="40" x2="73" y2="40" strokeWidth="0.75" className={palette.outerRing} />
+              {/* Sweeping radar sector */}
+              <g className="radar-sweep">
+                <path d="M40 40 L40 5 A35 35 0 0 1 70 22 Z" fill={`url(#${gradId})`} />
+                <line x1="40" y1="40" x2="40" y2="5" strokeWidth="2" strokeLinecap="round" className={palette.sweepPrimary} />
+                <circle cx="56" cy="21" r="2.2" className={palette.sweepPrimary} fill="currentColor" />
+              </g>
+            </svg>
+            <span className={`absolute rounded-full ${dotDim} ${palette.coreDot}`} />
+          </>
+        ) : (
+          <>
+            <svg
+              viewBox="0 0 64 64"
+              className="w-full h-full orbit-spin"
+              fill="none"
+            >
+              <circle
+                cx="32"
+                cy="32"
+                r="27"
+                strokeWidth="2"
+                className={palette.outerRing}
+              />
+              <circle
+                cx="32"
+                cy="32"
+                r="27"
+                strokeWidth="3"
+                strokeLinecap="round"
+                strokeDasharray="52 118"
+                className={palette.sweepPrimary}
+              />
+            </svg>
+
+            <svg
+              viewBox="0 0 64 64"
+              className="w-[72%] h-[72%] absolute orbit-spin-reverse"
+              fill="none"
+            >
+              <circle
+                cx="32"
+                cy="32"
+                r="23"
+                strokeWidth="2.25"
+                strokeLinecap="round"
+                strokeDasharray="32 112"
+                className={palette.sweepSecondary}
+              />
+            </svg>
+
+            {variant === 'wave' ? (
+              <div className="absolute flex items-end gap-[2px] h-3">
+                {[0, 140, 280].map((delay, i) => (
+                  <span
+                    key={i}
+                    className={`w-[2.5px] h-full rounded-full ${palette.barFill} wave-bar`}
+                    style={{ animationDelay: `${delay}ms` }}
+                  />
+                ))}
+              </div>
+            ) : (
+              <span className={`absolute rounded-full ${dotDim} ${palette.coreDot}`} />
+            )}
+          </>
+        )}
       </div>
 
       {(label || sublabel) && (
@@ -117,6 +184,192 @@ export const WaitingSignalOrb: React.FC<WaitingSignalOrbProps> = ({
     </div>
   );
 };
+
+export const SmsSignalWave: React.FC<{
+  tone?: 'cyan' | 'emerald' | 'amber';
+  className?: string;
+}> = ({ tone = 'cyan', className = '' }) => {
+  const fill = TONE_MAP[tone].barFill;
+  const delays = [0, 130, 260, 170, 60];
+  const heights = ['h-2.5', 'h-4', 'h-5', 'h-3.5', 'h-2.5'];
+  return (
+    <div
+      className={`inline-flex items-end gap-[3px] h-5 shrink-0 ${className}`}
+      aria-hidden="true"
+    >
+      {delays.map((delay, idx) => (
+        <span
+          key={idx}
+          className={`w-[3px] ${heights[idx]} rounded-full ${fill} wave-bar`}
+          style={{ animationDelay: `${delay}ms` }}
+        />
+      ))}
+    </div>
+  );
+};
+
+export const IndeterminateScanBar: React.FC<{
+  tone?: 'cyan' | 'emerald' | 'amber';
+  className?: string;
+}> = ({ tone = 'cyan', className = '' }) => {
+  const grad = TONE_MAP[tone].gradientBar;
+  return (
+    <div
+      className={`w-full h-1 rounded-full bg-white/10 overflow-hidden ${className}`}
+      aria-hidden="true"
+    >
+      <div
+        className={`h-full rounded-full bg-gradient-to-l ${grad} indeterminate-bar-fill`}
+      />
+    </div>
+  );
+};
+
+export interface PaymentMonitorCardProps {
+  title: string;
+  subtitle: string;
+  gatewayLabel: string;
+  elapsedSec?: number;
+  tone?: 'cyan' | 'emerald';
+  mode?: 'webhook' | 'blockchain';
+}
+
+export const PaymentMonitorCard: React.FC<PaymentMonitorCardProps> = ({
+  title,
+  subtitle,
+  gatewayLabel,
+  elapsedSec,
+  tone = 'cyan',
+  mode = 'webhook',
+}) => {
+  const isEmerald = tone === 'emerald';
+  const accentText = isEmerald ? 'text-emerald-300' : 'text-cyan-300';
+  const borderAccent = isEmerald ? 'border-emerald-500/40' : 'border-cyan-500/40';
+  const packetBg = isEmerald
+    ? 'bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.9)]'
+    : 'bg-cyan-400 shadow-[0_0_10px_rgba(34,211,238,0.9)]';
+
+  const steps =
+    mode === 'blockchain'
+      ? [
+          { label: 'استلام رمز العملية', done: true },
+          { label: 'فحص الشبكة المباشر', active: true },
+          { label: 'إضافة الرصيد فوراً', done: false },
+        ]
+      : [
+          { label: 'تسجيل الطلب', done: true },
+          { label: 'المراقبة والمطابقة التلقائية', active: true },
+          { label: 'الشحن الفوري', done: false },
+        ];
+
+  return (
+    <div
+      className={`payment-monitor-card scan-surface-sheen rounded-2xl bg-[#070B14] border ${borderAccent} p-4 space-y-3.5 shadow-lg`}
+      role="status"
+      aria-live="polite"
+    >
+      {/* Top Row: Radar Orb + Title + Live Elapsed Counter */}
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <WaitingSignalOrb size="md" tone={tone} variant="radar" />
+          <div className="min-w-0 space-y-0.5">
+            <div className={`text-xs sm:text-sm font-black ${accentText} leading-snug`}>
+              {title}
+            </div>
+            <p className="text-[11px] text-slate-300 leading-relaxed">{subtitle}</p>
+          </div>
+        </div>
+        {typeof elapsedSec === 'number' && (
+          <div className="shrink-0 text-left font-mono tabular-nums text-xs font-extrabold text-cyan-300 bg-white/5 border border-white/10 rounded-lg px-2 py-1" dir="ltr">
+            {String(Math.floor(elapsedSec / 60)).padStart(2, '0')}:
+            {String(elapsedSec % 60).padStart(2, '0')}
+          </div>
+        )}
+      </div>
+
+      {/* Animated Live Data Link: Gateway Node <-> Traveling Verification Packets <-> Wallet Vault */}
+      <div className="flex items-center justify-between gap-2 px-2 py-2.5 rounded-xl bg-black/25 border border-white/5">
+        <div className="payment-monitor-node flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#0D1322] border border-white/10 text-[11px] font-bold text-slate-200 shrink-0">
+          <Radio className={`w-3.5 h-3.5 ${accentText} shrink-0`} />
+          <span className="truncate max-w-[115px]">{gatewayLabel}</span>
+        </div>
+
+        <div className="relative flex-1 h-5 flex items-center justify-center overflow-hidden">
+          <div className="w-full h-[2px] bg-gradient-to-l from-indigo-500/20 via-cyan-400/45 to-emerald-400/20 rounded-full" />
+          <span className={`absolute w-2 h-2 rounded-full ${packetBg} packet-dot`} />
+          <span
+            className={`absolute w-1.5 h-1.5 rounded-full ${packetBg} packet-dot`}
+            style={{ animationDelay: '550ms' }}
+          />
+          <span
+            className={`absolute w-1.5 h-1.5 rounded-full ${packetBg} packet-dot`}
+            style={{ animationDelay: '1100ms' }}
+          />
+        </div>
+
+        <div className="payment-monitor-node flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#0D1322] border border-emerald-500/30 text-[11px] font-bold text-emerald-300 shrink-0">
+          <Wallet className="w-3.5 h-3.5 shrink-0" />
+          <span>محفظتك</span>
+        </div>
+      </div>
+
+      {/* 3-Stage Verification Progress */}
+      <div className="grid grid-cols-3 gap-2 pt-0.5">
+        {steps.map((st, idx) => (
+          <div
+            key={idx}
+            className={`flex items-center gap-1.5 text-[10px] sm:text-[11px] font-bold min-w-0 ${
+              st.done
+                ? 'text-emerald-300'
+                : st.active
+                ? accentText
+                : 'text-slate-500'
+            }`}
+          >
+            <span
+              className={`w-4 h-4 rounded-full flex items-center justify-center shrink-0 border text-[9px] font-mono ${
+                st.done
+                  ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-300'
+                  : st.active
+                  ? 'bg-cyan-500/20 border-cyan-400/60 text-cyan-300'
+                  : 'bg-white/5 border-white/10 text-slate-500'
+              }`}
+            >
+              {st.done ? <Check className="w-2.5 h-2.5" /> : idx + 1}
+            </span>
+            <span className="truncate">{st.label}</span>
+          </div>
+        ))}
+      </div>
+
+      <IndeterminateScanBar tone={tone} />
+    </div>
+  );
+};
+
+export const KycReviewScannerVisual: React.FC = () => (
+  <div className="relative w-24 h-16 flex items-center justify-center" aria-hidden="true">
+    {/* Corner precision scanner brackets */}
+    <span className="absolute top-0 left-0 w-3.5 h-3.5 border-t-2 border-l-2 border-amber-400 rounded-tl-md" />
+    <span className="absolute top-0 right-0 w-3.5 h-3.5 border-t-2 border-r-2 border-amber-400 rounded-tr-md" />
+    <span className="absolute bottom-0 left-0 w-3.5 h-3.5 border-b-2 border-l-2 border-amber-400 rounded-bl-md" />
+    <span className="absolute bottom-0 right-0 w-3.5 h-3.5 border-b-2 border-r-2 border-amber-400 rounded-br-md" />
+
+    {/* Miniature ID card silhouette */}
+    <div className="w-20 h-12 rounded-lg bg-amber-500/10 border border-amber-400/30 p-2 flex items-center gap-2 overflow-hidden relative">
+      <div className="w-6 h-7 rounded bg-amber-400/20 border border-amber-400/35 flex items-center justify-center shrink-0">
+        <ShieldCheck className="w-3.5 h-3.5 text-amber-300" />
+      </div>
+      <div className="flex-1 space-y-1.5">
+        <div className="h-1.5 w-full rounded-full bg-amber-300/35" />
+        <div className="h-1.5 w-3/4 rounded-full bg-amber-300/20" />
+        <div className="h-1.5 w-1/2 rounded-full bg-amber-300/20" />
+      </div>
+      {/* Vertical sweeping verification beam */}
+      <div className="kyc-scan-line absolute inset-x-0 top-1/2 h-[2px] bg-gradient-to-r from-transparent via-amber-400 to-transparent shadow-[0_0_10px_rgba(251,191,36,0.95)]" />
+    </div>
+  </div>
+);
 
 export const SmsCountriesSkeleton: React.FC<{ rows?: number }> = ({ rows = 12 }) => (
   <div className="space-y-1 p-2" aria-busy="true" aria-label="Loading countries">

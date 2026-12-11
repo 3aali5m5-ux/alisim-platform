@@ -627,13 +627,22 @@ html.light-theme .otp-cancel-ready span {
   }
   .orbit-spin,
   .orbit-spin-reverse,
+  .radar-sweep,
+  .signal-ripple,
+  .signal-ripple-delayed,
+  .wave-bar,
+  .kyc-scan-line,
+  .packet-dot,
+  .indeterminate-bar-fill,
+  .scan-surface-sheen::before,
+  .progress-beam::after,
   .skeleton-shimmer::after {
     animation: none !important;
   }
 }
 
 /* ========================================================================= */
-/* Skeleton Loaders & Precision Orbital Waiting Visual                       */
+/* Skeleton Loaders & Precision Motion Waiting Visuals                       */
 /* ========================================================================= */
 @keyframes skeleton-sweep {
   0% {
@@ -696,6 +705,107 @@ html.light-theme .skeleton-shimmer::after {
   }
 }
 
+@keyframes signal-ripple-expand {
+  0% {
+    transform: scale(0.42);
+    opacity: 0.78;
+  }
+  70% {
+    opacity: 0.22;
+  }
+  100% {
+    transform: scale(1.12);
+    opacity: 0;
+  }
+}
+
+@keyframes wave-bar-bounce {
+  0%,
+  100% {
+    transform: scaleY(0.28);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+@keyframes kyc-scan-sweep {
+  0%,
+  100% {
+    transform: translateY(-16px);
+    opacity: 0.35;
+  }
+  15%,
+  85% {
+    opacity: 1;
+  }
+  50% {
+    transform: translateY(16px);
+    opacity: 0.95;
+  }
+}
+
+@keyframes packet-flow-rtl {
+  0% {
+    transform: translateX(28px) scale(0.75);
+    opacity: 0;
+  }
+  18% {
+    opacity: 1;
+    transform: translateX(18px) scale(1);
+  }
+  82% {
+    opacity: 1;
+    transform: translateX(-18px) scale(1);
+  }
+  100% {
+    transform: translateX(-28px) scale(0.75);
+    opacity: 0;
+  }
+}
+
+@keyframes packet-flow-ltr {
+  0% {
+    transform: translateX(-28px) scale(0.75);
+    opacity: 0;
+  }
+  18% {
+    opacity: 1;
+    transform: translateX(-18px) scale(1);
+  }
+  82% {
+    opacity: 1;
+    transform: translateX(18px) scale(1);
+  }
+  100% {
+    transform: translateX(28px) scale(0.75);
+    opacity: 0;
+  }
+}
+
+@keyframes scan-sheen-glide {
+  0% {
+    transform: translateX(-120%) skewX(-18deg);
+  }
+  100% {
+    transform: translateX(220%) skewX(-18deg);
+  }
+}
+
+@keyframes indeterminate-track {
+  0% {
+    transform: translateX(-110%) scaleX(0.45);
+  }
+  50% {
+    transform: translateX(25%) scaleX(0.85);
+  }
+  100% {
+    transform: translateX(135%) scaleX(0.45);
+  }
+}
+
 .orbit-spin {
   animation: orbit-rotate 1.8s linear infinite;
   will-change: transform;
@@ -705,3 +815,113 @@ html.light-theme .skeleton-shimmer::after {
   animation: orbit-rotate-reverse 2.4s linear infinite;
   will-change: transform;
 }
+
+.radar-sweep {
+  animation: orbit-rotate 2.1s linear infinite;
+  transform-origin: center;
+  will-change: transform;
+}
+
+.signal-ripple {
+  animation: signal-ripple-expand 2.2s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+  will-change: transform, opacity;
+}
+
+.signal-ripple-delayed {
+  animation: signal-ripple-expand 2.2s cubic-bezier(0.16, 1, 0.3, 1) 1.1s infinite;
+  will-change: transform, opacity;
+}
+
+.wave-bar {
+  transform-origin: bottom center;
+  animation: wave-bar-bounce 1.05s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform, opacity;
+}
+
+.kyc-scan-line {
+  animation: kyc-scan-sweep 2.1s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.packet-dot {
+  animation: packet-flow-ltr 1.65s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform, opacity;
+}
+
+[dir='rtl'] .packet-dot {
+  animation-name: packet-flow-rtl;
+}
+
+.scan-surface-sheen {
+  position: relative;
+  overflow: hidden;
+}
+
+.scan-surface-sheen::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(34, 211, 238, 0.11) 50%,
+    transparent 100%
+  );
+  animation: scan-sheen-glide 2.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform;
+}
+
+html.light-theme .scan-surface-sheen::before {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(14, 116, 144, 0.08) 50%,
+    transparent 100%
+  );
+}
+
+.progress-beam {
+  position: relative;
+  overflow: hidden;
+}
+
+.progress-beam::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 42%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.52) 50%,
+    transparent 100%
+  );
+  animation: scan-sheen-glide 1.55s linear infinite;
+  will-change: transform;
+}
+
+.indeterminate-bar-fill {
+  width: 55%;
+  animation: indeterminate-track 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform;
+}
+
+/* Light-mode crisp surfaces for Live Monitoring Cards */
+html.light-theme .payment-monitor-card {
+  background: linear-gradient(135deg, #ECFEFF 0%, #F8FAFC 55%, #EEF2FF 100%) !important;
+  border-color: #67E8F9 !important;
+}
+
+html.light-theme .payment-monitor-node {
+  background: #FFFFFF !important;
+  border-color: #CBD5E1 !important;
+  color: #0F172A !important;
+}
+
+html.light-theme .otp-listening-banner {
+  background: linear-gradient(90deg, #ECFEFF 0%, #F0F9FF 100%) !important;
+  border-color: #67E8F9 !important;
+}
+

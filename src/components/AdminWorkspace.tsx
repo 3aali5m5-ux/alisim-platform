@@ -1,4 +1,5 @@
 import React, { useState, useRef, useMemo, useEffect, useCallback } from 'react';
+import { WaitingSignalOrb, IndeterminateScanBar } from './LoadingVisuals';
 import {
   Save,
   CheckCircle2,
@@ -5492,6 +5493,19 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     <span>{testingPayConns ? 'جاري فحص البوابات...' : 'فحص الاتصال الحي لجميع البوابات'}</span>
                   </button>
                 </div>
+
+                {testingPayConns && (
+                  <div className="scan-surface-sheen p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/35 space-y-2.5">
+                    <WaitingSignalOrb
+                      size="sm"
+                      tone="emerald"
+                      variant="radar"
+                      label="جاري فحص الاتصال المباشر بجميع بوابات الدفع..."
+                      sublabel="TRON (TRC20) · BSC (BEP20) · Binance Pay · ShamCash · Syriatel"
+                    />
+                    <IndeterminateScanBar tone="emerald" />
+                  </div>
+                )}
 
                 {payTestResults && (
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">

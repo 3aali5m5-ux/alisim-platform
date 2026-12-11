@@ -255,7 +255,7 @@ export const NumberSearchModal: React.FC<NumberSearchModalProps> = ({
         <div className="p-5 space-y-5 overflow-y-auto">
           {phase === 'SEARCHING' && (
             <div className="py-3 flex flex-col items-center justify-center text-center space-y-4">
-              <WaitingSignalOrb size="lg" tone="cyan" />
+              <WaitingSignalOrb size="lg" tone="cyan" variant="radar" />
 
               <div className="space-y-1.5 w-full">
                 <div className="text-sm font-bold text-white leading-relaxed">
@@ -267,7 +267,7 @@ export const NumberSearchModal: React.FC<NumberSearchModalProps> = ({
               </div>
 
               {/* Dynamic 600-Attempt Auto-Hunt Counter & Progress Bar */}
-              <div className="w-full p-3.5 rounded-xl bg-[#070B14] border border-cyan-500/25 space-y-2.5 text-right">
+              <div className="scan-surface-sheen w-full p-3.5 rounded-xl bg-[#070B14] border border-cyan-500/25 space-y-2.5 text-right">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-extrabold text-cyan-300 flex items-center gap-1.5">
                     <RefreshCw className="w-3.5 h-3.5 animate-spin" />
@@ -280,7 +280,7 @@ export const NumberSearchModal: React.FC<NumberSearchModalProps> = ({
 
                 <div className="w-full h-2.5 rounded-full bg-slate-800/90 overflow-hidden border border-white/10">
                   <div
-                    className="h-full rounded-full bg-gradient-to-l from-cyan-400 via-indigo-500 to-emerald-400 transition-all duration-300 ease-out shadow-[0_0_12px_rgba(34,211,238,0.65)]"
+                    className="progress-beam h-full rounded-full bg-gradient-to-l from-cyan-400 via-indigo-500 to-emerald-400 transition-all duration-300 ease-out shadow-[0_0_12px_rgba(34,211,238,0.65)]"
                     style={{ width: `${visualBarWidth}%` }}
                   />
                 </div>

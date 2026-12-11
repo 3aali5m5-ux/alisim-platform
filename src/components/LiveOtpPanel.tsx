@@ -23,7 +23,7 @@ import {
   ExchangeRatesConfig,
   extractOtpFromText,
 } from '../services/hybridSyncEngine';
-import { WaitingSignalOrb } from './LoadingVisuals';
+import { WaitingSignalOrb, SmsSignalWave } from './LoadingVisuals';
 
 interface LiveOtpPanelProps {
   lang?: AppLanguage;
@@ -850,16 +850,18 @@ export const LiveOtpPanel: React.FC<LiveOtpPanelProps> = ({
 
                 {/* Waiting Signal Orb Banner */}
                 {isWaiting && !isCancelled && (
-                  <div className="p-2.5 rounded-xl bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-between gap-2">
+                  <div className="otp-listening-banner scan-surface-sheen p-2.5 rounded-xl bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-between gap-2">
                     <WaitingSignalOrb
                       size="sm"
                       tone="cyan"
+                      variant="wave"
                       label={
                         order.status === 'WAIT_RETRY' || allCodes.length > 0
                           ? `${c.waitingMorePrefix}${allCodes.length + 1} ${c.waitingMoreSuffix}`
                           : c.waitingFirst
                       }
                     />
+                    <SmsSignalWave tone="cyan" />
                   </div>
                 )}
 

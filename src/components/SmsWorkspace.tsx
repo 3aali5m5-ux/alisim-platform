@@ -33,6 +33,7 @@ import {
   SmsCountriesSkeleton,
   SmsServicesSkeleton,
   WaitingSignalOrb,
+  IndeterminateScanBar,
   CatalogPagination,
 } from './LoadingVisuals';
 import { t, getLocalizedCountryName, getLocalizedServiceName } from '../i18n';
@@ -545,10 +546,11 @@ export const SmsWorkspace: React.FC<SmsWorkspaceProps> = ({
             >
               {loadingCatalog ? (
                 <div className="space-y-3">
-                  <div className="p-2.5 rounded-xl bg-cyan-500/10 border border-cyan-500/25 flex items-center justify-between gap-2">
+                  <div className="scan-surface-sheen p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/25 space-y-2.5">
                     <WaitingSignalOrb
                       size="sm"
                       tone="cyan"
+                      variant="radar"
                       label={
                         lang === 'tr'
                           ? 'Hizmet listesi ve canlı fiyatlar yükleniyor...'
@@ -557,6 +559,7 @@ export const SmsWorkspace: React.FC<SmsWorkspaceProps> = ({
                           : 'جاري تحميل قائمة التطبيقات والأسعار المباشرة...'
                       }
                     />
+                    <IndeterminateScanBar tone="cyan" />
                   </div>
                   <SmsServicesSkeleton rows={8} />
                 </div>
