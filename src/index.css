@@ -132,8 +132,11 @@ html.light-theme .border-white\/15 {
   border-color: #CBD5E1 !important;
 }
 
+html.light-theme .bg-slate-900\/70,
 html.light-theme .bg-slate-900\/80,
-html.light-theme .bg-slate-800 {
+html.light-theme .bg-slate-800,
+html.light-theme .bg-slate-800\/70,
+html.light-theme .bg-slate-800\/80 {
   background-color: #E2E8F0 !important;
   color: #0F172A !important;
 }
@@ -411,15 +414,76 @@ html.light-theme .bg-emerald-950\/25 {
   border-color: #10B981 !important;
 }
 
-html.light-theme .bg-rose-950\/15 {
+html.light-theme .bg-rose-950\/15,
+html.light-theme .bg-rose-500\/10,
+html.light-theme .bg-rose-500\/15,
+html.light-theme .bg-rose-500\/20 {
   background-color: #FFF1F2 !important;
-  border-color: #FB7185 !important;
+  border-color: #FDA4AF !important;
+}
+
+html.light-theme .bg-rose-500\/25 {
+  background-color: #FFE4E6 !important;
 }
 
 html.light-theme .bg-amber-500\/10,
 html.light-theme .bg-amber-500\/15,
 html.light-theme .bg-amber-500\/20 {
   background-color: #FEF3C7 !important;
+}
+
+/* Critical Alert Banner (e.g., low upstream provider balance) — Crisp Light Mode */
+html.light-theme .critical-alert-banner {
+  background: linear-gradient(270deg, #FEF2F2 0%, #FFF1F2 100%) !important;
+  border: 1px solid #FB7185 !important;
+  color: #881337 !important;
+  box-shadow: 0 8px 24px -12px rgba(190, 18, 60, 0.22) !important;
+}
+
+html.light-theme .critical-alert-banner .critical-alert-icon {
+  background-color: #FFE4E6 !important;
+  border: 1px solid #FDA4AF !important;
+  color: #BE123C !important;
+}
+
+html.light-theme .critical-alert-banner .critical-alert-title {
+  color: #881337 !important;
+}
+
+html.light-theme .critical-alert-banner .critical-alert-desc {
+  color: #9F1239 !important;
+}
+
+/* Live OTP Panel Cancel Button (Locked & Ready States) — High Contrast Light Mode */
+html.light-theme .otp-cancel-locked {
+  background-color: #F1F5F9 !important;
+  border: 1px solid #CBD5E1 !important;
+  color: #334155 !important;
+}
+
+html.light-theme .otp-cancel-locked svg {
+  color: #B45309 !important;
+}
+
+html.light-theme .otp-cancel-locked span {
+  color: #334155 !important;
+}
+
+html.light-theme .otp-cancel-ready {
+  background-color: #FFF1F2 !important;
+  border: 1px solid #FB7185 !important;
+  color: #BE123C !important;
+}
+
+html.light-theme .otp-cancel-ready:hover {
+  background-color: #FFE4E6 !important;
+  border-color: #F43F5E !important;
+  color: #9F1239 !important;
+}
+
+html.light-theme .otp-cancel-ready svg,
+html.light-theme .otp-cancel-ready span {
+  color: #BE123C !important;
 }
 
 /* Subtle hover lift on catalog cards */

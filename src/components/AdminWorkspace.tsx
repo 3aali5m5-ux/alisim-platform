@@ -1,4 +1,4 @@
-import React, { useState, useRef, useMemo, useEffect } from 'react';
+import React, { useState, useRef, useMemo, useEffect, useCallback } from 'react';
 import {
   Save,
   CheckCircle2,
@@ -333,6 +333,130 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     setUsdtTrc20Input(settings.binanceUsdtTrc20 ?? '');
     setUsdtBep20Input(settings.binanceUsdtBep20 ?? '');
   }, [settings.binancePayId, settings.binanceUsdtTrc20, settings.binanceUsdtBep20]);
+
+  // Payment Verification API Credentials & Live Connection Diagnostics (Super Admin)
+  const [payCredStatus, setPayCredStatus] = useState<{
+    hasBinanceKey: boolean;
+    maskedBinanceKey: string;
+    hasBinanceSecret: boolean;
+    binanceApiBaseUrl: string;
+    hasTrongridKey: boolean;
+    maskedTrongridKey: string;
+    hasBscscanKey: boolean;
+    maskedBscscanKey: string;
+    hasSyriatelSecret: boolean;
+    hasShamCashSecret: boolean;
+  }>({
+    hasBinanceKey: Boolean(settings.hasBinanceApiKeys),
+    maskedBinanceKey: '',
+    hasBinanceSecret: Boolean(settings.hasBinanceApiKeys),
+    binanceApiBaseUrl: '',
+    hasTrongridKey: false,
+    maskedTrongridKey: '',
+    hasBscscanKey: false,
+    maskedBscscanKey: '',
+    hasSyriatelSecret: false,
+    hasShamCashSecret: Boolean(settings.hasShamCashWebhookSecret),
+  });
+  const [binanceKeyInput, setBinanceKeyInput] = useState('');
+  const [binanceSecretInput, setBinanceSecretInput] = useState('');
+  const [binanceBaseUrlInput, setBinanceBaseUrlInput] = useState('');
+  const [trongridKeyInput, setTrongridKeyInput] = useState('');
+  const [bscscanKeyInput, setBscscanKeyInput] = useState('');
+  const [syriatelSecretInput, setSyriatelSecretInput] = useState('');
+  const [savingPayCreds, setSavingPayCreds] = useState(false);
+  const [testingPayConns, setTestingPayConns] = useState(false);
+  const [payTestResults, setPayTestResults] = useState<
+    Record<string, { ok: boolean; status: string; details: string; code?: string }> | null
+  >(null);
+  const [copiedWorkerSnippet, setCopiedWorkerSnippet] = useState(false);
+
+  const loadPaymentApiCredentials = useCallback(async () => {
+    if (!authToken || !isSuperAdmin) return;
+    try {
+      const res = await fetch('/api/admin/payment-api-credentials', {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      setPayCredStatus({
+        hasBinanceKey: Boolean(data.hasBinanceKey),
+        maskedBinanceKey: String(data.maskedBinanceKey || ''),
+        hasBinanceSecret: Boolean(data.hasBinanceSecret),
+        binanceApiBaseUrl: String(data.binanceApiBaseUrl || ''),
+        hasTrongridKey: Boolean(data.hasTrongridKey),
+        maskedTrongridKey: String(data.maskedTrongridKey || ''),
+        hasBscscanKey: Boolean(data.hasBscscanKey),
+        maskedBscscanKey: String(data.maskedBscscanKey || ''),
+        hasSyriatelSecret: Boolean(data.hasSyriatelSecret),
+        hasShamCashSecret: Boolean(data.hasShamCashSecret),
+      });
+      setBinanceBaseUrlInput(String(data.binanceApiBaseUrl || ''));
+    } catch {
+      // ignore load error
+    }
+  }, [authToken, isSuperAdmin]);
+
+  useEffect(() => {
+    if (activeSection === 'api_cloud' && isSuperAdmin && authToken) {
+      void loadPaymentApiCredentials();
+    }
+  }, [activeSection, isSuperAdmin, authToken, loadPaymentApiCredentials]);
+
+  const handleSavePaymentApiCredentials = async () => {
+    if (!authToken) return;
+    setSavingPayCreds(true);
+    try {
+      const res = await fetch('/api/admin/payment-api-credentials', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          binanceApiKey: binanceKeyInput.trim() || undefined,
+          binanceApiSecret: binanceSecretInput.trim() || undefined,
+          binanceApiBaseUrl: binanceBaseUrlInput.trim(),
+          trongridApiKey: trongridKeyInput.trim() || undefined,
+          bscscanApiKey: bscscanKeyInput.trim() || undefined,
+          syriatelWebhookSecret: syriatelSecretInput.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showSavedFeedback(data.error || 'تعذر حفظ مفاتيح التحقق التلقائي.');
+        return;
+      }
+      setBinanceKeyInput('');
+      setBinanceSecretInput('');
+      setTrongridKeyInput('');
+      setBscscanKeyInput('');
+      setSyriatelSecretInput('');
+      await loadPaymentApiCredentials();
+      showSavedFeedback('تم حفظ مفاتيح وإعدادات التحقق التلقائي لبوابات الدفع بنجاح على الخادم.');
+    } finally {
+      setSavingPayCreds(false);
+    }
+  };
+
+  const handleTestPaymentConnections = async () => {
+    if (!authToken) return;
+    setTestingPayConns(true);
+    try {
+      const res = await fetch('/api/admin/payments/test-connections', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.results) {
+        setPayTestResults(data.results);
+      } else {
+        showSavedFeedback(data.error || 'تعذر تنفيذ فحص الاتصال الحي حالياً.');
+      }
+    } finally {
+      setTestingPayConns(false);
+    }
+  };
 
   // Gift Cards / Vouchers state (Super Admin only)
   const [vouchers, setVouchers] = useState<VoucherCodeItem[]>([]);
@@ -2069,16 +2193,16 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
       {/* Low Upstream Provider Balance Alert Banner (Super Admin) */}
       {isSuperAdmin && settings.isProviderBalanceLow && settings.providerBalanceUsd !== null && (
-        <div className="p-3.5 rounded-2xl bg-rose-500/15 border border-rose-500/45 text-rose-200 flex flex-wrap items-center justify-between gap-3 shadow-lg">
+        <div className="critical-alert-banner p-3.5 rounded-2xl bg-rose-500/15 border border-rose-500/45 text-rose-200 flex flex-wrap items-center justify-between gap-3 shadow-lg">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-rose-500/25 text-rose-300 flex items-center justify-center shrink-0">
+            <div className="critical-alert-icon w-9 h-9 rounded-xl bg-rose-500/25 text-rose-300 flex items-center justify-center shrink-0">
               <AlertTriangle className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <div className="text-xs sm:text-sm font-black text-rose-200">
+              <div className="critical-alert-title text-xs sm:text-sm font-black text-rose-200">
                 تنبيه حرج: انخفاض رصيد مزود الأرقام (API) تحت الحد الآمن!
               </div>
-              <div className="text-[11px] text-rose-300/90 mt-0.5 font-mono">
+              <div className="critical-alert-desc text-[11px] text-rose-300/90 mt-0.5 font-mono">
                 الرصيد الحالي: ${settings.providerBalanceUsd.toFixed(2)} USD · الحد التنبيهي المضبوط: $
                 {(settings.lowProviderBalanceThresholdUsd ?? 10).toFixed(2)} USD — يرجى شحن حساب المزود لتفادي توقف شراء الأرقام.
               </div>
@@ -4796,7 +4920,8 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                       <div className="space-y-1">
                         <div className="text-xs font-extrabold text-white">شعار الموقع والتطبيق والإشعارات</div>
                         <div className="text-[10px] text-slate-400">
-                          يتم تطبيقه تلقائياً على أيقونة الإشعارات، المتصفح، وتثبيت التطبيق معاً
+                          يُحدَّث تلقائياً في ملف التطبيق الديناميكي (Manifest) وأيقونة الإشعارات والمتصفح معاً.
+                          (ملاحظة: التطبيقات المثبّتة مسبقاً على الهاتف تُحدّث أيقونتها عند مزامنة النظام أو إعادة التثبيت)
                         </div>
                       </div>
                     </div>
@@ -5310,6 +5435,196 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   className="px-5 py-2.5 rounded-xl bg-gradient-to-l from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 text-xs font-black cursor-pointer disabled:opacity-50"
                 >
                   {savingAutoPayAddrs ? 'جاري الحفظ...' : 'حفظ ومزامنة عناوين الاستلام التلقائي'}
+                </button>
+              </div>
+
+              {/* Automated Payment API Credentials & Live Gateway Diagnostics */}
+              <div className="cyber-glass rounded-2xl p-4 space-y-3 border border-emerald-500/25">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-black text-white flex items-center gap-2">
+                      <Wifi className="w-4 h-4 text-emerald-400" />
+                      <span>إعدادات وفحص التحقق التلقائي الحقيقي لبوابات الدفع (API)</span>
+                    </h3>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      ربط مباشر عبر TronScan/TronGrid (TRC20) و BSC RPC/Etherscan V2 (BEP20) و Binance Pay API و MacroDroid Webhooks (شام كاش + سيرياتيل كاش)
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleTestPaymentConnections()}
+                    disabled={testingPayConns}
+                    className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer btn-solid-white"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${testingPayConns ? 'animate-spin' : ''}`} />
+                    <span>{testingPayConns ? 'جاري فحص البوابات...' : 'فحص الاتصال الحي لجميع البوابات'}</span>
+                  </button>
+                </div>
+
+                {payTestResults && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    {(
+                      [
+                        ['usdt_trc20', 'USDT (TRC20 — TRON)'],
+                        ['usdt_bep20', 'USDT (BEP20 — BSC)'],
+                        ['binance', 'Binance Pay API'],
+                        ['shamcash', 'شام كاش (MacroDroid Webhook)'],
+                        ['syriatel', 'سيرياتيل كاش (MacroDroid Webhook)'],
+                      ] as const
+                    ).map(([key, title]) => {
+                      const r = payTestResults[key];
+                      if (!r) return null;
+                      return (
+                        <div
+                          key={key}
+                          className={`p-3 rounded-xl border text-xs space-y-1 ${
+                            r.ok
+                              ? 'bg-emerald-500/10 border-emerald-500/35'
+                              : 'bg-amber-500/10 border-amber-500/35'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-black text-white">{title}</span>
+                            <span
+                              className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold ${
+                                r.ok
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : 'bg-amber-500/20 text-amber-300'
+                              }`}
+                            >
+                              {r.status}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-300 leading-relaxed">{r.details}</p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-300 block mb-1">
+                      Binance API Key {payCredStatus.hasBinanceKey ? `(${payCredStatus.maskedBinanceKey})` : ''}
+                    </label>
+                    <input
+                      type="password"
+                      value={binanceKeyInput}
+                      onChange={(e) => setBinanceKeyInput(e.target.value)}
+                      placeholder={payCredStatus.hasBinanceKey ? 'محفوظ — اتركه فارغاً للإبقاء عليه' : 'أدخل Binance Read-Only API Key'}
+                      dir="ltr"
+                      className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-[#070A12] border border-white/10 text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-300 block mb-1">
+                      Binance API Secret {payCredStatus.hasBinanceSecret ? '(محفوظ ✓)' : ''}
+                    </label>
+                    <input
+                      type="password"
+                      value={binanceSecretInput}
+                      onChange={(e) => setBinanceSecretInput(e.target.value)}
+                      placeholder={payCredStatus.hasBinanceSecret ? 'محفوظ — اتركه فارغاً للإبقاء عليه' : 'أدخل Binance API Secret'}
+                      dir="ltr"
+                      className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-[#070A12] border border-white/10 text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-amber-300 block mb-1">
+                      رابط وسيط Binance (لتجاوز حظر 451 الجغرافي)
+                    </label>
+                    <input
+                      type="url"
+                      value={binanceBaseUrlInput}
+                      onChange={(e) => setBinanceBaseUrlInput(e.target.value)}
+                      placeholder="https://your-worker.workers.dev"
+                      dir="ltr"
+                      className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-[#070A12] border border-white/10 text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-emerald-300 block mb-1">
+                      TronGrid Pro API Key (اختياري) {payCredStatus.hasTrongridKey ? `(${payCredStatus.maskedTrongridKey})` : ''}
+                    </label>
+                    <input
+                      type="password"
+                      value={trongridKeyInput}
+                      onChange={(e) => setTrongridKeyInput(e.target.value)}
+                      placeholder={payCredStatus.hasTrongridKey ? 'محفوظ ✓' : 'يرفع حد الاستعلام على شبكة TRON'}
+                      dir="ltr"
+                      className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-[#070A12] border border-white/10 text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-cyan-300 block mb-1">
+                      Etherscan V2 / BscScan API Key (احتياطي) {payCredStatus.hasBscscanKey ? `(${payCredStatus.maskedBscscanKey})` : ''}
+                    </label>
+                    <input
+                      type="password"
+                      value={bscscanKeyInput}
+                      onChange={(e) => setBscscanKeyInput(e.target.value)}
+                      placeholder={payCredStatus.hasBscscanKey ? 'محفوظ ✓' : 'اختياري كبديل لعقد BSC RPC'}
+                      dir="ltr"
+                      className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-[#070A12] border border-white/10 text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-rose-300 block mb-1">
+                      مفتاح أمان سيرياتيل كاش Webhook {payCredStatus.hasSyriatelSecret ? '(مفعل ✓)' : ''}
+                    </label>
+                    <input
+                      type="password"
+                      value={syriatelSecretInput}
+                      onChange={(e) => setSyriatelSecretInput(e.target.value)}
+                      placeholder={payCredStatus.hasSyriatelSecret ? 'مفعل — اتركه فارغاً للإبقاء عليه' : '12 محرفاً على الأقل لهيدر x-webhook-secret'}
+                      dir="ltr"
+                      className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-[#070A12] border border-white/10 text-white"
+                    />
+                  </div>
+                </div>
+
+                <div className="p-2.5 rounded-xl bg-[#070A12] border border-white/10 text-[11px] text-slate-300 flex flex-wrap items-center justify-between gap-2">
+                  <div className="space-y-0.5">
+                    <div>
+                      <strong className="text-white">رابط Webhook سيرياتيل كاش (MacroDroid):</strong>{' '}
+                      <code className="font-mono text-cyan-300" dir="ltr">
+                        {`${window.location.origin}/api/webhooks/syriatel`}
+                      </code>
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      إذا أظهر فحص Binance خطأ الحظر الجغرافي (HTTP 451)، انسخ كود Cloudflare Worker المجاني وانشره بـ 10 ثوانٍ ثم ضع رابطه في خانة "رابط وسيط Binance" أعلاه.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const workerCode = `export default {
+  async fetch(request) {
+    const url = new URL(request.url);
+    const target = 'https://api.binance.com' + url.pathname + url.search;
+    const headers = new Headers();
+    const apiKey = request.headers.get('X-MBX-APIKEY');
+    if (apiKey) headers.set('X-MBX-APIKEY', apiKey);
+    return fetch(target, { method: request.method, headers });
+  }
+};`;
+                      void navigator.clipboard?.writeText(workerCode);
+                      setCopiedWorkerSnippet(true);
+                      window.setTimeout(() => setCopiedWorkerSnippet(false), 2500);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/40 text-indigo-200 text-[11px] font-bold cursor-pointer shrink-0"
+                  >
+                    {copiedWorkerSnippet ? 'تم نسخ كود Cloudflare Worker ✓' : 'نسخ كود وسيط Binance (Cloudflare Worker)'}
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => void handleSavePaymentApiCredentials()}
+                  disabled={savingPayCreds}
+                  className="px-5 py-2.5 rounded-xl bg-gradient-to-l from-emerald-600 to-cyan-600 hover:from-emerald-500 hover:to-cyan-500 text-white text-xs font-black cursor-pointer disabled:opacity-50 btn-solid-white"
+                >
+                  {savingPayCreds ? 'جاري الحفظ...' : 'حفظ مفاتيح التحقق التلقائي على الخادم'}
                 </button>
               </div>
 

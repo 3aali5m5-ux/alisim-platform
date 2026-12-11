@@ -40,11 +40,25 @@ interface LiveOtpPanelProps {
   onSyncActiveFromGrizzly: () => Promise<void>;
   onOpenGuides?: () => void;
   compact?: boolean;
+  serverClockOffsetMs?: number;
 }
 
 type OtpTabId = 'activating' | 'activated' | 'cancelled';
 
 const TOTAL_LIFETIME_SEC = 20 * 60;
+
+let sharedServerClockOffsetMs = 0;
+
+export function syncServerClockFromTimestamp(serverNowMs: unknown): void {
+  if (typeof serverNowMs !== 'number' || !Number.isFinite(serverNowMs) || serverNowMs <= 0) {
+    return;
+  }
+  const offset = serverNowMs - Date.now();
+  // Guard against absurd offsets (> 24h), otherwise track exact device-vs-server drift
+  if (Math.abs(offset) < 24 * 60 * 60 * 1000) {
+    sharedServerClockOffsetMs = offset;
+  }
+}
 
 // Fallback international dial codes (longest-first matching) when countries list isn't loaded yet
 const FALLBACK_ISO2_DIAL_CODES: Record<string, string> = {
@@ -333,6 +347,7 @@ export const LiveOtpPanel: React.FC<LiveOtpPanelProps> = ({
   onSyncActiveFromGrizzly,
   onOpenGuides,
   compact = false,
+  serverClockOffsetMs = 0,
 }) => {
   const c = OTP_COPY[lang] || OTP_COPY.ar;
   const locale = lang === 'tr' ? 'tr-TR' : lang === 'en' ? 'en-US' : 'ar-SY';
@@ -341,6 +356,7 @@ export const LiveOtpPanel: React.FC<LiveOtpPanelProps> = ({
   const [nowTs, setNowTs] = useState<number>(Date.now());
   const [syncing, setSyncing] = useState(false);
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
+  const syncedNowTs = nowTs + (serverClockOffsetMs || sharedServerClockOffsetMs);
 
   useEffect(() => {
     const id = setInterval(() => setNowTs(Date.now()), 1000);
@@ -414,7 +430,7 @@ export const LiveOtpPanel: React.FC<LiveOtpPanelProps> = ({
       : categorized.cancelled;
 
   const formatCountdown = (expiresAt: number) => {
-    const remainingSec = Math.max(0, Math.floor((expiresAt - nowTs) / 1000));
+    const remainingSec = Math.max(0, Math.floor((expiresAt - syncedNowTs) / 1000));
     const mins = Math.floor(remainingSec / 60);
     const secs = remainingSec % 60;
     return {
@@ -611,12 +627,12 @@ export const LiveOtpPanel: React.FC<LiveOtpPanelProps> = ({
               countries
             );
 
-            // Match upstream cancel countdown exactly (no artificial inflation)
+            // Match upstream cancel countdown exactly (synced with server clock offset)
             const effectiveCancelAt =
               typeof order.cancelAvailableAt === 'number' && order.cancelAvailableAt > 0
                 ? order.cancelAvailableAt
-                : (order.createdAt || 0) + 120_000;
-            const lockRemainingSec = Math.max(0, Math.ceil((effectiveCancelAt - nowTs) / 1000));
+                : (order.createdAt || 0) + 125_000;
+            const lockRemainingSec = Math.max(0, Math.ceil((effectiveCancelAt - syncedNowTs) / 1000));
             const isCancelLocked = lockRemainingSec > 0;
             const lockMins = Math.floor(lockRemainingSec / 60);
             const lockSecs = lockRemainingSec % 60;
@@ -881,8 +897,8 @@ export const LiveOtpPanel: React.FC<LiveOtpPanelProps> = ({
                         !onBuyAgain ? 'col-span-2 ' : ''
                       }${
                         isCancelLocked
-                          ? 'bg-slate-800/70 border-white/10 text-slate-400 cursor-not-allowed'
-                          : 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/40 text-rose-300 cursor-pointer'
+                          ? 'otp-cancel-locked bg-slate-800/70 border-white/10 text-slate-400 cursor-not-allowed'
+                          : 'otp-cancel-ready bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/40 text-rose-300 cursor-pointer'
                       }`}
                     >
                       {isCancelLocked ? (

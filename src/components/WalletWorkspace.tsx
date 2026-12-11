@@ -345,7 +345,7 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
           setPendingShamCashReqId(null);
           setFeedback({
             type: 'success',
-            text: `تم التحقق التلقائي من الحوالة (#${data.request.referenceId}) عبر شام كاش وإضافة $${Number(
+            text: `تم التحقق التلقائي من الحوالة (#${data.request.referenceId}) عبر ${data.request.gatewayNameAr || 'شام كاش'} وإضافة $${Number(
               data.request.equivalentUsd || 0
             ).toFixed(2)} إلى محفظتك فوراً!`,
           });
@@ -793,7 +793,7 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
         setReceiptFileName('');
         setReceiptCompressionMeta(null);
         if (
-          selectedGateway.code === 'shamcash' &&
+          (selectedGateway.code === 'shamcash' || selectedGateway.code === 'syriatel') &&
           !res.isAutoVerified &&
           res.topUp?.id &&
           res.topUp.status === 'PENDING'

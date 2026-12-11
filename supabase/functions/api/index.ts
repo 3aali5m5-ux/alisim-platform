@@ -433,21 +433,22 @@ function resolveGrizzlyCancelWindow(
       ? parsedActTime
       : safeCreatedAt;
 
-  const baseMinAllowedAt = activationTimeMs + MIN_SMS_CANCEL_LOCK_SEC * 1000;
+  const GRIZZLY_SYNC_BUFFER_MS = 5_000;
+  const baseMinAllowedAt = activationTimeMs + MIN_SMS_CANCEL_LOCK_SEC * 1000 + GRIZZLY_SYNC_BUFFER_MS;
   let candidateAt =
     typeof existingCancelAvailableAt === "number" && existingCancelAvailableAt > 0
-      ? existingCancelAvailableAt
+      ? Math.max(existingCancelAvailableAt, baseMinAllowedAt)
       : baseMinAllowedAt;
 
   const explicitCancelAt = parseGrizzlyTimestampMs(obj.cancelTime ?? obj.canCancelAt, activationTimeMs + 120_000);
   if (explicitCancelAt && Math.abs(explicitCancelAt - activationTimeMs) <= 20 * 60 * 1000) {
-    candidateAt = explicitCancelAt;
+    candidateAt = Math.max(candidateAt, explicitCancelAt + 2_000);
   }
 
   const rawSec = Number(obj.cancelAfter ?? obj.minCancelSec ?? obj.cancelTimeout ?? 0);
   if (Number.isFinite(rawSec) && rawSec > 0) {
     const secClamped = Math.max(30, Math.min(900, Math.round(rawSec)));
-    candidateAt = activationTimeMs + secClamped * 1000;
+    candidateAt = Math.max(candidateAt, activationTimeMs + secClamped * 1000 + 2_000);
   }
 
   const hasFlag = obj.canBeCancelled !== undefined || obj.canCancel !== undefined;
@@ -482,6 +483,41 @@ function resolveGrizzlyCancelWindow(
     cancelAvailableAt: candidateAt,
     canBeCancelled: nowMs >= candidateAt && !upstreamSaysBlocked,
   };
+}
+
+type EdgeSmsHistoryItem = { code: string; text: string; receivedAt: number };
+
+function appendUniqueSmsHistoryEdge(
+  existing: EdgeSmsHistoryItem[] | undefined,
+  code: string,
+  text: string,
+  receivedAt = Date.now()
+): { history: EdgeSmsHistoryItem[]; addedNewCode: boolean } {
+  const cleanCode = String(code || "").trim();
+  const cleanText = String(text || "").trim();
+  const list: EdgeSmsHistoryItem[] = Array.isArray(existing)
+    ? existing
+        .filter((x) => x && String(x.code || "").trim())
+        .map((x) => ({
+          code: String(x.code).trim(),
+          text: String(x.text || `كود التفعيل: ${x.code}`),
+          receivedAt: Number(x.receivedAt || receivedAt),
+        }))
+    : [];
+  if (!cleanCode) return { history: list, addedNewCode: false };
+  const idx = list.findIndex((x) => x.code === cleanCode);
+  if (idx >= 0) {
+    if (cleanText && cleanText.length > list[idx].text.length) {
+      list[idx] = { ...list[idx], text: cleanText };
+    }
+    return { history: list, addedNewCode: false };
+  }
+  list.push({
+    code: cleanCode,
+    text: cleanText || `كود التفعيل الخاص بك هو: ${cleanCode}`,
+    receivedAt,
+  });
+  return { history: list, addedNewCode: true };
 }
 
 async function fetchGrizzlyActiveActivations(): Promise<any[]> {
@@ -964,6 +1000,55 @@ async function getEffectiveShamCashWebhookSecret(supabase: any): Promise<string>
   return typeof kvSec === "string" ? kvSec.trim() : "";
 }
 
+function isSafeExternalHttpsUrlEdge(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "https:") return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host === "0.0.0.0" ||
+      host === "::1" ||
+      host.endsWith(".local") ||
+      host.endsWith(".internal") ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^169\.254\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+interface PaymentApiCredentialsEdge {
+  binanceApiKey: string;
+  binanceApiSecret: string;
+  binanceApiBaseUrl: string;
+  trongridApiKey: string;
+  bscscanApiKey: string;
+  syriatelWebhookSecret: string;
+}
+
+async function getEffectivePaymentApiCredentialsEdge(supabase: any): Promise<PaymentApiCredentialsEdge> {
+  const stored = await getKvValue<Partial<PaymentApiCredentialsEdge>>(supabase, "payment_api_credentials", {});
+  const obj = stored && typeof stored === "object" ? stored : {};
+  const rawBaseUrl = String(obj.binanceApiBaseUrl || Deno.env.get("BINANCE_API_BASE_URL") || "").trim().replace(/\/+$/, "");
+  const safeBaseUrl = rawBaseUrl && isSafeExternalHttpsUrlEdge(rawBaseUrl) ? rawBaseUrl : "";
+  return {
+    binanceApiKey: String(obj.binanceApiKey || Deno.env.get("BINANCE_API_KEY") || "").trim(),
+    binanceApiSecret: String(obj.binanceApiSecret || Deno.env.get("BINANCE_API_SECRET") || "").trim(),
+    binanceApiBaseUrl: safeBaseUrl,
+    trongridApiKey: String(obj.trongridApiKey || Deno.env.get("TRONGRID_API_KEY") || "").trim(),
+    bscscanApiKey: String(obj.bscscanApiKey || Deno.env.get("BSCSCAN_API_KEY") || "").trim(),
+    syriatelWebhookSecret: String(obj.syriatelWebhookSecret || Deno.env.get("SYRIATEL_WEBHOOK_SECRET") || "").trim(),
+  };
+}
+
 async function callBscJsonRpc(method: string, params: unknown[]): Promise<any> {
   let lastErr: unknown = null;
   for (const rpcUrl of BSC_RPC_ENDPOINTS) {
@@ -1287,6 +1372,125 @@ Deno.serve(async (req: Request) => {
   }
 
   try {
+    // ------------------------------------------------------------------------
+    // 0. Dynamic PWA Brand Icon & Web App Manifest (Synced with Admin CMS)
+    // ------------------------------------------------------------------------
+    if (method === "GET" && path === "/api/brand-icon.png") {
+      const sizeParam = url.searchParams.get("size") || "512";
+      const cfg = await getAppSettings(supabase);
+      const cms = (cfg.cmsConfig && typeof cfg.cmsConfig === "object" ? cfg.cmsConfig : {}) as Record<string, any>;
+      const logo = typeof cms.siteLogoUrl === "string" ? cms.siteLogoUrl.trim() : "";
+
+      const dataUrlMatch = /^data:(image\/(?:png|jpeg|jpg|webp|svg\+xml));base64,([A-Za-z0-9+/=\s]+)$/i.exec(logo);
+      if (dataUrlMatch) {
+        try {
+          const mime = dataUrlMatch[1].toLowerCase() === "image/jpg" ? "image/jpeg" : dataUrlMatch[1].toLowerCase();
+          const binaryStr = atob(dataUrlMatch[2].replace(/\s+/g, ""));
+          const bytes = new Uint8Array(binaryStr.length);
+          for (let i = 0; i < binaryStr.length; i += 1) bytes[i] = binaryStr.charCodeAt(i);
+          if (bytes.length > 0 && bytes.length <= 4 * 1024 * 1024) {
+            return new Response(bytes, {
+              status: 200,
+              headers: {
+                ...reqCorsHeaders,
+                "Content-Type": mime,
+                "Cache-Control": "public, max-age=300",
+              },
+            });
+          }
+        } catch {}
+      }
+
+      if (logo.startsWith("https://") && isSafeExternalHttpsUrlEdge(logo)) {
+        return new Response(null, {
+          status: 302,
+          headers: { ...reqCorsHeaders, Location: logo, "Cache-Control": "public, max-age=300" },
+        });
+      }
+
+      const fallbackOrigin = url.searchParams.get("origin") || "https://3aali5m5-ux.github.io";
+      const fallbackBase = url.searchParams.get("base") || "/alisim-platform/";
+      const safeOrig = isSafeExternalHttpsUrlEdge(fallbackOrigin) ? new URL(fallbackOrigin).origin : "https://3aali5m5-ux.github.io";
+      const safeBase = /^\/[A-Za-z0-9._\-/]*\/$/.test(fallbackBase) ? fallbackBase : "/";
+      const fileName = sizeParam === "192" ? "pwa-192x192.png?v=3" : "pwa-512x512.png?v=3";
+      return new Response(null, {
+        status: 302,
+        headers: { ...reqCorsHeaders, Location: `${safeOrig}${safeBase}${fileName}`, "Cache-Control": "public, max-age=300" },
+      });
+    }
+
+    if (method === "GET" && path === "/api/manifest.webmanifest") {
+      const cfg = await getAppSettings(supabase);
+      const cms = (cfg.cmsConfig && typeof cfg.cmsConfig === "object" ? cfg.cmsConfig : {}) as Record<string, any>;
+      const platformName = (typeof cms.platformName === "string" && cms.platformName.trim() ? cms.platformName.trim() : "alisim").slice(0, 80);
+      const appShortName = (typeof cms.appShortName === "string" && cms.appShortName.trim() ? cms.appShortName.trim() : platformName).slice(0, 32);
+      const siteLogoUrl = typeof cms.siteLogoUrl === "string" ? cms.siteLogoUrl.trim() : "";
+
+      const rawOrigin = String(url.searchParams.get("origin") || "").trim();
+      const rawBase = String(url.searchParams.get("base") || "/").trim();
+      let safeOrigin = "https://3aali5m5-ux.github.io";
+      try {
+        if (rawOrigin) {
+          const parsed = new URL(rawOrigin);
+          if (parsed.protocol === "https:" || parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1") {
+            safeOrigin = parsed.origin;
+          }
+        }
+      } catch {}
+      const safeBase = /^\/[A-Za-z0-9._\-/]*\/$/.test(rawBase) ? rawBase : "/";
+      const startUrl = `${safeOrigin}${safeBase}`;
+      const hasCustomLogo =
+        siteLogoUrl.startsWith("data:image/") ||
+        (siteLogoUrl.startsWith("https://") && isSafeExternalHttpsUrlEdge(siteLogoUrl));
+
+      let logoHash = 0;
+      const sig = `${platformName}|${appShortName}|${siteLogoUrl.slice(0, 80)}|${siteLogoUrl.length}`;
+      for (let i = 0; i < sig.length; i += 1) {
+        logoHash = (logoHash * 31 + sig.charCodeAt(i)) >>> 0;
+      }
+      const v = logoHash.toString(36);
+      const selfApiBase = `${supabaseUrl}/functions/v1/api`;
+
+      const icon192 = hasCustomLogo
+        ? `${selfApiBase}/brand-icon.png?size=192&v=${v}`
+        : `${startUrl}pwa-192x192.png?v=3`;
+      const icon512 = hasCustomLogo
+        ? `${selfApiBase}/brand-icon.png?size=512&v=${v}`
+        : `${startUrl}pwa-512x512.png?v=3`;
+      const iconMaskable = hasCustomLogo
+        ? `${selfApiBase}/brand-icon.png?size=512&maskable=1&v=${v}`
+        : `${startUrl}pwa-maskable-512x512.png?v=3`;
+
+      const manifest = {
+        id: startUrl,
+        name: `${platformName} — منصة الأرقام الافتراضية وشرائح eSIM`,
+        short_name: appShortName || platformName || "alisim",
+        description: `منصة ${platformName} الاحترافية لشرائح البيانات الإلكترونية eSIM وأرقام التفعيل الفورية SMS.`,
+        theme_color: "#06080E",
+        background_color: "#06080E",
+        display: "standalone",
+        orientation: "portrait",
+        dir: "rtl",
+        lang: "ar",
+        start_url: startUrl,
+        scope: startUrl,
+        icons: [
+          { src: icon192, sizes: "192x192", type: "image/png", purpose: "any" },
+          { src: icon512, sizes: "512x512", type: "image/png", purpose: "any" },
+          { src: iconMaskable, sizes: "512x512", type: "image/png", purpose: "maskable" },
+        ],
+      };
+
+      return new Response(JSON.stringify(manifest), {
+        status: 200,
+        headers: {
+          ...reqCorsHeaders,
+          "Content-Type": "application/manifest+json; charset=utf-8",
+          "Cache-Control": "no-cache, max-age=0",
+        },
+      });
+    }
+
     await ensureAdminSeeded(supabase);
 
     // ------------------------------------------------------------------------
@@ -1506,7 +1710,12 @@ Deno.serve(async (req: Request) => {
       const esimOwners = esimOrderOwnersMap && typeof esimOrderOwnersMap === "object" ? esimOrderOwnersMap : {};
       const smsMetaObj: Record<
         string,
-        { canGetAnotherSms?: boolean; cancelAvailableAt?: number; cancelLockSec?: number }
+        {
+          canGetAnotherSms?: boolean;
+          cancelAvailableAt?: number;
+          cancelLockSec?: number;
+          smsHistory?: EdgeSmsHistoryItem[];
+        }
       > = smsOrderMetaMap && typeof smsOrderMetaMap === "object" ? smsOrderMetaMap : {};
 
       const activeSmsOrders = !authUser
@@ -1520,9 +1729,15 @@ Deno.serve(async (req: Request) => {
             .map((s: any) => {
               const sid = String(s.id);
               const createdAtMs = s.created_at ? new Date(s.created_at).getTime() : Date.now();
-              const minCancelAt = createdAtMs + MIN_SMS_CANCEL_LOCK_SEC * 1000;
+              const minCancelAt = createdAtMs + MIN_SMS_CANCEL_LOCK_SEC * 1000 + 5_000;
               const savedMeta = smsMetaObj[sid];
-              const cancelAvailableAt = Number(savedMeta?.cancelAvailableAt || 0) || minCancelAt;
+              const cancelAvailableAt = Math.max(Number(savedMeta?.cancelAvailableAt || 0), minCancelAt);
+              const merged = appendUniqueSmsHistoryEdge(
+                savedMeta?.smsHistory,
+                String(s.sms_code || ""),
+                String(s.full_sms_text || ""),
+                createdAtMs
+              );
               return {
                 id: sid,
                 userId: smsOwners[sid] || undefined,
@@ -1539,6 +1754,7 @@ Deno.serve(async (req: Request) => {
                 status: String(s.status || "WAITING_SMS"),
                 smsCode: s.sms_code || null,
                 fullSmsText: s.full_sms_text || null,
+                smsHistory: merged.history,
                 createdAt: createdAtMs,
                 expiresAt: s.expires_at ? new Date(s.expires_at).getTime() : Date.now(),
                 cancelLockSec: Math.max(
@@ -2106,6 +2322,7 @@ Deno.serve(async (req: Request) => {
         status: "WAITING_SMS",
         smsCode: null,
         fullSmsText: null,
+        smsHistory: [] as EdgeSmsHistoryItem[],
         createdAt: orderCreatedAtMs,
         expiresAt: nowMs + 20 * 60 * 1000,
         cancelLockSec,
@@ -2115,17 +2332,24 @@ Deno.serve(async (req: Request) => {
 
       const [smsOwnersAfterBuy, smsMetaAfterBuy] = await Promise.all([
         getKvValue<Record<string, string>>(supabase, "sms_order_owners", {}),
-        getKvValue<Record<string, { canGetAnotherSms?: boolean; cancelAvailableAt?: number; cancelLockSec?: number }>>(
-          supabase,
-          "sms_order_meta",
-          {}
-        ),
+        getKvValue<
+          Record<
+            string,
+            {
+              canGetAnotherSms?: boolean;
+              cancelAvailableAt?: number;
+              cancelLockSec?: number;
+              smsHistory?: EdgeSmsHistoryItem[];
+            }
+          >
+        >(supabase, "sms_order_meta", {}),
       ]);
       smsOwnersAfterBuy[newOrder.id] = String(buyer.id);
       smsMetaAfterBuy[newOrder.id] = {
         canGetAnotherSms: newOrder.canGetAnotherSms,
         cancelAvailableAt: newOrder.cancelAvailableAt,
         cancelLockSec: newOrder.cancelLockSec,
+        smsHistory: [],
       };
 
       await Promise.all([
@@ -2163,6 +2387,7 @@ Deno.serve(async (req: Request) => {
         order: newOrder,
         walletUsd: nextBal,
         walletSyp: Math.round(nextBal * cfg.usdToSypRate),
+        serverNowMs: Date.now(),
       });
     }
 
@@ -2172,20 +2397,37 @@ Deno.serve(async (req: Request) => {
         return jsonResponse({ error: "يرجى تسجيل الدخول أولاً." }, 401);
       }
       const isStaffCaller = authUser.role === "ADMIN" || authUser.role === "MODERATOR";
-      const [cfg, smsOwners, smsMetaMap, rowsRes] = await Promise.all([
+      const [cfg, smsOwners, smsMetaMapRaw, rowsRes] = await Promise.all([
         getAppSettings(supabase),
         getKvValue<Record<string, string>>(supabase, "sms_order_owners", {}),
-        getKvValue<Record<string, { canGetAnotherSms?: boolean; cancelAvailableAt?: number; cancelLockSec?: number }>>(
-          supabase,
-          "sms_order_meta",
-          {}
-        ),
+        getKvValue<
+          Record<
+            string,
+            {
+              canGetAnotherSms?: boolean;
+              cancelAvailableAt?: number;
+              cancelLockSec?: number;
+              smsHistory?: EdgeSmsHistoryItem[];
+            }
+          >
+        >(supabase, "sms_order_meta", {}),
         supabase
           .from("sms_activations_history")
           .select("*")
           .order("created_at", { ascending: false })
           .limit(50),
       ]);
+      const smsMetaMap: Record<
+        string,
+        {
+          canGetAnotherSms?: boolean;
+          cancelAvailableAt?: number;
+          cancelLockSec?: number;
+          smsHistory?: EdgeSmsHistoryItem[];
+        }
+      > = smsMetaMapRaw && typeof smsMetaMapRaw === "object" ? { ...smsMetaMapRaw } : {};
+      let smsMetaDirty = false;
+
       const rows = rowsRes.data || [];
       const list = isStaffCaller
         ? rows
@@ -2193,7 +2435,16 @@ Deno.serve(async (req: Request) => {
             const ownerId = smsOwners[String(r.id)] || r.user_id || "";
             return Boolean(ownerId && String(ownerId) === String(authUser.id));
           });
-      const hasWaiting = list.some((r: any) => ["WAITING_SMS", "READY_SENT", "WAIT_RETRY", "WAIT_RESEND"].includes(String(r.status)));
+      const nowMs = Date.now();
+      const hasWaiting = list.some((r: any) => {
+        const expMs = r.expires_at ? new Date(r.expires_at).getTime() : 0;
+        if (expMs <= nowMs) return false;
+        const st = String(r.status);
+        return (
+          ["WAITING_SMS", "READY_SENT", "WAIT_RETRY", "WAIT_RESEND"].includes(st) ||
+          (st === "SMS_RECEIVED" && smsMetaMap[String(r.id)]?.canGetAnotherSms !== false)
+        );
+      });
       const liveActs = hasWaiting ? await fetchGrizzlyActiveActivations() : [];
       const actById = new Map<string, any>();
       for (const item of liveActs) {
@@ -2202,7 +2453,16 @@ Deno.serve(async (req: Request) => {
       }
 
       for (const r of list) {
-        if (!["WAITING_SMS", "READY_SENT", "WAIT_RETRY", "WAIT_RESEND"].includes(String(r.status))) continue;
+        const sid = String(r.id);
+        const st = String(r.status);
+        const expMs = r.expires_at ? new Date(r.expires_at).getTime() : 0;
+        const savedMeta = smsMetaMap[sid] || {};
+        const shouldPollOrder =
+          expMs > nowMs &&
+          (["WAITING_SMS", "READY_SENT", "WAIT_RETRY", "WAIT_RESEND"].includes(st) ||
+            (st === "SMS_RECEIVED" && savedMeta.canGetAnotherSms !== false));
+        if (!shouldPollOrder) continue;
+
         try {
           const statusText = await callGrizzlyApi({ action: "getStatus", id: String(r.activation_id) });
           if (statusText.startsWith("STATUS_OK:")) {
@@ -2218,16 +2478,33 @@ Deno.serve(async (req: Request) => {
                 }
               }
             } catch {}
-            const isNewCode = String(r.sms_code || "").trim() !== code;
+
+            // Seed existing history from KV + any prior DB code BEFORE appending the new code
+            const seeded = appendUniqueSmsHistoryEdge(
+              savedMeta.smsHistory,
+              String(r.sms_code || ""),
+              String(r.full_sms_text || ""),
+              r.created_at ? new Date(r.created_at).getTime() : nowMs
+            );
+            const merged = appendUniqueSmsHistoryEdge(seeded.history, code, fullText, Date.now());
+            const isNewCode = merged.addedNewCode;
+
             r.status = "SMS_RECEIVED";
             r.sms_code = code;
             r.full_sms_text = fullText;
+            smsMetaMap[sid] = {
+              ...savedMeta,
+              smsHistory: merged.history,
+            };
+            smsMetaDirty = true;
+
             await supabase
               .from("sms_activations_history")
               .update({ status: "SMS_RECEIVED", sms_code: code, full_sms_text: fullText })
               .eq("id", r.id);
+
             if (isNewCode) {
-              const ownerId = smsOwners[String(r.id)] || String(authUser.id);
+              const ownerId = smsOwners[sid] || String(authUser.id);
               try {
                 await sendEdgeWebPushToUser(supabase, ownerId, {
                   title: `وصل كود التفعيل (${code}) لخدمة ${r.service_name_ar}`,
@@ -2237,6 +2514,25 @@ Deno.serve(async (req: Request) => {
                   url: "./?open_otp=1",
                 });
               } catch {}
+            }
+          } else if (statusText.startsWith("STATUS_WAIT_RETRY:")) {
+            const prevCode = statusText.replace("STATUS_WAIT_RETRY:", "").trim();
+            if (prevCode) {
+              const merged = appendUniqueSmsHistoryEdge(
+                savedMeta.smsHistory,
+                prevCode,
+                `كود التفعيل المستلم: ${prevCode}`,
+                Date.now()
+              );
+              smsMetaMap[sid] = {
+                ...savedMeta,
+                smsHistory: merged.history,
+              };
+              smsMetaDirty = true;
+            }
+            if (r.status !== "WAIT_RETRY") {
+              r.status = "WAIT_RETRY";
+              await supabase.from("sms_activations_history").update({ status: "WAIT_RETRY" }).eq("id", r.id);
             }
           } else if (statusText === "STATUS_CANCEL") {
             r.status = "CANCELLED";
@@ -2249,15 +2545,30 @@ Deno.serve(async (req: Request) => {
         const sid = String(s.id);
         const createdAtMs = s.created_at ? new Date(s.created_at).getTime() : Date.now();
         const actItem = actById.get(String(s.activation_id || ""));
-        const savedMeta = smsMetaMap?.[sid];
-        const win = resolveGrizzlyCancelWindow(actItem, createdAtMs, savedMeta?.cancelAvailableAt);
+        const savedMeta = smsMetaMap[sid] || {};
+        const win = resolveGrizzlyCancelWindow(actItem, createdAtMs, savedMeta.cancelAvailableAt);
         const resolvedCanGetAnotherSms =
           actItem && actItem.canGetAnotherSms !== undefined
             ? actItem.canGetAnotherSms === true ||
               actItem.canGetAnotherSms === 1 ||
               String(actItem.canGetAnotherSms) === "1" ||
               String(actItem.canGetAnotherSms).toLowerCase() === "true"
-            : savedMeta?.canGetAnotherSms === true;
+            : savedMeta.canGetAnotherSms === true;
+        if (Math.abs(win.cancelAvailableAt - Number(savedMeta.cancelAvailableAt || 0)) >= 1000) {
+          smsMetaMap[sid] = {
+            ...savedMeta,
+            canGetAnotherSms: resolvedCanGetAnotherSms,
+            cancelAvailableAt: win.cancelAvailableAt,
+            cancelLockSec: win.cancelLockSec,
+          };
+          smsMetaDirty = true;
+        }
+        const mergedHist = appendUniqueSmsHistoryEdge(
+          smsMetaMap[sid]?.smsHistory,
+          String(s.sms_code || ""),
+          String(s.full_sms_text || ""),
+          createdAtMs
+        );
         return {
           id: sid,
           activationId: String(s.activation_id),
@@ -2273,6 +2584,7 @@ Deno.serve(async (req: Request) => {
           status: String(s.status || "WAITING_SMS"),
           smsCode: s.sms_code || null,
           fullSmsText: s.full_sms_text || null,
+          smsHistory: mergedHist.history,
           createdAt: createdAtMs,
           expiresAt: s.expires_at ? new Date(s.expires_at).getTime() : Date.now(),
           cancelLockSec: win.cancelLockSec,
@@ -2281,11 +2593,16 @@ Deno.serve(async (req: Request) => {
         };
       });
 
+      if (smsMetaDirty) {
+        await setKvValue(supabase, "sms_order_meta", smsMetaMap);
+      }
+
       const walletUsd = authUser ? Number(authUser.balance_usd || 0) : 0;
       return jsonResponse({
         activeSmsOrders: mapped,
         walletUsd,
         walletSyp: Math.round(walletUsd * cfg.usdToSypRate),
+        serverNowMs: Date.now(),
       });
     }
 
@@ -2301,25 +2618,66 @@ Deno.serve(async (req: Request) => {
       }
       const { data: r } = await supabase.from("sms_activations_history").select("*").eq("id", String(orderId)).maybeSingle();
       if (!r) return jsonResponse({ error: "الطلب غير موجود" }, 404);
+      const [cfg, smsOwners, smsMetaMapRaw] = await Promise.all([
+        getAppSettings(supabase),
+        getKvValue<Record<string, string>>(supabase, "sms_order_owners", {}),
+        getKvValue<
+          Record<
+            string,
+            {
+              canGetAnotherSms?: boolean;
+              cancelAvailableAt?: number;
+              cancelLockSec?: number;
+              smsHistory?: EdgeSmsHistoryItem[];
+            }
+          >
+        >(supabase, "sms_order_meta", {}),
+      ]);
       if (!isStaffCaller) {
-        const smsOwners = await getKvValue<Record<string, string>>(supabase, "sms_order_owners", {});
         const ownerId = smsOwners[String(r.id)] || r.user_id || "";
         if (!ownerId || String(ownerId) !== String(authUser.id)) {
           return jsonResponse({ error: "غير مصرح لك بتعديل هذا الطلب." }, 403);
         }
       }
-      const cfg = await getAppSettings(supabase);
 
+      const sid = String(r.id);
+      const smsMetaMap = smsMetaMapRaw && typeof smsMetaMapRaw === "object" ? { ...smsMetaMapRaw } : {};
+      const savedMeta = smsMetaMap[sid] || {};
       const createdAtMs = r.created_at ? new Date(r.created_at).getTime() : Date.now();
-      let cancelWin = resolveGrizzlyCancelWindow(null, createdAtMs);
+      let cancelWin = resolveGrizzlyCancelWindow(null, createdAtMs, savedMeta.cancelAvailableAt);
+      let currentHistory: EdgeSmsHistoryItem[] = appendUniqueSmsHistoryEdge(
+        savedMeta.smsHistory,
+        String(r.sms_code || ""),
+        String(r.full_sms_text || ""),
+        createdAtMs
+      ).history;
 
       let nextStatus = String(r.status);
+      let nextSmsCode: string | null = r.sms_code || null;
+      let nextFullSmsText: string | null = r.full_sms_text || null;
+
       if (action === "READY_1") {
         try { await callGrizzlyApi({ action: "setStatus", status: "1", id: String(r.activation_id) }); } catch {}
         nextStatus = "READY_SENT";
       } else if (action === "RETRY_3") {
         try { await callGrizzlyApi({ action: "setStatus", status: "3", id: String(r.activation_id) }); } catch {}
+        // Preserve ALL previous codes in sms_order_meta BEFORE clearing sms_code for the next SMS!
+        if (r.sms_code) {
+          currentHistory = appendUniqueSmsHistoryEdge(
+            currentHistory,
+            String(r.sms_code),
+            String(r.full_sms_text || `كود التفعيل: ${r.sms_code}`),
+            Date.now()
+          ).history;
+        }
+        smsMetaMap[sid] = {
+          ...savedMeta,
+          smsHistory: currentHistory,
+        };
+        await setKvValue(supabase, "sms_order_meta", smsMetaMap);
         nextStatus = "WAIT_RETRY";
+        nextSmsCode = null;
+        nextFullSmsText = null;
       } else if (action === "COMPLETE_6" || action === "COMPLETE") {
         try { await callGrizzlyApi({ action: "setStatus", status: "6", id: String(r.activation_id) }); } catch {}
         nextStatus = "COMPLETED";
@@ -2336,19 +2694,26 @@ Deno.serve(async (req: Request) => {
           );
         }
 
-        // Strict minimum 2-minute (120s) cooldown + live upstream cancel eligibility check
         const liveActs = await fetchGrizzlyActiveActivations();
         const actItem = liveActs.find((x: any) => String(x?.activationId || x?.id || "") === String(r.activation_id));
-        cancelWin = resolveGrizzlyCancelWindow(actItem, createdAtMs);
+        cancelWin = resolveGrizzlyCancelWindow(actItem, createdAtMs, savedMeta.cancelAvailableAt);
 
         if (Date.now() < cancelWin.cancelAvailableAt) {
+          smsMetaMap[sid] = {
+            ...savedMeta,
+            cancelAvailableAt: cancelWin.cancelAvailableAt,
+            cancelLockSec: cancelWin.cancelLockSec,
+            smsHistory: currentHistory,
+          };
+          await setKvValue(supabase, "sms_order_meta", smsMetaMap);
           const remainingSec = Math.max(1, Math.ceil((cancelWin.cancelAvailableAt - Date.now()) / 1000));
           return jsonResponse(
             {
               code: "EARLY_CANCEL_DENIED",
               cancelAvailableAt: cancelWin.cancelAvailableAt,
               remainingSec,
-              error: `لا يمكن إلغاء الرقم واسترداد الرصيد قبل انتهاء مدة التقييد (${remainingSec} ثانية متبقية، بحد أدنى دقيقتين من وقت الشراء).`,
+              serverNowMs: Date.now(),
+              error: `لا يمكن إلغاء الرقم واسترداد الرصيد قبل انتهاء مدة التقييد المطابقة للوحة الأم (${remainingSec} ثانية متبقية).`,
             },
             400
           );
@@ -2362,14 +2727,22 @@ Deno.serve(async (req: Request) => {
             cancelResp.includes("WAIT_CANCEL")
           ) {
             const matchSec = cancelResp.match(/(\d+)/);
-            const extraSec = matchSec ? Math.min(300, Math.max(20, Number(matchSec[1]))) : 45;
+            const extraSec = matchSec ? Math.min(300, Math.max(15, Number(matchSec[1]) + 3)) : 35;
             const lockedUntil = Date.now() + extraSec * 1000;
+            smsMetaMap[sid] = {
+              ...savedMeta,
+              cancelAvailableAt: lockedUntil,
+              cancelLockSec: Math.max(MIN_SMS_CANCEL_LOCK_SEC, Math.round((lockedUntil - createdAtMs) / 1000)),
+              smsHistory: currentHistory,
+            };
+            await setKvValue(supabase, "sms_order_meta", smsMetaMap);
             return jsonResponse(
               {
                 code: "EARLY_CANCEL_DENIED",
                 cancelAvailableAt: lockedUntil,
                 remainingSec: extraSec,
-                error: `يتطلب النظام الانتظار ${extraSec} ثانية إضافية قبل إتاحة إلغاء هذا الرقم واسترداد رصيده.`,
+                serverNowMs: Date.now(),
+                error: `اللوحة الأم تتطلب انتظار ${extraSec} ثانية إضافية قبل إتاحة إلغاء هذا الرقم. تم تحديث العداد تلقائياً ليطابقها.`,
               },
               400
             );
@@ -2386,11 +2759,14 @@ Deno.serve(async (req: Request) => {
         }
       }
 
-      await supabase.from("sms_activations_history").update({ status: nextStatus }).eq("id", r.id);
+      await supabase
+        .from("sms_activations_history")
+        .update({ status: nextStatus, sms_code: nextSmsCode, full_sms_text: nextFullSmsText })
+        .eq("id", r.id);
       const walletUsd = authUser ? Number(authUser.balance_usd || 0) : 0;
       return jsonResponse({
         order: {
-          id: String(r.id),
+          id: sid,
           activationId: String(r.activation_id),
           serviceCode: String(r.service_code),
           serviceNameAr: String(r.service_name_ar),
@@ -2400,9 +2776,11 @@ Deno.serve(async (req: Request) => {
           phoneNumber: String(r.phone_number),
           priceUsd: Number(r.price_usd || 0),
           priceSyp: Number(r.price_syp || 0),
+          canGetAnotherSms: savedMeta.canGetAnotherSms === true,
           status: nextStatus,
-          smsCode: r.sms_code || null,
-          fullSmsText: r.full_sms_text || null,
+          smsCode: nextSmsCode,
+          fullSmsText: nextFullSmsText,
+          smsHistory: currentHistory,
           createdAt: createdAtMs,
           expiresAt: r.expires_at ? new Date(r.expires_at).getTime() : Date.now(),
           cancelLockSec: cancelWin.cancelLockSec,
@@ -2411,6 +2789,7 @@ Deno.serve(async (req: Request) => {
         },
         walletUsd,
         walletSyp: Math.round(walletUsd * cfg.usdToSypRate),
+        serverNowMs: Date.now(),
       });
     }
 
@@ -2420,17 +2799,69 @@ Deno.serve(async (req: Request) => {
         return jsonResponse({ error: "يرجى تسجيل الدخول أولاً." }, 401);
       }
       const isStaffCaller = authUser.role === "ADMIN" || authUser.role === "MODERATOR";
-      const [raw, smsOwners, rowsRes] = await Promise.all([
+      const [raw, smsOwners, smsMetaMapRaw, rowsRes] = await Promise.all([
         callGrizzlyApi({ action: "getActiveActivations" }),
         getKvValue<Record<string, string>>(supabase, "sms_order_owners", {}),
+        getKvValue<
+          Record<
+            string,
+            {
+              canGetAnotherSms?: boolean;
+              cancelAvailableAt?: number;
+              cancelLockSec?: number;
+              smsHistory?: EdgeSmsHistoryItem[];
+            }
+          >
+        >(supabase, "sms_order_meta", {}),
         supabase.from("sms_activations_history").select("*").order("created_at", { ascending: false }).limit(50),
       ]);
-      const visibleRows = (rowsRes.data || []).filter((r: any) => {
-        if (isStaffCaller) return true;
-        const ownerId = smsOwners[String(r.id)] || r.user_id || "";
-        return Boolean(ownerId && String(ownerId) === String(authUser.id));
+      const smsMetaMap = smsMetaMapRaw && typeof smsMetaMapRaw === "object" ? smsMetaMapRaw : {};
+      const visibleRows = (rowsRes.data || [])
+        .filter((r: any) => {
+          if (isStaffCaller) return true;
+          const ownerId = smsOwners[String(r.id)] || r.user_id || "";
+          return Boolean(ownerId && String(ownerId) === String(authUser.id));
+        })
+        .map((s: any) => {
+          const sid = String(s.id);
+          const createdAtMs = s.created_at ? new Date(s.created_at).getTime() : Date.now();
+          const savedMeta = smsMetaMap[sid] || {};
+          const win = resolveGrizzlyCancelWindow(null, createdAtMs, savedMeta.cancelAvailableAt);
+          const mergedHist = appendUniqueSmsHistoryEdge(
+            savedMeta.smsHistory,
+            String(s.sms_code || ""),
+            String(s.full_sms_text || ""),
+            createdAtMs
+          );
+          return {
+            id: sid,
+            activationId: String(s.activation_id),
+            serviceCode: String(s.service_code),
+            serviceNameAr: String(s.service_name_ar),
+            countryId: String(s.country_id),
+            countryNameAr: String(s.country_name_ar),
+            iso2: String(s.iso2 || "un"),
+            phoneNumber: String(s.phone_number),
+            priceUsd: Number(s.price_usd || 0),
+            priceSyp: Number(s.price_syp || 0),
+            canGetAnotherSms: savedMeta.canGetAnotherSms === true,
+            status: String(s.status || "WAITING_SMS"),
+            smsCode: s.sms_code || null,
+            fullSmsText: s.full_sms_text || null,
+            smsHistory: mergedHist.history,
+            createdAt: createdAtMs,
+            expiresAt: s.expires_at ? new Date(s.expires_at).getTime() : Date.now(),
+            cancelLockSec: win.cancelLockSec,
+            cancelAvailableAt: win.cancelAvailableAt,
+            isLiveApi: true,
+          };
+        });
+      return jsonResponse({
+        activeSmsOrders: visibleRows,
+        importedCount: 0,
+        serverNowMs: Date.now(),
+        rawResponse: isStaffCaller ? raw : undefined,
       });
-      return jsonResponse({ activeSmsOrders: visibleRows, importedCount: 0, rawResponse: isStaffCaller ? raw : undefined });
     }
 
     if (method === "GET" && path === "/api/grizzly/guides") {
@@ -3905,6 +4336,28 @@ Deno.serve(async (req: Request) => {
         } catch {}
       }
 
+      const isSyriatel = /syriatel|سيرياتيل/i.test(String(gatewayId)) || /syriatel|سيرياتيل/i.test(String(gatewayNameAr || ""));
+      if (checkRow && checkRow.status === "PENDING" && isSyriatel && authUser) {
+        const normRef = cleanRef.toUpperCase().replace(/[^A-Z0-9]/g, "");
+        const syPool = await getKvValue<Record<string, any>>(supabase, "syriatel_incoming_transfers", {});
+        const incomingSy = syPool && typeof syPool === "object" ? syPool[normRef] : null;
+        if (incomingSy && incomingSy.status === "UNCLAIMED") {
+          const syEqUsd = Number(Number(incomingSy.equivalentUsd || 0).toFixed(2));
+          if (syEqUsd > 0 && Math.abs(eqUsd - syEqUsd) <= Math.max(0.08, syEqUsd * 0.025)) {
+            syPool[normRef] = { ...incomingSy, status: "CLAIMED", matchedTopUpId: topUpId, claimedByUserId: authUser.id, claimedAt: Date.now() };
+            await setKvValue(supabase, "syriatel_incoming_transfers", syPool);
+            const { data: w0 } = await supabase.from("user_wallets").select("balance_usd").eq("user_id", authUser.id).maybeSingle();
+            const nextBal = Number((Number(w0?.balance_usd ?? authUser.balance_usd ?? 0) + syEqUsd).toFixed(2));
+            await Promise.all([
+              supabase.from("topup_requests").update({ status: "APPROVED", equivalent_usd: syEqUsd, processed_at: new Date().toISOString() }).eq("id", topUpId),
+              supabase.from("user_wallets").upsert({ user_id: authUser.id, balance_usd: nextBal, updated_at: new Date().toISOString() }, { onConflict: "user_id" }),
+              supabase.from("auth_users").update({ balance_usd: nextBal }).eq("id", authUser.id),
+            ]);
+            checkRow = { ...checkRow, status: "APPROVED", equivalent_usd: syEqUsd };
+          }
+        }
+      }
+
       const autoApproved = checkRow?.status === "APPROVED";
       let newBalanceUsd: number | undefined;
       if (autoApproved && authUser) {
@@ -3917,7 +4370,7 @@ Deno.serve(async (req: Request) => {
               supabase,
               String(authUser.id),
               "wallet",
-              `تم شحن رصيدك فوراً عبر شام كاش (+$${Number(checkRow?.equivalent_usd ?? eqUsd).toFixed(2)})`,
+              `تم شحن رصيدك فوراً عبر ${isSyriatel ? "سيرياتيل كاش" : "شام كاش"} (+$${Number(checkRow?.equivalent_usd ?? eqUsd).toFixed(2)})`,
               `تمت مطابقة الحوالة #${cleanRef} تلقائياً وإضافة الرصيد لمحفظتك فوراً.`
             ),
           ]);
@@ -3962,32 +4415,65 @@ Deno.serve(async (req: Request) => {
         } catch {}
       }
 
+      if (row.status === "PENDING" && /syriatel|سيرياتيل/i.test(`${row.gateway_id} ${row.gateway_name_ar}`)) {
+        const normRef = String(row.reference_id || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+        const syPool = await getKvValue<Record<string, any>>(supabase, "syriatel_incoming_transfers", {});
+        const incomingSy = syPool && typeof syPool === "object" ? syPool[normRef] : null;
+        if (incomingSy && incomingSy.status === "UNCLAIMED") {
+          const syEqUsd = Number(Number(incomingSy.equivalentUsd || 0).toFixed(2));
+          const reqUsd = Number(row.equivalent_usd || 0);
+          if (syEqUsd > 0 && Math.abs(reqUsd - syEqUsd) <= Math.max(0.08, syEqUsd * 0.025)) {
+            syPool[normRef] = { ...incomingSy, status: "CLAIMED", matchedTopUpId: row.id, claimedByUserId: row.user_id, claimedAt: Date.now() };
+            await setKvValue(supabase, "syriatel_incoming_transfers", syPool);
+            const { data: w0 } = await supabase.from("user_wallets").select("balance_usd").eq("user_id", row.user_id).maybeSingle();
+            const nextBal = Number((Number(w0?.balance_usd ?? 0) + syEqUsd).toFixed(2));
+            await Promise.all([
+              supabase.from("topup_requests").update({ status: "APPROVED", equivalent_usd: syEqUsd, processed_at: new Date().toISOString() }).eq("id", row.id),
+              supabase.from("user_wallets").upsert({ user_id: row.user_id, balance_usd: nextBal, updated_at: new Date().toISOString() }, { onConflict: "user_id" }),
+              supabase.from("auth_users").update({ balance_usd: nextBal }).eq("id", row.user_id),
+              pushAccountNotificationToDb(
+                supabase,
+                String(row.user_id),
+                "wallet",
+                `تم شحن رصيدك تلقائياً عبر سيرياتيل كاش (+$${syEqUsd.toFixed(2)})`,
+                `تمت مطابقة الحوالة #${row.reference_id} تلقائياً وإضافة الرصيد لمحفظتك بنجاح.`
+              ),
+            ]);
+            row = { ...row, status: "APPROVED", equivalent_usd: syEqUsd };
+          }
+        }
+      }
+
       let newBalanceUsd: number | undefined;
       if (row.status === "APPROVED") {
         const { data: w } = await supabase.from("user_wallets").select("balance_usd").eq("user_id", row.user_id).maybeSingle();
         if (w) newBalanceUsd = Number(w.balance_usd || 0);
       }
 
+      const mappedTopUp = {
+        id: String(row.id),
+        userId: String(row.user_id),
+        userNameAr: String(row.user_name_ar || "عميل المنصة"),
+        gatewayId: String(row.gateway_id),
+        gatewayNameAr: String(row.gateway_name_ar || row.gateway_id),
+        referenceId: String(row.reference_id),
+        amountOriginal: Number(row.amount_original || 0),
+        currencyOriginal: row.currency_original || "USD",
+        equivalentUsd: Number(row.equivalent_usd || 0),
+        equivalentSyp: Number(row.equivalent_syp || 0),
+        status: row.status,
+        rejectionReason: row.rejection_reason || undefined,
+        createdAt: row.created_at ? new Date(row.created_at).getTime() : Date.now(),
+        processedAt: row.processed_at ? new Date(row.processed_at).getTime() : undefined,
+      };
+
       return jsonResponse({
         status: row.status,
         autoApproved: row.status === "APPROVED",
         newBalanceUsd,
-        topUp: {
-          id: String(row.id),
-          userId: String(row.user_id),
-          userNameAr: String(row.user_name_ar || "عميل المنصة"),
-          gatewayId: String(row.gateway_id),
-          gatewayNameAr: String(row.gateway_name_ar || row.gateway_id),
-          referenceId: String(row.reference_id),
-          amountOriginal: Number(row.amount_original || 0),
-          currencyOriginal: row.currency_original || "USD",
-          equivalentUsd: Number(row.equivalent_usd || 0),
-          equivalentSyp: Number(row.equivalent_syp || 0),
-          status: row.status,
-          rejectionReason: row.rejection_reason || undefined,
-          createdAt: row.created_at ? new Date(row.created_at).getTime() : Date.now(),
-          processedAt: row.processed_at ? new Date(row.processed_at).getTime() : undefined,
-        },
+        walletUsd: newBalanceUsd,
+        request: mappedTopUp,
+        topUp: mappedTopUp,
       });
     }
 
@@ -4165,6 +4651,269 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ ok: true, hasSecret: true });
     }
 
+    if (method === "POST" && path === "/api/webhooks/syriatel") {
+      const creds = await getEffectivePaymentApiCredentialsEdge(supabase);
+      const secret = creds.syriatelWebhookSecret;
+      if (!secret) {
+        return jsonResponse({ ok: false, error: "مفتاح أمان سيرياتيل كاش (SYRIATEL_WEBHOOK_SECRET) غير مضبوط بعد." }, 503);
+      }
+      const provided = String(req.headers.get("x-webhook-secret") || url.searchParams.get("secret") || "").trim();
+      if (!provided || !timingSafeEqualString(provided, secret)) {
+        return jsonResponse({ ok: false, error: "Unauthorized: invalid x-webhook-secret." }, 401);
+      }
+      const parsed = parseShamCashPayloadEdge({
+        ...(body || {}),
+        currency: body?.currency || "SYP",
+        sourceApp: body?.sourceApp || "SyriatelCash",
+      });
+      if (!parsed.ok) {
+        return jsonResponse({ ok: false, code: parsed.code, error: parsed.error }, parsed.code === "IGNORED_NON_CREDIT_NOTIFICATION" ? 202 : 422);
+      }
+
+      const [pool, cfg] = await Promise.all([
+        getKvValue<Record<string, any>>(supabase, "syriatel_incoming_transfers", {}),
+        getAppSettings(supabase),
+      ]);
+      const map = pool && typeof pool === "object" ? { ...pool } : {};
+      if (map[parsed.data.normalizedTxId]) {
+        return jsonResponse({ ok: false, outcome: "DUPLICATE", transaction_id: parsed.data.normalizedTxId, error: "رقم العملية مسجل مسبقاً." }, 409);
+      }
+      const currency = parsed.data.currency || "SYP";
+      const equivalentUsd = Number(
+        (currency === "SYP"
+          ? parsed.data.amount / (cfg.usdToSypRate || 15175)
+          : currency === "TRY"
+          ? parsed.data.amount / (cfg.usdToTryRate || 50.5)
+          : parsed.data.amount
+        ).toFixed(2)
+      );
+      const entry: Record<string, any> = {
+        id: `sy-${Date.now().toString(36)}-${randomHex(3)}`,
+        transactionId: parsed.data.transactionId,
+        normalizedTxId: parsed.data.normalizedTxId,
+        amount: parsed.data.amount,
+        currency,
+        equivalentUsd,
+        rawText: parsed.data.rawText,
+        sourceApp: parsed.data.sourceApp || "SyriatelCash",
+        status: "UNCLAIMED",
+        receivedAt: Date.now(),
+      };
+
+      const { data: pendingRows } = await supabase
+        .from("topup_requests")
+        .select("*")
+        .eq("status", "PENDING")
+        .ilike("reference_id", parsed.data.transactionId)
+        .limit(5);
+      const matchedDb = (pendingRows || []).find((r: any) => /syriatel|سيرياتيل/i.test(`${r.gateway_id} ${r.gateway_name_ar}`));
+
+      if (matchedDb) {
+        const reqUsd = Number(matchedDb.equivalent_usd || 0);
+        const sameCur =
+          String(matchedDb.currency_original || "").toUpperCase() === currency &&
+          Math.abs(Number(matchedDb.amount_original || 0) - parsed.data.amount) <= Math.max(100, parsed.data.amount * 0.02);
+        if (sameCur || Math.abs(reqUsd - equivalentUsd) <= Math.max(0.08, equivalentUsd * 0.025)) {
+          entry.status = "CLAIMED";
+          entry.matchedTopUpId = matchedDb.id;
+          entry.claimedByUserId = matchedDb.user_id;
+          entry.claimedAt = Date.now();
+          map[parsed.data.normalizedTxId] = entry;
+          await setKvValue(supabase, "syriatel_incoming_transfers", map);
+          const { data: w0 } = await supabase.from("user_wallets").select("balance_usd").eq("user_id", matchedDb.user_id).maybeSingle();
+          const nextBal = Number((Number(w0?.balance_usd ?? 0) + equivalentUsd).toFixed(2));
+          await Promise.all([
+            supabase.from("topup_requests").update({ status: "APPROVED", equivalent_usd: equivalentUsd, processed_at: new Date().toISOString() }).eq("id", matchedDb.id),
+            supabase.from("user_wallets").upsert({ user_id: matchedDb.user_id, balance_usd: nextBal, updated_at: new Date().toISOString() }, { onConflict: "user_id" }),
+            supabase.from("auth_users").update({ balance_usd: nextBal }).eq("id", matchedDb.user_id),
+            pushAccountNotificationToDb(
+              supabase,
+              String(matchedDb.user_id),
+              "wallet",
+              `تم شحن رصيدك تلقائياً عبر سيرياتيل كاش (+$${equivalentUsd.toFixed(2)})`,
+              `تمت مطابقة الحوالة #${parsed.data.normalizedTxId} تلقائياً وإضافة الرصيد لمحفظتك بنجاح.`
+            ),
+          ]);
+          return jsonResponse({ ok: true, outcome: "MATCHED_AND_CREDITED", transaction_id: parsed.data.normalizedTxId, equivalent_usd: equivalentUsd, topup_id: matchedDb.id });
+        }
+      }
+
+      map[parsed.data.normalizedTxId] = entry;
+      await setKvValue(supabase, "syriatel_incoming_transfers", map);
+      return jsonResponse({ ok: true, outcome: "SAVED_UNCLAIMED", transaction_id: parsed.data.normalizedTxId, equivalent_usd: equivalentUsd });
+    }
+
+    if (method === "GET" && path === "/api/admin/payment-api-credentials") {
+      const admin = await getAuthUser(req, supabase);
+      if (!admin || admin.role !== "ADMIN") return jsonResponse({ error: "صلاحيات المدير العام مطلوبة." }, 403);
+      const [creds, shamSecret] = await Promise.all([
+        getEffectivePaymentApiCredentialsEdge(supabase),
+        getEffectiveShamCashWebhookSecret(supabase),
+      ]);
+      return jsonResponse({
+        hasBinanceKey: Boolean(creds.binanceApiKey),
+        maskedBinanceKey: creds.binanceApiKey ? maskKey(creds.binanceApiKey) : "",
+        hasBinanceSecret: Boolean(creds.binanceApiSecret),
+        binanceApiBaseUrl: creds.binanceApiBaseUrl,
+        hasTrongridKey: Boolean(creds.trongridApiKey),
+        maskedTrongridKey: creds.trongridApiKey ? maskKey(creds.trongridApiKey) : "",
+        hasBscscanKey: Boolean(creds.bscscanApiKey),
+        maskedBscscanKey: creds.bscscanApiKey ? maskKey(creds.bscscanApiKey) : "",
+        hasSyriatelSecret: Boolean(creds.syriatelWebhookSecret),
+        hasShamCashSecret: Boolean(shamSecret),
+      });
+    }
+
+    if (method === "POST" && path === "/api/admin/payment-api-credentials") {
+      const admin = await getAuthUser(req, supabase);
+      if (!admin || admin.role !== "ADMIN") return jsonResponse({ error: "صلاحيات المدير العام مطلوبة." }, 403);
+      const existing = await getKvValue<Partial<PaymentApiCredentialsEdge>>(supabase, "payment_api_credentials", {});
+      const next: Partial<PaymentApiCredentialsEdge> = existing && typeof existing === "object" ? { ...existing } : {};
+
+      if (typeof body?.binanceApiKey === "string" && body.binanceApiKey.trim()) next.binanceApiKey = body.binanceApiKey.trim();
+      if (typeof body?.binanceApiSecret === "string" && body.binanceApiSecret.trim()) next.binanceApiSecret = body.binanceApiSecret.trim();
+      if (typeof body?.binanceApiBaseUrl === "string") {
+        const cleanUrl = body.binanceApiBaseUrl.trim().replace(/\/+$/, "");
+        if (cleanUrl && !isSafeExternalHttpsUrlEdge(cleanUrl)) {
+          return jsonResponse({ error: "رابط وسيط Binance يجب أن يبدأ بـ https:// وعنوان عام آمن." }, 400);
+        }
+        next.binanceApiBaseUrl = cleanUrl;
+      }
+      if (typeof body?.trongridApiKey === "string" && body.trongridApiKey.trim()) next.trongridApiKey = body.trongridApiKey.trim();
+      if (typeof body?.bscscanApiKey === "string" && body.bscscanApiKey.trim()) next.bscscanApiKey = body.bscscanApiKey.trim();
+      if (typeof body?.syriatelWebhookSecret === "string" && body.syriatelWebhookSecret.trim()) {
+        if (body.syriatelWebhookSecret.trim().length < 12) {
+          return jsonResponse({ error: "مفتاح أمان سيرياتيل كاش يجب أن يكون 12 محرفاً على الأقل." }, 400);
+        }
+        next.syriatelWebhookSecret = body.syriatelWebhookSecret.trim();
+      }
+      await setKvValue(supabase, "payment_api_credentials", next);
+      const creds = await getEffectivePaymentApiCredentialsEdge(supabase);
+      return jsonResponse({
+        ok: true,
+        hasBinanceKey: Boolean(creds.binanceApiKey),
+        maskedBinanceKey: creds.binanceApiKey ? maskKey(creds.binanceApiKey) : "",
+        hasBinanceSecret: Boolean(creds.binanceApiSecret),
+        binanceApiBaseUrl: creds.binanceApiBaseUrl,
+        hasTrongridKey: Boolean(creds.trongridApiKey),
+        maskedTrongridKey: creds.trongridApiKey ? maskKey(creds.trongridApiKey) : "",
+        hasBscscanKey: Boolean(creds.bscscanApiKey),
+        maskedBscscanKey: creds.bscscanApiKey ? maskKey(creds.bscscanApiKey) : "",
+        hasSyriatelSecret: Boolean(creds.syriatelWebhookSecret),
+      });
+    }
+
+    if (method === "POST" && path === "/api/admin/payments/test-connections") {
+      const admin = await getAuthUser(req, supabase);
+      if (!admin || admin.role !== "ADMIN") return jsonResponse({ error: "صلاحيات المدير العام مطلوبة." }, 403);
+      const [creds, shamSecret, { data: gwRows }] = await Promise.all([
+        getEffectivePaymentApiCredentialsEdge(supabase),
+        getEffectiveShamCashWebhookSecret(supabase),
+        supabase.from("payment_gateways").select("code,account_address,is_active"),
+      ]);
+      const gwMap = new Map<string, any>();
+      for (const r of gwRows || []) gwMap.set(String(r.code || "").toLowerCase(), r);
+      const results: Record<string, { ok: boolean; status: string; details: string; code?: string }> = {};
+
+      const trcWallet = String(gwMap.get("usdt_trc20")?.account_address || "").trim();
+      if (!trcWallet) {
+        results.usdt_trc20 = { ok: false, status: "غير مضبوط", details: "عنوان محفظة TRC20 غير محفوظ." };
+      } else {
+        try {
+          const headers: Record<string, string> = { Accept: "application/json" };
+          if (creds.trongridApiKey) headers["TRON-PRO-API-KEY"] = creds.trongridApiKey;
+          const r = await fetch(
+            `https://api.trongrid.io/v1/accounts/${encodeURIComponent(trcWallet)}/transactions/trc20?only_confirmed=true&limit=3&contract_address=${USDT_TRC20_CONTRACT}`,
+            { headers, signal: AbortSignal.timeout(8000) }
+          );
+          if (r.ok) {
+            const j: any = await r.json().catch(() => ({}));
+            results.usdt_trc20 = {
+              ok: true,
+              status: "متصل وتلقائي 100% ✓",
+              details: `TronGrid + TronScan يعملان مباشرة (${Array.isArray(j?.data) ? j.data.length : 0} حركات حديثة)`,
+            };
+          } else {
+            results.usdt_trc20 = { ok: false, status: `خطأ شبكة (${r.status})`, details: "تعذر الاستعلام من TronGrid." };
+          }
+        } catch {
+          results.usdt_trc20 = { ok: false, status: "تعذر الوصول", details: "تعذر الوصول إلى عقدة TRON." };
+        }
+      }
+
+      const bepWallet = String(gwMap.get("usdt_bep20")?.account_address || "").trim();
+      if (!bepWallet) {
+        results.usdt_bep20 = { ok: false, status: "غير مضبوط", details: "عنوان محفظة BEP20 غير محفوظ." };
+      } else {
+        try {
+          const blockHex = await callBscJsonRpc("eth_blockNumber", []);
+          const blockNum = typeof blockHex === "string" ? parseInt(blockHex, 16) : 0;
+          results.usdt_bep20 = {
+            ok: blockNum > 0,
+            status: blockNum > 0 ? "متصل وتلقائي 100% ✓" : "استجابة غير مكتملة",
+            details: blockNum > 0 ? `BSC RPC متصل مباشرة (بلوك #${blockNum.toLocaleString("en-US")})` : "تعذر قراءة البلوك.",
+          };
+        } catch {
+          results.usdt_bep20 = { ok: false, status: "تعذر الوصول", details: "تعذر الاتصال بعقد BSC." };
+        }
+      }
+
+      if (!creds.binanceApiKey || !creds.binanceApiSecret) {
+        results.binance = { ok: false, status: "مفاتيح غير مضبوطة", code: "MISSING_KEYS", details: "أدخل مفاتيح Binance API بصلاحية القراءة فقط." };
+      } else {
+        const hosts = Array.from(new Set([creds.binanceApiBaseUrl, "https://api.binance.com", "https://api-gcp.binance.com", "https://api1.binance.com"].filter(Boolean)));
+        let ok = false;
+        let saw451 = false;
+        let lastStatus = 0;
+        let lastErr = "";
+        for (const host of hosts) {
+          try {
+            const q = `timestamp=${Date.now()}&recvWindow=10000&limit=5`;
+            const sig = await hmacSha256Hex(creds.binanceApiSecret, q);
+            const r = await fetch(`${host}/sapi/v1/pay/transactions?${q}&signature=${sig}`, {
+              headers: { "X-MBX-APIKEY": creds.binanceApiKey },
+              signal: AbortSignal.timeout(8000),
+            });
+            lastStatus = r.status;
+            if (r.ok) {
+              ok = true;
+              results.binance = { ok: true, status: "متصل وتلقائي 100% ✓", details: `تم الاتصال المباشر بنجاح عبر ${new URL(host).hostname}.` };
+              break;
+            }
+            const eb: any = await r.json().catch(() => ({}));
+            lastErr = String(eb?.msg || r.statusText || "");
+            if (r.status === 451) { saw451 = true; continue; }
+            break;
+          } catch (e: any) {
+            lastErr = String(e?.message || "Network error");
+          }
+        }
+        if (!ok) {
+          results.binance = saw451
+            ? {
+                ok: false,
+                status: "حظر جغرافي (HTTP 451)",
+                code: "GEO_BLOCKED_451",
+                details: "خادم الاستضافة في منطقة محظورة من Binance (HTTP 451). أضف رابط Cloudflare Worker relay في خانة وسيط Binance أعلاه.",
+              }
+            : { ok: false, status: `رفض (${lastStatus || "ERR"})`, code: "AUTH_OR_IP_ERROR", details: lastErr || "تأكد من تفعيل Enable Reading." };
+        }
+      }
+
+      results.shamcash = {
+        ok: Boolean(shamSecret && gwMap.get("shamcash")?.account_address),
+        status: shamSecret ? "جاهز للمطابقة التلقائية ✓" : "بانتظار مفتاح Webhook",
+        details: shamSecret ? "Webhook شام كاش مفعل وجاهز لاستقبال إشعارات MacroDroid." : "اضبط مفتاح SHAMCASH_WEBHOOK_SECRET.",
+      };
+      results.syriatel = {
+        ok: Boolean(creds.syriatelWebhookSecret && gwMap.get("syriatel")?.account_address),
+        status: creds.syriatelWebhookSecret ? "جاهز للمطابقة التلقائية ✓" : "بانتظار مفتاح Webhook",
+        details: creds.syriatelWebhookSecret ? "Webhook سيرياتيل كاش مفعل وجاهز لاستقبال رسائل MacroDroid." : "اضبط مفتاح أمان سيرياتيل كاش.",
+      };
+
+      return jsonResponse({ ok: true, results, testedAt: Date.now() });
+    }
+
     if (method === "POST" && path === "/api/payments/direct-verify") {
       const authUser = await getAuthUser(req, supabase);
       if (!authUser) return jsonResponse({ error: "يرجى تسجيل الدخول إلى حسابك أولاً لإتمام عملية الشحن." }, 401);
@@ -4191,9 +4940,10 @@ Deno.serve(async (req: Request) => {
         return jsonResponse({ code: "DUPLICATE_REFERENCE_ID", error: "رمز العملية / TxHash هذا مستخدم مسبقاً في عملية أخرى ولا يمكن تكراره." }, 409);
       }
 
-      const [{ data: gwRow }, cfg] = await Promise.all([
+      const [{ data: gwRow }, cfg, payCreds] = await Promise.all([
         supabase.from("payment_gateways").select("*").eq("code", gateway).maybeSingle(),
         getAppSettings(supabase),
+        getEffectivePaymentApiCredentialsEdge(supabase),
       ]);
       const walletAddress = String(gwRow?.account_address || "").trim();
       const minTopUp = Math.max(0.5, Number(gwRow?.min_topup_amount || 1));
@@ -4209,39 +4959,108 @@ Deno.serve(async (req: Request) => {
         if (!/^[a-fA-F0-9]{64}$/.test(cleanRef)) {
           return jsonResponse({ error: "صيغة TxHash لشبكة TRON TRC20 يجب أن تكون 64 محرفاً سداسياً بدون 0x." }, 400);
         }
-        const resp = await fetch(
-          `https://api.trongrid.io/v1/accounts/${encodeURIComponent(walletAddress)}/transactions/trc20?only_confirmed=true&only_to=true&limit=50&contract_address=${USDT_TRC20_CONTRACT}`,
-          { signal: AbortSignal.timeout(12000) }
-        );
-        if (!resp.ok) {
-          return jsonResponse({ error: `تعذر الاستعلام من شبكة TRON حالياً (${resp.status}). حاول بعد ثوانٍ.` }, 502);
+        const headers: Record<string, string> = { Accept: "application/json" };
+        if (payCreds.trongridApiKey) headers["TRON-PRO-API-KEY"] = payCreds.trongridApiKey;
+        let actualUsdt: number | null = null;
+        let blockTs = 0;
+
+        // Layer 1: TronScan Direct TxHash API
+        try {
+          const scanResp = await fetch(
+            `https://apilist.tronscanapi.com/api/transaction-info?hash=${encodeURIComponent(cleanRef)}`,
+            { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(10000) }
+          );
+          if (scanResp.ok) {
+            const scanJson: any = await scanResp.json().catch(() => ({}));
+            const confirmed = Boolean(scanJson?.confirmed);
+            const contractRet = String(scanJson?.contractRet || "").toUpperCase();
+            const transfers: any[] = Array.isArray(scanJson?.trc20TransferInfo) ? scanJson.trc20TransferInfo : [];
+            const trc20Match = transfers.find(
+              (t) => String(t?.contract_address || "").trim() === USDT_TRC20_CONTRACT && String(t?.to_address || "").trim() === walletAddress
+            );
+            if (confirmed && contractRet === "SUCCESS" && trc20Match) {
+              const decimals = Number(trc20Match?.decimals ?? 6);
+              actualUsdt = Number(trc20Match?.amount_str || 0) / Math.pow(10, decimals);
+              blockTs = Number(scanJson?.timestamp || 0);
+              verificationMode = "LIVE_TRONSCAN_TRC20";
+            }
+          }
+        } catch {}
+
+        // Layer 2: TronGrid Account TRC20 API
+        if (actualUsdt === null) {
+          const resp = await fetch(
+            `https://api.trongrid.io/v1/accounts/${encodeURIComponent(walletAddress)}/transactions/trc20?only_confirmed=true&only_to=true&limit=100&contract_address=${USDT_TRC20_CONTRACT}`,
+            { headers, signal: AbortSignal.timeout(12000) }
+          ).catch(() => null);
+          if (resp && resp.ok) {
+            const json: any = await resp.json().catch(() => ({}));
+            const list: any[] = Array.isArray(json?.data) ? json.data : [];
+            const matched = list.find(
+              (tx) =>
+                String(tx?.transaction_id || "").trim().toLowerCase() === cleanRef.toLowerCase() &&
+                String(tx?.to || "").trim() === walletAddress &&
+                String(tx?.token_info?.address || "").trim() === USDT_TRC20_CONTRACT
+            );
+            if (matched) {
+              const decimals = Number(matched?.token_info?.decimals ?? 6);
+              actualUsdt = Number(matched?.value || 0) / Math.pow(10, decimals);
+              blockTs = Number(matched?.block_timestamp || 0);
+              verificationMode = "LIVE_TRONGRID_TRC20";
+            }
+          }
         }
-        const json: any = await resp.json().catch(() => ({}));
-        const list: any[] = Array.isArray(json?.data) ? json.data : [];
-        const matched = list.find(
-          (tx) =>
-            String(tx?.transaction_id || "").trim().toLowerCase() === cleanRef.toLowerCase() &&
-            String(tx?.to || "").trim() === walletAddress &&
-            String(tx?.token_info?.address || "").trim() === USDT_TRC20_CONTRACT
-        );
-        if (!matched) {
+
+        // Layer 3: TronGrid Events API
+        if (actualUsdt === null) {
+          const evResp = await fetch(
+            `https://api.trongrid.io/v1/transactions/${encodeURIComponent(cleanRef)}/events`,
+            { headers, signal: AbortSignal.timeout(10000) }
+          ).catch(() => null);
+          if (evResp && evResp.ok) {
+            const evJson: any = await evResp.json().catch(() => ({}));
+            const events: any[] = Array.isArray(evJson?.data) ? evJson.data : [];
+            const evMatch = events.find(
+              (ev) =>
+                String(ev?.event_name || "") === "Transfer" &&
+                String(ev?.contract_address || "").trim() === USDT_TRC20_CONTRACT &&
+                String(ev?.result?.to || "").trim() === walletAddress
+            );
+            if (evMatch) {
+              actualUsdt = Number(evMatch?.result?.value || 0) / 1_000_000;
+              blockTs = Number(evMatch?.block_timestamp || 0);
+              verificationMode = "LIVE_TRONGRID_EVENTS_TRC20";
+            }
+          }
+        }
+
+        if (actualUsdt === null) {
           return jsonResponse({ error: "لم يتم تأكيد هذه المعاملة الواردة إلى محفظة TRC20 بعد. انتظر دقيقة بعد الإرسال وحاول مجدداً." }, 400);
         }
-        if (Number(matched?.block_timestamp || 0) > 0 && Number(matched.block_timestamp) < lookbackMs) {
+        if (blockTs > 0 && blockTs < lookbackMs) {
           return jsonResponse({ error: "هذه المعاملة قديمة جداً (أكثر من 48 ساعة) ولا يمكن استخدامها." }, 400);
         }
-        const decimals = Number(matched?.token_info?.decimals ?? 6);
-        const actualUsdt = Number(matched?.value || 0) / Math.pow(10, decimals);
         if (actualUsdt < minTopUp) {
           return jsonResponse({ error: `المبلغ الواصل (${actualUsdt.toFixed(2)} USDT) أقل من الحد الأدنى (${minTopUp} USDT).` }, 400);
         }
         verifiedUsd = Number(actualUsdt.toFixed(2));
-        verificationMode = "LIVE_TRONGRID_TRC20";
       } else if (gateway === "usdt_bep20") {
         if (!/^0x[a-fA-F0-9]{64}$/.test(cleanRef)) {
           return jsonResponse({ error: "صيغة TxHash لشبكة BSC BEP20 يجب أن تبدأ بـ 0x وطولها 66 محرفاً." }, 400);
         }
-        const receipt = await callBscJsonRpc("eth_getTransactionReceipt", [cleanRef]).catch(() => null);
+        let receipt = await callBscJsonRpc("eth_getTransactionReceipt", [cleanRef]).catch(() => null);
+        if (!receipt && payCreds.bscscanApiKey) {
+          try {
+            const esResp = await fetch(
+              `https://api.etherscan.io/v2/api?chainid=56&module=proxy&action=eth_getTransactionReceipt&txhash=${encodeURIComponent(cleanRef)}&apikey=${encodeURIComponent(payCreds.bscscanApiKey)}`,
+              { signal: AbortSignal.timeout(10000) }
+            );
+            if (esResp.ok) {
+              const esJson: any = await esResp.json().catch(() => ({}));
+              if (esJson?.result && typeof esJson.result === "object") receipt = esJson.result;
+            }
+          } catch {}
+        }
         if (!receipt) {
           return jsonResponse({ error: "لم يتم العثور على المعاملة على شبكة BNB Smart Chain بعد. انتظر تأكيد البلوك ثم أعد المحاولة." }, 400);
         }
@@ -4275,45 +5094,81 @@ Deno.serve(async (req: Request) => {
         verifiedUsd = Number(actualUsdt.toFixed(2));
         verificationMode = "LIVE_BSC_BEP20_RPC";
       } else if (gateway === "binance") {
-        const apiKey = (Deno.env.get("BINANCE_API_KEY") || "").trim();
-        const apiSecret = (Deno.env.get("BINANCE_API_SECRET") || "").trim();
+        const apiKey = payCreds.binanceApiKey;
+        const apiSecret = payCreds.binanceApiSecret;
         let fallbackToReview = !apiKey || !apiSecret;
+        let geoBlocked451 = false;
         let binanceMatchedUsd: number | null = null;
 
         if (apiKey && apiSecret) {
-          try {
-            const baseUrl = (Deno.env.get("BINANCE_API_BASE_URL") || "https://api.binance.com").trim().replace(/\/+$/, "");
-            const query = `timestamp=${Date.now()}&limit=50`;
-            const sig = await hmacSha256Hex(apiSecret, query);
-            const resp = await fetch(`${baseUrl}/sapi/v1/pay/transactions?${query}&signature=${sig}`, {
-              headers: { "X-MBX-APIKEY": apiKey },
-              signal: AbortSignal.timeout(10000),
-            });
-            if (resp.status === 451 || resp.status >= 500) {
-              fallbackToReview = true;
-            } else if (resp.ok) {
+          const candidateHosts = Array.from(
+            new Set([payCreds.binanceApiBaseUrl, "https://api.binance.com", "https://api-gcp.binance.com", "https://api1.binance.com", "https://api3.binance.com"].filter(Boolean))
+          );
+          let connectedHost: string | null = null;
+          const targetUpper = cleanRef.toUpperCase();
+          for (const host of candidateHosts) {
+            try {
+              const payQuery = `timestamp=${Date.now()}&recvWindow=10000&limit=100`;
+              const paySig = await hmacSha256Hex(apiSecret, payQuery);
+              const resp = await fetch(`${host}/sapi/v1/pay/transactions?${payQuery}&signature=${paySig}`, {
+                headers: { "X-MBX-APIKEY": apiKey },
+                signal: AbortSignal.timeout(10000),
+              });
+              if (resp.status === 451) { geoBlocked451 = true; continue; }
+              if (resp.status >= 500) continue;
+              if (!resp.ok) { fallbackToReview = true; break; }
+              connectedHost = host;
               const json: any = await resp.json().catch(() => ({}));
               const list: any[] = Array.isArray(json?.data) ? json.data : [];
-              const targetUpper = cleanRef.toUpperCase();
-              const matched = list.find(
-                (tx) =>
-                  String(tx?.orderId || "").trim().toUpperCase() === targetUpper ||
-                  String(tx?.transactionId || "").trim().toUpperCase() === targetUpper
-              );
-              if (!matched) {
-                return jsonResponse({ error: "لم يتم العثور على حوالة واردة في Binance Pay بهذا الرمز (Order ID)." }, 400);
+              const matched = list.find((tx) => {
+                const amt = Number(tx?.amount || 0);
+                return amt > 0 && (String(tx?.orderId || "").trim().toUpperCase() === targetUpper || String(tx?.transactionId || "").trim().toUpperCase() === targetUpper);
+              });
+              if (matched) {
+                const currency = String(matched?.currency || "USDT").toUpperCase();
+                if (!["USDT", "USDC", "FDUSD", "BUSD"].includes(currency)) {
+                  return jsonResponse({ error: `العملة المستلمة (${currency}) غير مدعومة، يرجى التحويل بعملة USDT.` }, 400);
+                }
+                const amt = Number(matched?.amount || 0);
+                if (!Number.isFinite(amt) || amt < minTopUp) {
+                  return jsonResponse({ error: `المبلغ الواصل (${amt} USDT) أقل من الحد الأدنى.` }, 400);
+                }
+                binanceMatchedUsd = Number(amt.toFixed(2));
+                break;
               }
-              const amt = Number(matched?.amount || 0);
-              if (!Number.isFinite(amt) || amt < minTopUp) {
-                return jsonResponse({ error: `المبلغ الواصل (${amt} USDT) أقل من الحد الأدنى.` }, 400);
+              const depQuery = `coin=USDT&status=1&limit=100&timestamp=${Date.now()}&recvWindow=10000`;
+              const depSig = await hmacSha256Hex(apiSecret, depQuery);
+              const depResp = await fetch(`${host}/sapi/v1/capital/deposit/hisrec?${depQuery}&signature=${depSig}`, {
+                headers: { "X-MBX-APIKEY": apiKey },
+                signal: AbortSignal.timeout(10000),
+              }).catch(() => null);
+              if (depResp && depResp.ok) {
+                const depList: any[] = await depResp.json().catch(() => []);
+                const depMatch = Array.isArray(depList)
+                  ? depList.find((d) => {
+                      const txId = String(d?.txId || "").trim().toUpperCase();
+                      const cleanTx = txId.replace(/^OFF-CHAIN\s+TRANSFER\s+/i, "").trim();
+                      return txId === targetUpper || cleanTx === targetUpper;
+                    })
+                  : null;
+                if (depMatch) {
+                  const amt = Number(depMatch?.amount || 0);
+                  if (!Number.isFinite(amt) || amt < minTopUp) {
+                    return jsonResponse({ error: `المبلغ الواصل (${amt} USDT) أقل من الحد الأدنى.` }, 400);
+                  }
+                  binanceMatchedUsd = Number(amt.toFixed(2));
+                  break;
+                }
               }
-              binanceMatchedUsd = Number(amt.toFixed(2));
-            } else {
-              fallbackToReview = true;
+              break;
+            } catch {
+              continue;
             }
-          } catch {
-            fallbackToReview = true;
           }
+          if (connectedHost && binanceMatchedUsd === null) {
+            return jsonResponse({ error: "لم يتم العثور على حوالة USDT واردة في Binance Pay بهذا الرمز (Order ID)." }, 400);
+          }
+          if (!connectedHost && binanceMatchedUsd === null) fallbackToReview = true;
         }
 
         if (fallbackToReview) {
@@ -4350,6 +5205,7 @@ Deno.serve(async (req: Request) => {
           return jsonResponse({
             ok: true,
             pendingReview: true,
+            geoBlocked451,
             topUp: {
               id: topUpId,
               userId: String(authUser.id),

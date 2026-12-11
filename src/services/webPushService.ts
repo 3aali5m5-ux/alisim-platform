@@ -250,7 +250,7 @@ export async function dispatchSystemPushNotification(options: {
 
   const otpCode = sanitizeOtpCode(options.otpCode);
   const icon = options.icon || currentPlatformIconUrl || './pwa-192x192.png';
-  const badge = './notification-badge.png';
+  const badge = './notification-badge.png?v=3';
   const tag = options.tag || (otpCode ? `alisim-otp-${otpCode}` : `alisim-${Date.now()}`);
 
   // Strict client-side tag deduplication (3 minutes) so duplicate pushes never fire

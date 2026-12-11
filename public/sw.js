@@ -1,15 +1,15 @@
-const CACHE_NAME = 'alisms-pwa-v6';
+const CACHE_NAME = 'alisms-pwa-v7';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
   './manifest.webmanifest',
   './icon.svg',
-  './pwa-192x192.png',
-  './pwa-512x512.png',
-  './pwa-maskable-512x512.png',
+  './pwa-192x192.png?v=3',
+  './pwa-512x512.png?v=3',
+  './pwa-maskable-512x512.png?v=3',
   './apple-touch-icon.png',
   './favicon.png',
-  './notification-badge.png',
+  './notification-badge.png?v=3',
 ];
 
 self.addEventListener('install', (event) => {
@@ -81,7 +81,7 @@ function sanitizeOtpCode(raw) {
 function buildNotificationOptions(payload) {
   const otpCode = sanitizeOtpCode(payload.otpCode);
   const icon = payload.icon || customPlatformIcon || './pwa-192x192.png';
-  const badge = payload.badge || './notification-badge.png';
+  const badge = payload.badge || './notification-badge.png?v=3';
   const tag = String(payload.tag || (otpCode ? `alisim-otp-${otpCode}` : `alisim-${Date.now()}`));
   const opts = {
     body: String(payload.body || ''),
@@ -128,7 +128,7 @@ self.addEventListener('push', (event) => {
     title: 'alisim',
     body: 'لديك إشعار جديد',
     icon: customPlatformIcon,
-    badge: './notification-badge.png',
+    badge: './notification-badge.png?v=3',
     tag: '',
     url: './',
     otpCode: '',

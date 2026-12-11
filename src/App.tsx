@@ -71,7 +71,51 @@ import { HeroSlider } from './components/HeroSlider';
 import { SiteFooter } from './components/SiteFooter';
 import { NotificationBellMenu } from './components/NotificationBellMenu';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { getAllCodesForOrder } from './components/LiveOtpPanel';
+import { getAllCodesForOrder, syncServerClockFromTimestamp } from './components/LiveOtpPanel';
+
+function mergeSmsOrderWithHistory(
+  prevOrder: ActiveSmsOrder | undefined,
+  nextOrder: ActiveSmsOrder
+): ActiveSmsOrder {
+  const combined: Array<{ code: string; text: string; receivedAt: number }> = [];
+  const addEntry = (codeRaw: string | null | undefined, textRaw: string | null | undefined, ts: number) => {
+    const code = String(codeRaw || '').trim();
+    if (!code) return;
+    const text = String(textRaw || `كود التفعيل: ${code}`).trim();
+    const existingIdx = combined.findIndex((c) => c.code === code);
+    if (existingIdx >= 0) {
+      if (text.length > combined[existingIdx].text.length) {
+        combined[existingIdx] = { ...combined[existingIdx], text };
+      }
+      return;
+    }
+    combined.push({ code, text, receivedAt: ts });
+  };
+
+  if (prevOrder) {
+    if (Array.isArray(prevOrder.smsHistory)) {
+      for (const item of prevOrder.smsHistory) {
+        addEntry(item.code, item.text, item.receivedAt || prevOrder.createdAt);
+      }
+    }
+    if (prevOrder.smsCode) {
+      addEntry(prevOrder.smsCode, prevOrder.fullSmsText, prevOrder.createdAt);
+    }
+  }
+  if (Array.isArray(nextOrder.smsHistory)) {
+    for (const item of nextOrder.smsHistory) {
+      addEntry(item.code, item.text, item.receivedAt || nextOrder.createdAt);
+    }
+  }
+  if (nextOrder.smsCode) {
+    addEntry(nextOrder.smsCode, nextOrder.fullSmsText, Date.now());
+  }
+
+  return {
+    ...nextOrder,
+    smsHistory: combined,
+  };
+}
 import { OtpActivationModal } from './components/OtpActivationModal';
 import { NumberSearchModal } from './components/NumberSearchModal';
 import { AuthModal } from './components/AuthModal';
@@ -313,15 +357,34 @@ export default function App() {
       }
     }
 
-    // Ensure manifest link always points to real ./manifest.webmanifest (never a blob: URL, which breaks Chrome/Android WebAPK installation)
+    // Point manifest link to dynamic server-rendered manifest (real HTTPS JSON, never blob:)
+    // so Admin CMS logo/name changes sync directly into PWA home-screen installation and updates.
     let manifestLink = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
     if (!manifestLink) {
       manifestLink = document.createElement('link');
       manifestLink.rel = 'manifest';
       document.head.appendChild(manifestLink);
     }
-    if (manifestLink.getAttribute('href') !== './manifest.webmanifest') {
-      manifestLink.setAttribute('href', './manifest.webmanifest');
+    const logoSignature = `${siteName}|${(cmsConfig.appShortName || '').trim()}|${rawLogo.slice(0, 80)}|${rawLogo.length}`;
+    let versionHash = 0;
+    for (let i = 0; i < logoSignature.length; i += 1) {
+      versionHash = (versionHash * 31 + logoSignature.charCodeAt(i)) >>> 0;
+    }
+    const host = window.location.hostname;
+    const isStaticPagesHost =
+      host.endsWith('.github.io') ||
+      host.endsWith('.pages.dev') ||
+      host.endsWith('.netlify.app') ||
+      host.endsWith('.vercel.app');
+    const baseDirPath = window.location.pathname.endsWith('/')
+      ? window.location.pathname
+      : `${window.location.pathname.slice(0, window.location.pathname.lastIndexOf('/') + 1)}`;
+    const manifestApiBase = isStaticPagesHost
+      ? 'https://kfraikkxjixyybvlzuce.supabase.co/functions/v1/api/manifest.webmanifest'
+      : '/api/manifest.webmanifest';
+    const dynamicManifestHref = `${manifestApiBase}?origin=${encodeURIComponent(window.location.origin)}&base=${encodeURIComponent(baseDirPath || '/')}&v=${versionHash.toString(36)}`;
+    if (manifestLink.getAttribute('href') !== dynamicManifestHref) {
+      manifestLink.setAttribute('href', dynamicManifestHref);
     }
   }, [cmsConfig.platformName, cmsConfig.appShortName, cmsConfig.siteLogoUrl]);
 
@@ -1102,10 +1165,19 @@ export default function App() {
         if (!res.ok || cancelled || !authTokenRef.current) return;
         const data = await res.json();
         if (cancelled || !authTokenRef.current) return;
-        const updatedOrders: ActiveSmsOrder[] = Array.isArray(data.activeSmsOrders)
+        syncServerClockFromTimestamp(data.serverNowMs);
+        const rawUpdatedOrders: ActiveSmsOrder[] = Array.isArray(data.activeSmsOrders)
           ? data.activeSmsOrders
           : [];
-        setActiveSmsOrders(updatedOrders);
+        let mergedUpdatedOrders: ActiveSmsOrder[] = rawUpdatedOrders;
+        setActiveSmsOrders((prevList) => {
+          const prevById = new Map<string, ActiveSmsOrder>(prevList.map((o) => [o.id, o]));
+          mergedUpdatedOrders = rawUpdatedOrders.map((nextOrd) =>
+            mergeSmsOrderWithHistory(prevById.get(nextOrd.id), nextOrd)
+          );
+          return mergedUpdatedOrders;
+        });
+        const updatedOrders = mergedUpdatedOrders;
         if (typeof data.walletUsd === 'number' && Number.isFinite(data.walletUsd)) {
           setWalletUsd(data.walletUsd);
         }
@@ -1436,6 +1508,7 @@ export default function App() {
         body: JSON.stringify({ orderId, action }),
       });
       const data = await res.json();
+      syncServerClockFromTimestamp(data.serverNowMs);
       if (!res.ok) {
         if (data.code === 'EARLY_CANCEL_DENIED' && typeof data.cancelAvailableAt === 'number') {
           setActiveSmsOrders((prev) =>
@@ -1447,7 +1520,9 @@ export default function App() {
         showToast('error', data.error || 'تعذر تنفيذ العملية');
         return;
       }
-      setActiveSmsOrders((prev) => prev.map((o) => (o.id === orderId ? data.order : o)));
+      setActiveSmsOrders((prev) =>
+        prev.map((o) => (o.id === orderId ? mergeSmsOrderWithHistory(o, data.order) : o))
+      );
       updateCurrentUserWallet(data.walletUsd);
 
       if (action === 'CANCEL_8') {
@@ -1497,11 +1572,20 @@ export default function App() {
         },
       });
       const data = await res.json();
+      syncServerClockFromTimestamp(data.serverNowMs);
       if (!res.ok) {
         showToast('error', data.error || 'تعذر مزامنة التفعيلات النشطة');
         return;
       }
-      setActiveSmsOrders(data.activeSmsOrders || []);
+      const syncedList: ActiveSmsOrder[] = Array.isArray(data.activeSmsOrders)
+        ? data.activeSmsOrders
+        : [];
+      setActiveSmsOrders((prevList) => {
+        const prevById = new Map<string, ActiveSmsOrder>(prevList.map((o) => [o.id, o]));
+        return syncedList.map((nextOrd) =>
+          mergeSmsOrderWithHistory(prevById.get(nextOrd.id), nextOrd)
+        );
+      });
       showToast(
         'success',
         `تمت مزامنة التفعيلات النشطة (${data.importedCount || 0} رقم مستورد).`
