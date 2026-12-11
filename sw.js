@@ -1,14 +1,14 @@
-const CACHE_NAME = 'alisms-pwa-v7';
+const CACHE_NAME = 'alisms-pwa-v8';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
-  './manifest.webmanifest',
+  './manifest.webmanifest?v=4',
   './icon.svg',
-  './pwa-192x192.png?v=3',
-  './pwa-512x512.png?v=3',
-  './pwa-maskable-512x512.png?v=3',
-  './apple-touch-icon.png',
-  './favicon.png',
+  './pwa-192x192.png?v=4',
+  './pwa-512x512.png?v=4',
+  './pwa-maskable-512x512.png?v=4',
+  './apple-touch-icon.png?v=4',
+  './favicon.png?v=4',
   './notification-badge.png?v=3',
 ];
 
@@ -54,7 +54,7 @@ self.addEventListener('fetch', (event) => {
   );
 });
 
-let customPlatformIcon = './pwa-192x192.png';
+let customPlatformIcon = './pwa-192x192.png?v=4';
 const recentShownTags = new Map();
 
 function shouldSkipDuplicateTag(tag) {
