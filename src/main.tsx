@@ -27,6 +27,12 @@ if (typeof window !== 'undefined') {
           if (!mergedHeaders.has('X-Requested-With')) {
             mergedHeaders.set('X-Requested-With', 'alisim');
           }
+          if (
+            input.startsWith('/api/payments/direct-verify') ||
+            input.startsWith('/api/admin/payments/test-connections')
+          ) {
+            mergedHeaders.set('x-region', 'eu-central-1');
+          }
           return originalFetch(edgeUrl, {
             ...init,
             credentials: 'include',

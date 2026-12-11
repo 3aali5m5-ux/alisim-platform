@@ -9138,11 +9138,11 @@ app.post('/api/admin/payment-api-credentials', requireAdmin, async (req, res) =>
   });
 });
 
-app.post('/api/admin/payments/test-connections', requireAdmin, async (_req, res) => {
+app.post('/api/admin/payments/test-connections', requireAdmin, async (req, res) => {
   const [creds, shamSecret, gwRows] = await Promise.all([
     getEffectivePaymentApiCredentials(),
     getEffectiveShamCashWebhookSecret(),
-    supabaseSelect<any>('payment_gateways', '?select=code,account_address,is_active'),
+    supabaseSelect<any>('payment_gateways', '?select=code,account_address,is_enabled'),
   ]);
   const gwMap = new Map<string, any>();
   for (const r of gwRows) gwMap.set(String(r.code || '').toLowerCase(), r);
@@ -9219,37 +9219,78 @@ app.post('/api/admin/payments/test-connections', requireAdmin, async (_req, res)
         ].filter(Boolean)
       )
     );
+    const keyPairs: Array<[string, string, boolean]> = [
+      [creds.binanceApiKey, creds.binanceApiSecret, false],
+      [creds.binanceApiSecret, creds.binanceApiKey, true],
+    ];
     let binanceOk = false;
     let saw451 = false;
     let lastStatus = 0;
+    let lastCode = 0;
     let lastErrMsg = '';
-    for (const host of candidateHosts) {
-      try {
-        const query = `timestamp=${Date.now()}&recvWindow=10000&limit=5`;
-        const sig = crypto.createHmac('sha256', creds.binanceApiSecret).update(query).digest('hex');
-        const r = await fetch(`${host}/sapi/v1/pay/transactions?${query}&signature=${sig}`, {
-          headers: { 'X-MBX-APIKEY': creds.binanceApiKey },
-          signal: AbortSignal.timeout(8000),
-        });
-        lastStatus = r.status;
-        if (r.ok) {
-          binanceOk = true;
-          results.binance = {
-            ok: true,
-            status: 'متصل وتلقائي 100% ✓',
-            details: `تم الاتصال المباشر بنجاح عبر ${new URL(host).hostname} وجلب سجل Binance Pay.`,
-          };
+    outerServerBinanceProbe: for (const host of candidateHosts) {
+      for (const [kId, kSec, isSwapped] of keyPairs) {
+        try {
+          const query = `timestamp=${Date.now()}&recvWindow=10000&limit=5`;
+          const sig = crypto.createHmac('sha256', kSec).update(query).digest('hex');
+          const r = await fetch(`${host}/sapi/v1/pay/transactions?${query}&signature=${sig}`, {
+            headers: { 'X-MBX-APIKEY': kId },
+            signal: AbortSignal.timeout(8000),
+          });
+          lastStatus = r.status;
+          if (r.ok) {
+            binanceOk = true;
+            results.binance = {
+              ok: true,
+              status: 'متصل وتلقائي 100% ✓',
+              details: `تم الاتصال المباشر بنجاح عبر ${new URL(host).hostname}${isSwapped ? ' (تم تصحيح ترتيب Key/Secret تلقائياً)' : ''}.`,
+            };
+            break outerServerBinanceProbe;
+          }
+          const errBody: any = await r.json().catch(() => ({}));
+          lastCode = Number(errBody?.code || 0);
+          lastErrMsg = String(errBody?.msg || r.statusText || '');
+          if (r.status === 451) {
+            saw451 = true;
+            break;
+          }
+          if (lastCode === -2008 && !isSwapped) {
+            continue;
+          }
+          break outerServerBinanceProbe;
+        } catch (e: any) {
+          lastErrMsg = String(e?.message || 'Network error');
           break;
         }
-        const errBody: any = await r.json().catch(() => ({}));
-        lastErrMsg = String(errBody?.msg || r.statusText || '');
-        if (r.status === 451) {
-          saw451 = true;
-          continue;
+      }
+    }
+    if (!binanceOk && saw451) {
+      const sbCfg = getSupabaseServerConfig();
+      const authHeader = String(req.headers.authorization || '').trim();
+      const cookieHeader = String(req.headers.cookie || '').trim();
+      if (sbCfg && (authHeader || cookieHeader)) {
+        try {
+          const relayHeaders: Record<string, string> = {
+            'x-region': 'eu-central-1',
+            'x-alisim-relay': '1',
+          };
+          if (authHeader) relayHeaders.Authorization = authHeader;
+          if (cookieHeader) relayHeaders.Cookie = cookieHeader;
+          const relayResp = await fetch(`${sbCfg.url}/functions/v1/api/admin/payments/test-connections`, {
+            method: 'POST',
+            headers: relayHeaders,
+            signal: AbortSignal.timeout(15000),
+          });
+          if (relayResp.ok) {
+            const relayJson: any = await relayResp.json().catch(() => null);
+            if (relayJson?.results?.binance) {
+              results.binance = relayJson.results.binance;
+              binanceOk = true;
+            }
+          }
+        } catch {
+          // keep local result
         }
-        break;
-      } catch (e: any) {
-        lastErrMsg = String(e?.message || 'Network error');
       }
     }
     if (!binanceOk) {
@@ -9259,7 +9300,15 @@ app.post('/api/admin/payments/test-connections', requireAdmin, async (_req, res)
           status: 'حظر جغرافي (HTTP 451)',
           code: 'GEO_BLOCKED_451',
           details:
-            'خادم الاستضافة في أمريكا محظور جغرافياً من Binance (HTTP 451). الحل الفوري: انشر Cloudflare Worker مجاني بـ 10 أسطر (موجود بالأسفل) وأضف رابطه في خانة "رابط وسيط Binance" أعلاه.',
+            'خادم الاستضافة في أمريكا محظور جغرافياً من Binance (HTTP 451). أضف رابط Cloudflare Worker relay في خانة "رابط وسيط Binance" أعلاه.',
+        };
+      } else if (lastCode === -2008) {
+        results.binance = {
+          ok: false,
+          status: 'مفتاح API غير صالح (-2008)',
+          code: 'INVALID_API_KEY',
+          details:
+            'رفضت Binance المفتاح برسالة (Invalid Api-Key ID). المفتاح المحفوظ محذوف أو منتهي الصلاحية على حسابك في Binance — يرجى إنشاء مفتاح جديد (Enable Reading فقط) وحفظه أدناه.',
         };
       } else {
         results.binance = {
@@ -9534,43 +9583,59 @@ app.post('/api/payments/direct-verify', async (req, res) => {
   } else if (gateway === 'binance') {
     const apiKey = payCreds.binanceApiKey;
     const apiSecret = payCreds.binanceApiSecret;
-    let fallbackToReview = !apiKey || !apiSecret;
+    if (!apiKey || !apiSecret) {
+      return res.status(503).json({
+        code: 'BINANCE_KEYS_MISSING',
+        error: 'مفاتيح التحقق التلقائي لـ Binance API غير مضبوطة في لوحة الإدارة بعد.',
+      });
+    }
+
+    const candidateHosts = Array.from(
+      new Set(
+        [
+          payCreds.binanceApiBaseUrl,
+          'https://api.binance.com',
+          'https://api-gcp.binance.com',
+          'https://api1.binance.com',
+          'https://api3.binance.com',
+          'https://api4.binance.com',
+        ].filter(Boolean)
+      )
+    );
+    const keyPairs: Array<[string, string, boolean]> = [
+      [apiKey, apiSecret, false],
+      [apiSecret, apiKey, true],
+    ];
+    let connectedHost: string | null = null;
     let geoBlocked451 = false;
+    let lastBinanceCode = 0;
+    let lastBinanceMsg = '';
     let binanceMatchedUsd: number | null = null;
+    const targetUpper = cleanRef.toUpperCase();
 
-    if (apiKey && apiSecret) {
-      const candidateHosts = Array.from(
-        new Set(
-          [
-            payCreds.binanceApiBaseUrl,
-            'https://api.binance.com',
-            'https://api-gcp.binance.com',
-            'https://api1.binance.com',
-            'https://api3.binance.com',
-            'https://api4.binance.com',
-          ].filter(Boolean)
-        )
-      );
-      let connectedHost: string | null = null;
-      const targetUpper = cleanRef.toUpperCase();
-
-      for (const host of candidateHosts) {
+    outerServerBinanceVerify: for (const host of candidateHosts) {
+      for (const [kId, kSec, isSwapped] of keyPairs) {
         try {
           const timestamp = Date.now();
           const payQuery = `timestamp=${timestamp}&recvWindow=10000&limit=100`;
-          const paySig = crypto.createHmac('sha256', apiSecret).update(payQuery).digest('hex');
+          const paySig = crypto.createHmac('sha256', kSec).update(payQuery).digest('hex');
           const resp = await fetch(`${host}/sapi/v1/pay/transactions?${payQuery}&signature=${paySig}`, {
-            headers: { 'X-MBX-APIKEY': apiKey },
+            headers: { 'X-MBX-APIKEY': kId },
             signal: AbortSignal.timeout(10000),
           });
           if (resp.status === 451) {
             geoBlocked451 = true;
-            continue;
-          }
-          if (resp.status >= 500) continue;
-          if (!resp.ok) {
-            fallbackToReview = true;
             break;
+          }
+          if (resp.status >= 500) break;
+          if (!resp.ok) {
+            const errJson: any = await resp.json().catch(() => ({}));
+            lastBinanceCode = Number(errJson?.code || resp.status);
+            lastBinanceMsg = String(errJson?.msg || resp.statusText || '');
+            if (lastBinanceCode === -2008 && !isSwapped) {
+              continue;
+            }
+            break outerServerBinanceVerify;
           }
           connectedHost = host;
           const json: any = await resp.json().catch(() => ({}));
@@ -9591,14 +9656,14 @@ app.post('/api/payments/direct-verify', async (req, res) => {
               return res.status(400).json({ error: `المبلغ الواصل (${amt} USDT) أقل من الحد الأدنى (${minTopUp} USDT).` });
             }
             binanceMatchedUsd = Number(amt.toFixed(2));
-            break;
+            break outerServerBinanceVerify;
           }
 
-          // Secondary check: Binance Capital Deposit History (covers Internal Transfers / Off-chain txId)
+          // Secondary check: Binance Capital Deposit History (Internal/Off-chain Transfers)
           const depQuery = `coin=USDT&status=1&limit=100&timestamp=${Date.now()}&recvWindow=10000`;
-          const depSig = crypto.createHmac('sha256', apiSecret).update(depQuery).digest('hex');
+          const depSig = crypto.createHmac('sha256', kSec).update(depQuery).digest('hex');
           const depResp = await fetch(`${host}/sapi/v1/capital/deposit/hisrec?${depQuery}&signature=${depSig}`, {
-            headers: { 'X-MBX-APIKEY': apiKey },
+            headers: { 'X-MBX-APIKEY': kId },
             signal: AbortSignal.timeout(10000),
           }).catch(() => null);
           if (depResp && depResp.ok) {
@@ -9616,91 +9681,73 @@ app.post('/api/payments/direct-verify', async (req, res) => {
                 return res.status(400).json({ error: `المبلغ الواصل (${amt} USDT) أقل من الحد الأدنى (${minTopUp} USDT).` });
               }
               binanceMatchedUsd = Number(amt.toFixed(2));
-              break;
+              break outerServerBinanceVerify;
             }
           }
-          break;
+          break outerServerBinanceVerify;
         } catch {
-          continue;
+          break;
         }
-      }
-
-      if (connectedHost && binanceMatchedUsd === null) {
-        return res.status(400).json({
-          error: 'لم يتم العثور على حوالة USDT واردة في Binance Pay بهذا الرمز (Order ID). تأكد من الرمز وأعد المحاولة بعد ثوانٍ.',
-        });
-      }
-      if (!connectedHost && binanceMatchedUsd === null) {
-        fallbackToReview = true;
       }
     }
 
-    if (fallbackToReview) {
-      if (!Number.isFinite(requestedAmount) || requestedAmount < minTopUp) {
-        return res.status(400).json({
-          error: `يرجى إدخال المبلغ المحول (الحد الأدنى ${minTopUp} USDT) ليتم تسجيل الطلب ومراجعته.`,
+    // Automatically relay Binance verification via our Frankfurt (eu-central-1) Supabase Edge Function when US server gets HTTP 451
+    if (!connectedHost && geoBlocked451) {
+      const sbCfg = getSupabaseServerConfig();
+      const authHeader = String(req.headers.authorization || '').trim();
+      const cookieHeader = String(req.headers.cookie || '').trim();
+      if (sbCfg && (authHeader || cookieHeader)) {
+        try {
+          const relayHeaders: Record<string, string> = {
+            'Content-Type': 'application/json',
+            'x-region': 'eu-central-1',
+            'x-alisim-relay': '1',
+          };
+          if (authHeader) relayHeaders.Authorization = authHeader;
+          if (cookieHeader) relayHeaders.Cookie = cookieHeader;
+          const relayResp = await fetch(`${sbCfg.url}/functions/v1/api/payments/direct-verify`, {
+            method: 'POST',
+            headers: relayHeaders,
+            body: JSON.stringify(req.body || {}),
+            signal: AbortSignal.timeout(15000),
+          });
+          const relayJson: any = await relayResp.json().catch(() => ({ error: 'تعذر الاتصال بخادم التحقق الأوروبي.' }));
+          if (relayResp.ok && typeof relayJson?.walletUsd === 'number') {
+            authUser.balanceUsd = Number(relayJson.walletUsd);
+            userWalletUsd = authUser.balanceUsd;
+          }
+          return res.status(relayResp.status).json(relayJson);
+        } catch {
+          // Fall through to honest error below
+        }
+      }
+    }
+
+    if (connectedHost && binanceMatchedUsd === null) {
+      return res.status(400).json({
+        code: 'BINANCE_TX_NOT_FOUND',
+        error: 'لم يتم العثور على حوالة USDT واردة في حساب Binance Pay بهذا الرمز (Order ID). تأكد من إتمام التحويل وصحة الرمز وأعد المحاولة بعد ثوانٍ.',
+      });
+    }
+
+    if (!connectedHost && binanceMatchedUsd === null) {
+      if (lastBinanceCode === -2008) {
+        return res.status(503).json({
+          code: 'BINANCE_INVALID_API_KEY',
+          error: 'فشل التحقق التلقائي: مفتاح Binance API المحفوظ غير صالح أو منتهي الصلاحية لدى Binance (Invalid Api-Key ID). يرجى تحديثه في لوحة الإدارة (بصلاحية Enable Reading فقط).',
         });
       }
-      const eqUsd = Number(requestedAmount.toFixed(2));
-      const eqSyp = Math.round(eqUsd * serverConfig.usdToSypRate);
-      const topUpId = `topup-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`;
-      const record: ServerTopUpRequest = {
-        id: topUpId,
-        userId: authUser.id,
-        userNameAr: authUser.nameAr,
-        gatewayId: gwRow?.id || 'gw-binance',
-        gatewayNameAr: gwRow?.name_ar || 'Binance Pay',
-        referenceId: cleanRef,
-        amountOriginal: eqUsd,
-        currencyOriginal: 'USDT',
-        equivalentUsd: eqUsd,
-        equivalentSyp: eqSyp,
-        receiptImageUrl: receiptImageUrl && isSafeUploadedImageDataUrl(receiptImageUrl) ? receiptImageUrl : undefined,
-        status: 'PENDING',
-        createdAt: Date.now(),
-      };
-      await supabaseUpsert(
-        'topup_requests',
-        [
-          {
-            id: record.id,
-            user_id: record.userId,
-            user_name_ar: record.userNameAr,
-            gateway_id: record.gatewayId,
-            gateway_name_ar: record.gatewayNameAr,
-            reference_id: record.referenceId,
-            amount_original: record.amountOriginal,
-            currency_original: 'USDT',
-            equivalent_usd: record.equivalentUsd,
-            equivalent_syp: record.equivalentSyp,
-            status: 'PENDING',
-            created_at: new Date(record.createdAt).toISOString(),
-          },
-        ],
-        'id'
-      );
-      usedReferenceRegistry.set(normRef, {
-        userId: authUser.id,
-        userNameAr: authUser.nameAr,
-        gatewayId: 'binance',
-        status: 'PENDING',
-        createdAt: record.createdAt,
-      });
-      usedPaymentReferences.add(cleanRef);
-      persistUsedReferences();
-      serverTopUpRequests.unshift(record);
-      await pushAccountNotificationToDb(
-        authUser.id,
-        'wallet',
-        `تم تسجيل طلب شحن Binance Pay (#${cleanRef})`,
-        `تم إرسال طلبك بقيمة ${eqUsd.toFixed(2)} USDT للمراجعة والاعتماد السريع.`
-      );
-      return res.json({
-        ok: true,
-        pendingReview: true,
-        geoBlocked451,
-        topUp: record,
-        message: 'تم استلام طلب الشحن عبر Binance Pay برقم العملية المرجعي وإرساله للاعتماد السريع!',
+      if (lastBinanceCode === -2015) {
+        return res.status(503).json({
+          code: 'BINANCE_PERMISSION_DENIED',
+          error: 'فشل التحقق التلقائي: مفتاح Binance API مقيّد بالـ IP أو ينقصه صلاحية القراءة (Enable Reading). يرجى تعديل صلاحيات المفتاح في Binance.',
+        });
+      }
+      return res.status(503).json({
+        code: geoBlocked451 ? 'BINANCE_GEO_BLOCKED' : 'BINANCE_API_UNAVAILABLE',
+        error: geoBlocked451
+          ? 'تعذر الوصول التلقائي إلى خادم Binance بسبب الحظر الجغرافي (HTTP 451). يرجى ضبط رابط وسيط Binance في لوحة الإدارة.'
+          : `تعذر التحقق التلقائي من Binance حالياً (${lastBinanceMsg || 'خطأ اتصال'}). يرجى المحاولة بعد قليل.`,
       });
     }
 
