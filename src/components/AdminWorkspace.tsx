@@ -328,6 +328,30 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [savingAutoPayAddrs, setSavingAutoPayAddrs] = useState(false);
   const [savingGatewaysDb, setSavingGatewaysDb] = useState(false);
   const [syncingSyriaToday, setSyncingSyriaToday] = useState(false);
+  const [pricingSaveFeedback, setPricingSaveFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setSmsMarkup(String(settings.smsMarkupPercent));
+    setEsimMarkup(String(settings.esimMarkupPercent));
+    setUsdToSyp(String(settings.usdToSypRate));
+    if (settings.usdToTryRate) setUsdToTry(String(settings.usdToTryRate));
+    if (settings.usdToUsdtRate) setUsdToUsdt(String(settings.usdToUsdtRate));
+    if (settings.rubToUsdRate) setRubToUsd(String(settings.rubToUsdRate));
+    if (settings.lowProviderBalanceThresholdUsd !== undefined) {
+      setLowBalanceThreshold(String(settings.lowProviderBalanceThresholdUsd));
+    }
+  }, [
+    settings.smsMarkupPercent,
+    settings.esimMarkupPercent,
+    settings.usdToSypRate,
+    settings.usdToTryRate,
+    settings.usdToUsdtRate,
+    settings.rubToUsdRate,
+    settings.lowProviderBalanceThresholdUsd,
+  ]);
 
   useEffect(() => {
     setBinancePayIdInput(settings.binancePayId ?? '');
@@ -1555,13 +1579,23 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   }, [activeESimOrders, adminOrderSearch]);
 
   const handleSaveGlobalPricingOrApi = async () => {
+    const parsedSms = Number(smsMarkup);
+    const parsedEsim = Number(esimMarkup);
+    if (!Number.isFinite(parsedSms) || parsedSms < 0 || !Number.isFinite(parsedEsim) || parsedEsim < 0) {
+      setPricingSaveFeedback({
+        type: 'error',
+        text: 'يرجى إدخال نسب ربح صحيحة (0% أو أكبر).',
+      });
+      return;
+    }
     setSavingSettings(true);
+    setPricingSaveFeedback(null);
     try {
       const ok = await onSaveSettings({
         grizzlyApiKey: apiKeyInput.trim() || undefined,
         syriaTodayApiKey: syriaTodayKeyInput.trim() || undefined,
-        smsMarkupPercent: Number(smsMarkup),
-        esimMarkupPercent: Number(esimMarkup),
+        smsMarkupPercent: parsedSms,
+        esimMarkupPercent: parsedEsim,
         usdToSypRate: Number(usdToSyp),
         usdToTryRate: Number(usdToTry),
         usdToUsdtRate: Number(usdToUsdt),
@@ -1571,7 +1605,14 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       if (ok !== false) {
         setApiKeyInput('');
         setSyriaTodayKeyInput('');
-        showSavedFeedback('تم حفظ الإعدادات وتحديث الأسعار ومفاتيح الربط بنجاح!');
+        const msg = `تم الحفظ بنجاح ✓ (ربح SMS: ${parsedSms}% · ربح eSIM: ${parsedEsim}%) وتم تطبيق الأسعار فوراً.`;
+        showSavedFeedback(msg);
+        setPricingSaveFeedback({ type: 'success', text: msg });
+      } else {
+        setPricingSaveFeedback({
+          type: 'error',
+          text: 'تعذر حفظ نسب الربح على الخادم. يرجى المحاولة مجدداً.',
+        });
       }
     } finally {
       setSavingSettings(false);
@@ -3239,15 +3280,38 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handleSaveGlobalPricingOrApi}
-                  disabled={savingSettings}
-                  className="px-5 py-2.5 rounded-xl bg-gradient-to-l from-indigo-600 to-cyan-600 text-white text-xs font-extrabold flex items-center gap-2 cursor-pointer"
-                >
-                  <Save className="w-4 h-4" />
-                  <span>{savingSettings ? 'جاري التحديث...' : 'حفظ وتطبيق الأسعار لحظياً'}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={handleSaveGlobalPricingOrApi}
+                    disabled={savingSettings}
+                    className="px-5 py-2.5 rounded-xl bg-gradient-to-l from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 disabled:opacity-50 text-white text-xs font-extrabold flex items-center gap-2 cursor-pointer btn-solid-white"
+                  >
+                    {savingSettings ? (
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Save className="w-4 h-4" />
+                    )}
+                    <span>{savingSettings ? 'جاري الحفظ وتحديث الأسعار...' : 'حفظ وتطبيق الأسعار لحظياً'}</span>
+                  </button>
+
+                  {pricingSaveFeedback && (
+                    <div
+                      className={`px-3 py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 ${
+                        pricingSaveFeedback.type === 'success'
+                          ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                          : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                      }`}
+                    >
+                      {pricingSaveFeedback.type === 'success' ? (
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                      )}
+                      <span>{pricingSaveFeedback.text}</span>
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="cyber-glass rounded-2xl p-4 space-y-3">

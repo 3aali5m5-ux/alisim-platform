@@ -2335,17 +2335,25 @@ export default function App() {
           ...prev,
           ...data.settings,
           usdToTryRate:
-            payload.usdToTryRate !== undefined
+            data.settings?.usdToTryRate ??
+            (payload.usdToTryRate !== undefined
               ? Number(payload.usdToTryRate)
-              : prev.usdToTryRate || 34.5,
+              : prev.usdToTryRate || 34.5),
           usdToUsdtRate:
-            payload.usdToUsdtRate !== undefined
+            data.settings?.usdToUsdtRate ??
+            (payload.usdToUsdtRate !== undefined
               ? Number(payload.usdToUsdtRate)
-              : prev.usdToUsdtRate || 1.0,
+              : prev.usdToUsdtRate || 1.0),
         }));
-        await fetchBootstrap();
-        await fetchSmsCatalog(selectedCountryId);
-        await fetchESimCatalog(esimCountryFilter, esimValidityFilter);
+        showToast(
+          'success',
+          'تم حفظ نسب الربح والأسعار وتطبيقها على جميع الخدمات لحظياً!'
+        );
+        await Promise.all([
+          fetchBootstrap(),
+          fetchSmsCatalog(selectedCountryId),
+          fetchESimCatalog(esimCountryFilter, esimValidityFilter),
+        ]);
         return true;
       }
       const err = await res.json().catch(() => ({}));

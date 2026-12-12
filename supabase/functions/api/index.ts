@@ -576,6 +576,7 @@ async function getAppSettings(supabase: any) {
     esimMarkupPercent: Number(data?.esim_markup_percent ?? 22),
     usdToSypRate: Number(data?.usd_to_syp_rate ?? 14800),
     usdToTryRate: Number(data?.usd_to_try_rate ?? 35.8),
+    usdToUsdtRate: Number(data?.usd_to_usdt_rate ?? 1.0),
     rubToUsdRate: 1,
     syriatelMerchantCode: String(data?.syriatel_merchant_code || ""),
     syriatelMerchantName: String(data?.syriatel_merchant_name || ""),
@@ -6196,49 +6197,50 @@ Deno.serve(async (req: Request) => {
       const prevCfg = await getAppSettings(supabase);
       const nowIso = new Date().toISOString();
 
-      await supabase.from("app_settings").upsert(
+      const nextSmsMarkup =
+        body?.smsMarkupPercent !== undefined && Number.isFinite(Number(body.smsMarkupPercent)) && Number(body.smsMarkupPercent) >= 0
+          ? Number(body.smsMarkupPercent)
+          : prevCfg.smsMarkupPercent;
+      const nextEsimMarkup =
+        body?.esimMarkupPercent !== undefined && Number.isFinite(Number(body.esimMarkupPercent)) && Number(body.esimMarkupPercent) >= 0
+          ? Number(body.esimMarkupPercent)
+          : prevCfg.esimMarkupPercent;
+      const nextUsdToSyp =
+        body?.usdToSypRate !== undefined && Number.isFinite(Number(body.usdToSypRate)) && Number(body.usdToSypRate) > 0
+          ? Number(body.usdToSypRate)
+          : prevCfg.usdToSypRate;
+      const nextUsdToTry =
+        body?.usdToTryRate !== undefined && Number.isFinite(Number(body.usdToTryRate)) && Number(body.usdToTryRate) > 0
+          ? Number(body.usdToTryRate)
+          : prevCfg.usdToTryRate;
+      const nextUsdToUsdt =
+        body?.usdToUsdtRate !== undefined && Number.isFinite(Number(body.usdToUsdtRate)) && Number(body.usdToUsdtRate) > 0
+          ? Number(body.usdToUsdtRate)
+          : prevCfg.usdToUsdtRate;
+      const nextRubToUsd =
+        body?.rubToUsdRate !== undefined && Number.isFinite(Number(body.rubToUsdRate)) && Number(body.rubToUsdRate) > 0
+          ? Number(body.rubToUsdRate)
+          : prevCfg.rubToUsdRate;
+
+      const { error: settingsUpsertErr } = await supabase.from("app_settings").upsert(
         {
           id: "global_config",
-          sms_markup_percent:
-            typeof body?.smsMarkupPercent === "number" && body.smsMarkupPercent >= 0
-              ? body.smsMarkupPercent
-              : prevCfg.smsMarkupPercent,
-          esim_markup_percent:
-            typeof body?.esimMarkupPercent === "number" && body.esimMarkupPercent >= 0
-              ? body.esimMarkupPercent
-              : prevCfg.esimMarkupPercent,
-          usd_to_syp_rate:
-            typeof body?.usdToSypRate === "number" && body.usdToSypRate > 0
-              ? body.usdToSypRate
-              : prevCfg.usdToSypRate,
-          usd_to_try_rate:
-            typeof body?.usdToTryRate === "number" && body.usdToTryRate > 0
-              ? body.usdToTryRate
-              : prevCfg.usdToTryRate,
-          rub_to_usd_rate:
-            typeof body?.rubToUsdRate === "number" && body.rubToUsdRate > 0
-              ? body.rubToUsdRate
-              : prevCfg.rubToUsdRate,
-          syriatel_merchant_code:
-            typeof body?.syriatelMerchantCode === "string"
-              ? body.syriatelMerchantCode.trim()
-              : prevCfg.syriatelMerchantCode,
-          syriatel_merchant_name:
-            typeof body?.syriatelMerchantName === "string"
-              ? body.syriatelMerchantName.trim()
-              : prevCfg.syriatelMerchantName,
-          shamcash_wallet_address:
-            typeof body?.shamcashWalletAddress === "string"
-              ? body.shamcashWalletAddress.trim()
-              : prevCfg.shamcashWalletAddress,
-          shamcash_account_holder:
-            typeof body?.shamcashAccountHolder === "string"
-              ? body.shamcashAccountHolder.trim()
-              : prevCfg.shamcashAccountHolder,
+          sms_markup_percent: nextSmsMarkup,
+          esim_markup_percent: nextEsimMarkup,
+          usd_to_syp_rate: nextUsdToSyp,
+          usd_to_try_rate: nextUsdToTry,
+          usd_to_usdt_rate: nextUsdToUsdt,
+          rub_to_usd_rate: nextRubToUsd,
           updated_at: nowIso,
         },
         { onConflict: "id" }
       );
+      if (settingsUpsertErr) {
+        return jsonResponse(
+          { error: `تعذر حفظ إعدادات التسعير في قاعدة البيانات: ${settingsUpsertErr.message}` },
+          500
+        );
+      }
 
       const persistGwAddr = async (
         code: string,
@@ -6377,6 +6379,7 @@ Deno.serve(async (req: Request) => {
           esimMarkupPercent: cfg.esimMarkupPercent,
           usdToSypRate: cfg.usdToSypRate,
           usdToTryRate: cfg.usdToTryRate,
+          usdToUsdtRate: cfg.usdToUsdtRate,
           rubToUsdRate: cfg.rubToUsdRate,
           syriatelMerchantCode: gwAddrMap.get("syriatel") ?? cfg.syriatelMerchantCode,
           syriatelMerchantName: cfg.syriatelMerchantName,
