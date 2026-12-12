@@ -516,7 +516,7 @@ html.light-theme .otp-cancel-ready span {
   animation: pulse-radar 2s infinite;
 }
 
-/* Rightward Moving Announcement Ticker */
+/* Rightward Moving Announcement Ticker (Arabic / RTL) */
 @keyframes marquee-right {
   0% {
     transform: translateX(-100%);
@@ -526,12 +526,26 @@ html.light-theme .otp-cancel-ready span {
   }
 }
 
+/* Leftward Moving Announcement Ticker (English & Turkish / LTR: moves from right to left) */
+@keyframes marquee-left {
+  0% {
+    transform: translateX(100vw);
+  }
+  100% {
+    transform: translateX(-100%);
+  }
+}
+
 .marquee-track {
   display: inline-flex;
   align-items: center;
   white-space: nowrap;
   will-change: transform;
   animation: marquee-right 22s linear infinite;
+}
+
+.marquee-track.marquee-ltr {
+  animation-name: marquee-left;
 }
 
 .marquee-track.marquee-slow {

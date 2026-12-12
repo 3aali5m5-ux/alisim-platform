@@ -2569,14 +2569,17 @@ export default function App() {
 
   return (
     <div className="app-shell-bg min-h-screen flex flex-col bg-[#06080E] text-slate-100 pb-20 lg:pb-10">
-      {/* Rightward Announcement Bar */}
+      {/* Directional Announcement Bar (AR: left→right, TR/EN: right→left) */}
       {cmsConfig.announcementEnabled && cmsConfig.announcementText && (
         <div
           className="marquee-wrapper overflow-hidden bg-gradient-to-l from-indigo-950/95 via-[#0B132B] to-cyan-950/95 border-b border-cyan-500/25 h-9 flex items-center relative"
           dir="ltr"
         >
           <div
-            className={`marquee-track ${speedClass} ${
+            key={getDirForLang(lang)}
+            className={`marquee-track ${
+              getDirForLang(lang) === 'ltr' ? 'marquee-ltr' : ''
+            } ${speedClass} ${
               cmsConfig.announcementPaused ? 'marquee-paused' : ''
             } gap-3 px-4 text-xs text-cyan-200 font-bold`}
             dir={getDirForLang(lang)}
