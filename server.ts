@@ -1679,23 +1679,27 @@ app.get('/api/manifest.webmanifest', async (req, res) => {
   }
   const v = logoHash.toString(36);
 
+  const apiPrefix = safeOrigin || '';
   const icon192 = hasCustomLogo
-    ? `/api/brand-icon.png?size=192&v=${v}`
-    : `${safeOrigin ? `${safeOrigin}${safeBase}` : '/'}pwa-192x192.png?v=3`;
+    ? `${apiPrefix}/api/brand-icon.png?size=192&v=${v}`
+    : `${safeOrigin ? `${safeOrigin}${safeBase}` : '/'}pwa-192x192.png?v=6`;
+  const iconMaskable192 = hasCustomLogo
+    ? `${apiPrefix}/api/brand-icon.png?size=192&maskable=1&v=${v}`
+    : `${safeOrigin ? `${safeOrigin}${safeBase}` : '/'}pwa-maskable-192x192.png?v=6`;
   const icon512 = hasCustomLogo
-    ? `/api/brand-icon.png?size=512&v=${v}`
-    : `${safeOrigin ? `${safeOrigin}${safeBase}` : '/'}pwa-512x512.png?v=3`;
-  const iconMaskable = hasCustomLogo
-    ? `/api/brand-icon.png?size=512&maskable=1&v=${v}`
-    : `${safeOrigin ? `${safeOrigin}${safeBase}` : '/'}pwa-maskable-512x512.png?v=3`;
+    ? `${apiPrefix}/api/brand-icon.png?size=512&v=${v}`
+    : `${safeOrigin ? `${safeOrigin}${safeBase}` : '/'}pwa-512x512.png?v=6`;
+  const iconMaskable512 = hasCustomLogo
+    ? `${apiPrefix}/api/brand-icon.png?size=512&maskable=1&v=${v}`
+    : `${safeOrigin ? `${safeOrigin}${safeBase}` : '/'}pwa-maskable-512x512.png?v=6`;
 
   const manifest = {
     id: startUrl,
     name: `${brand.platformName} — منصة الأرقام الافتراضية وشرائح eSIM`,
     short_name: brand.appShortName || brand.platformName || 'alisim',
     description: `منصة ${brand.platformName} الاحترافية لشرائح البيانات الإلكترونية eSIM وأرقام التفعيل الفورية SMS.`,
-    theme_color: '#06080E',
-    background_color: '#06080E',
+    theme_color: '#0A2458',
+    background_color: '#0A2458',
     display: 'standalone',
     orientation: 'portrait',
     dir: 'rtl',
@@ -1704,8 +1708,9 @@ app.get('/api/manifest.webmanifest', async (req, res) => {
     scope: scopeUrl,
     icons: [
       { src: icon192, sizes: '192x192', type: 'image/png', purpose: 'any' },
+      { src: iconMaskable192, sizes: '192x192', type: 'image/png', purpose: 'maskable' },
       { src: icon512, sizes: '512x512', type: 'image/png', purpose: 'any' },
-      { src: iconMaskable, sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+      { src: iconMaskable512, sizes: '512x512', type: 'image/png', purpose: 'maskable' },
     ],
   };
 

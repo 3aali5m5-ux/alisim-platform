@@ -1453,21 +1453,24 @@ Deno.serve(async (req: Request) => {
 
       const icon192 = hasCustomLogo
         ? `${selfApiBase}/brand-icon.png?size=192&v=${v}`
-        : `${startUrl}pwa-192x192.png?v=3`;
+        : `${startUrl}pwa-192x192.png?v=6`;
+      const iconMaskable192 = hasCustomLogo
+        ? `${selfApiBase}/brand-icon.png?size=192&maskable=1&v=${v}`
+        : `${startUrl}pwa-maskable-192x192.png?v=6`;
       const icon512 = hasCustomLogo
         ? `${selfApiBase}/brand-icon.png?size=512&v=${v}`
-        : `${startUrl}pwa-512x512.png?v=3`;
-      const iconMaskable = hasCustomLogo
+        : `${startUrl}pwa-512x512.png?v=6`;
+      const iconMaskable512 = hasCustomLogo
         ? `${selfApiBase}/brand-icon.png?size=512&maskable=1&v=${v}`
-        : `${startUrl}pwa-maskable-512x512.png?v=3`;
+        : `${startUrl}pwa-maskable-512x512.png?v=6`;
 
       const manifest = {
         id: startUrl,
         name: `${platformName} — منصة الأرقام الافتراضية وشرائح eSIM`,
         short_name: appShortName || platformName || "alisim",
         description: `منصة ${platformName} الاحترافية لشرائح البيانات الإلكترونية eSIM وأرقام التفعيل الفورية SMS.`,
-        theme_color: "#06080E",
-        background_color: "#06080E",
+        theme_color: "#0A2458",
+        background_color: "#0A2458",
         display: "standalone",
         orientation: "portrait",
         dir: "rtl",
@@ -1476,8 +1479,9 @@ Deno.serve(async (req: Request) => {
         scope: startUrl,
         icons: [
           { src: icon192, sizes: "192x192", type: "image/png", purpose: "any" },
+          { src: iconMaskable192, sizes: "192x192", type: "image/png", purpose: "maskable" },
           { src: icon512, sizes: "512x512", type: "image/png", purpose: "any" },
-          { src: iconMaskable, sizes: "512x512", type: "image/png", purpose: "maskable" },
+          { src: iconMaskable512, sizes: "512x512", type: "image/png", purpose: "maskable" },
         ],
       };
 

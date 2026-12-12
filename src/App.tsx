@@ -429,15 +429,15 @@ export default function App() {
         if (!isCustomLogo && siteName === 'alisim' && shortName === 'alisim') {
           const ch = new MessageChannel();
           worker.postMessage({ type: 'CLEAR_BRAND_MANIFEST' }, [ch.port2]);
-          if (manifestEl) manifestEl.href = './manifest.webmanifest?v=5';
+          if (manifestEl) manifestEl.href = './manifest.webmanifest?v=6';
           appleIcons.forEach((el) => {
-            el.href = './apple-touch-icon.png?v=5';
+            el.href = './apple-touch-icon.png?v=6';
           });
           return;
         }
 
         // Compute deterministic short version hash for cache busting
-        const sig = `${siteName}|${shortName}|${rawLogo.length}|${rawLogo.slice(0, 96)}|${rawLogo.slice(-48)}`;
+        const sig = `${siteName}|${shortName}|#0A2458|${rawLogo.length}|${rawLogo.slice(0, 96)}|${rawLogo.slice(-48)}`;
         let h = 2166136261;
         for (let i = 0; i < sig.length; i += 1) {
           h ^= sig.charCodeAt(i);
@@ -446,6 +446,7 @@ export default function App() {
         const versionHash = (h >>> 0).toString(36);
 
         let icon192Buffer: ArrayBuffer | null = null;
+        let iconMaskable192Buffer: ArrayBuffer | null = null;
         let icon512Buffer: ArrayBuffer | null = null;
         let iconMaskableBuffer: ArrayBuffer | null = null;
         let iconAppleBuffer: ArrayBuffer | null = null;
@@ -461,43 +462,54 @@ export default function App() {
             img.src = rawLogo;
           });
           if (!loadedImg || cancelled) return;
-          [icon192Buffer, icon512Buffer, iconMaskableBuffer, iconAppleBuffer] = await Promise.all([
-            renderExactPngBuffer(loadedImg, 192, 0),
-            renderExactPngBuffer(loadedImg, 512, 0),
-            renderExactPngBuffer(loadedImg, 512, 0.13, '#06080E'),
-            renderExactPngBuffer(loadedImg, 180, 0.06, '#06080E'),
-          ]);
+          [icon192Buffer, iconMaskable192Buffer, icon512Buffer, iconMaskableBuffer, iconAppleBuffer] =
+            await Promise.all([
+              renderExactPngBuffer(loadedImg, 192, 0, '#0A2458'),
+              renderExactPngBuffer(loadedImg, 192, 0.1, '#0A2458'),
+              renderExactPngBuffer(loadedImg, 512, 0, '#0A2458'),
+              renderExactPngBuffer(loadedImg, 512, 0.1, '#0A2458'),
+              renderExactPngBuffer(loadedImg, 180, 0.05, '#0A2458'),
+            ]);
           if (!icon192Buffer || !icon512Buffer || cancelled) return;
         }
 
+        const scopeBaseUrl = reg.scope || new URL('./', window.location.href).href;
+        const absUrl = (relPath: string) => new URL(relPath, scopeBaseUrl).href;
+
         const manifestObj = {
-          id: './',
+          id: scopeBaseUrl,
           name: `${siteName} — منصة الأرقام الافتراضية وشرائح eSIM`,
           short_name: shortName || 'alisim',
           description: `منصة ${siteName} الاحترافية لشرائح البيانات الإلكترونية eSIM وأرقام التفعيل الفورية SMS مع شحن سريع عبر شام كاش وباينانس وسيرياتيل كاش.`,
-          theme_color: '#06080E',
-          background_color: '#06080E',
+          theme_color: '#0A2458',
+          background_color: '#0A2458',
           display: 'standalone',
           orientation: 'portrait',
           dir: 'rtl',
           lang: 'ar',
-          start_url: './',
-          scope: './',
+          start_url: scopeBaseUrl,
+          scope: scopeBaseUrl,
           icons: [
             {
-              src: `./pwa-192x192.png?v=${versionHash}`,
+              src: absUrl(`./pwa-192x192.png?v=${versionHash}`),
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: `./pwa-512x512.png?v=${versionHash}`,
+              src: absUrl(`./pwa-maskable-192x192.png?v=${versionHash}`),
+              sizes: '192x192',
+              type: 'image/png',
+              purpose: 'maskable',
+            },
+            {
+              src: absUrl(`./pwa-512x512.png?v=${versionHash}`),
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: `./pwa-maskable-512x512.png?v=${versionHash}`,
+              src: absUrl(`./pwa-maskable-512x512.png?v=${versionHash}`),
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -518,6 +530,7 @@ export default function App() {
               versionHash,
               manifestJson: JSON.stringify(manifestObj),
               icon192Buffer,
+              iconMaskable192Buffer,
               icon512Buffer,
               iconMaskableBuffer,
               iconAppleBuffer,
