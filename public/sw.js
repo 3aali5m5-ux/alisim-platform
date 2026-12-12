@@ -1,16 +1,35 @@
-const CACHE_NAME = 'alisms-pwa-v8';
+const CACHE_NAME = 'alisms-pwa-v9';
+const DYNAMIC_BRAND_CACHE = 'alisms-dynamic-brand-v1';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
-  './manifest.webmanifest?v=4',
+  './manifest.webmanifest?v=5',
   './icon.svg',
-  './pwa-192x192.png?v=4',
-  './pwa-512x512.png?v=4',
-  './pwa-maskable-512x512.png?v=4',
-  './apple-touch-icon.png?v=4',
-  './favicon.png?v=4',
+  './pwa-192x192.png?v=5',
+  './pwa-512x512.png?v=5',
+  './pwa-maskable-512x512.png?v=5',
+  './apple-touch-icon.png?v=5',
+  './favicon.png?v=5',
   './notification-badge.png?v=3',
 ];
+
+const DYNAMIC_BRAND_FILES = [
+  'manifest.webmanifest',
+  'pwa-192x192.png',
+  'pwa-512x512.png',
+  'pwa-maskable-512x512.png',
+  'apple-touch-icon.png',
+];
+
+function getDynamicBrandKey(url) {
+  if (url.origin !== self.location.origin) return null;
+  for (const file of DYNAMIC_BRAND_FILES) {
+    if (url.pathname.endsWith('/' + file)) {
+      return new URL('./' + file, self.registration.scope).href;
+    }
+  }
+  return null;
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -30,7 +49,7 @@ self.addEventListener('activate', (event) => {
     caches.keys().then((keys) =>
       Promise.all(
         keys
-          .filter((key) => key !== CACHE_NAME)
+          .filter((key) => key !== CACHE_NAME && key !== DYNAMIC_BRAND_CACHE)
           .map((key) => caches.delete(key))
       )
     )
@@ -47,6 +66,22 @@ self.addEventListener('fetch', (event) => {
   ) {
     return;
   }
+
+  const brandKey = getDynamicBrandKey(url);
+  if (brandKey) {
+    event.respondWith(
+      caches.open(DYNAMIC_BRAND_CACHE).then((cache) =>
+        cache.match(brandKey).then((dynamicRes) => {
+          if (dynamicRes) return dynamicRes;
+          return fetch(event.request).catch(() =>
+            caches.match(event.request).then((cached) => cached || caches.match('./index.html'))
+          );
+        })
+      )
+    );
+    return;
+  }
+
   event.respondWith(
     fetch(event.request).catch(() =>
       caches.match(event.request).then((cached) => cached || caches.match('./index.html'))
@@ -54,7 +89,7 @@ self.addEventListener('fetch', (event) => {
   );
 });
 
-let customPlatformIcon = './pwa-192x192.png?v=4';
+let customPlatformIcon = './pwa-192x192.png?v=5';
 const recentShownTags = new Map();
 
 function shouldSkipDuplicateTag(tag) {
@@ -147,11 +182,70 @@ self.addEventListener('push', (event) => {
   event.waitUntil(showDeduplicatedNotification(String(payload.title || 'alisim'), payload));
 });
 
-// Client-triggered OS notification via Service Worker (for reliable PWA alerts)
+// Client-triggered OS notification & dynamic brand manifest sync via Service Worker
 self.addEventListener('message', (event) => {
   const data = event.data;
   if (data && data.type === 'SET_PLATFORM_ICON' && data.icon) {
     customPlatformIcon = String(data.icon);
+    return;
+  }
+  if (data && data.type === 'CLEAR_BRAND_MANIFEST') {
+    event.waitUntil(
+      caches.delete(DYNAMIC_BRAND_CACHE).then(() => {
+        if (event.ports && event.ports[0]) {
+          event.ports[0].postMessage({ ok: true, cleared: true });
+        }
+      })
+    );
+    return;
+  }
+  if (data && data.type === 'SYNC_BRAND_MANIFEST' && data.manifestJson) {
+    event.waitUntil(
+      caches
+        .open(DYNAMIC_BRAND_CACHE)
+        .then(async (cache) => {
+          const scopeUrl = self.registration.scope;
+          const putPng = async (file, buf) => {
+            if (!buf) return;
+            const key = new URL('./' + file, scopeUrl).href;
+            await cache.put(
+              key,
+              new Response(buf, {
+                status: 200,
+                headers: {
+                  'Content-Type': 'image/png',
+                  'Cache-Control': 'no-cache, max-age=0',
+                },
+              })
+            );
+          };
+          await Promise.all([
+            putPng('pwa-192x192.png', data.icon192Buffer),
+            putPng('pwa-512x512.png', data.icon512Buffer),
+            putPng('pwa-maskable-512x512.png', data.iconMaskableBuffer),
+            putPng('apple-touch-icon.png', data.iconAppleBuffer),
+            cache.put(
+              new URL('./manifest.webmanifest', scopeUrl).href,
+              new Response(String(data.manifestJson), {
+                status: 200,
+                headers: {
+                  'Content-Type': 'application/manifest+json; charset=utf-8',
+                  'Cache-Control': 'no-cache, max-age=0',
+                },
+              })
+            ),
+          ]);
+          customPlatformIcon = './pwa-192x192.png?v=' + encodeURIComponent(String(data.versionHash || 'live'));
+          if (event.ports && event.ports[0]) {
+            event.ports[0].postMessage({ ok: true, versionHash: data.versionHash || 'live' });
+          }
+        })
+        .catch(() => {
+          if (event.ports && event.ports[0]) {
+            event.ports[0].postMessage({ ok: false });
+          }
+        })
+    );
     return;
   }
   if (data && data.type === 'SHOW_PUSH_NOTIFICATION') {

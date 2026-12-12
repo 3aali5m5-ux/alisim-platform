@@ -29,7 +29,7 @@ import {
   CatalogPagination,
 } from './LoadingVisuals';
 
-const ESIM_PAGE_SIZE = 8;
+const ESIM_PAGE_SIZE = 10;
 
 interface ESimWorkspaceProps {
   lang?: AppLanguage;
@@ -712,8 +712,8 @@ export const ESimWorkspace: React.FC<ESimWorkspaceProps> = ({
               </div>
             )}
 
-            {/* Plans Cards Grid (Fixed min-height so switching numbered tabs stays visually balanced) */}
-            <div className="min-h-[520px] flex flex-col justify-between">
+            {/* Plans Cards Grid */}
+            <div className="min-h-[400px] flex flex-col justify-between">
               {loadingESim ? (
                 <div className="space-y-3">
                   <div className="scan-surface-sheen p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/25 space-y-2.5">
@@ -731,10 +731,10 @@ export const ESimWorkspace: React.FC<ESimWorkspaceProps> = ({
                     />
                     <IndeterminateScanBar tone="cyan" />
                   </div>
-                  <ESimPlansSkeleton cards={6} />
+                  <ESimPlansSkeleton cards={8} />
                 </div>
               ) : filteredPlans.length === 0 ? (
-                <div className="py-16 text-center space-y-2 rounded-xl bg-[#070A12]/60 border border-white/10">
+                <div className="py-12 text-center space-y-2 rounded-xl bg-[#070A12]/60 border border-white/10">
                   <Globe2 className="w-8 h-8 text-slate-500 mx-auto" />
                   <p className="text-xs font-bold text-slate-300">
                     {lang === 'tr'
@@ -745,88 +745,86 @@ export const ESimWorkspace: React.FC<ESimWorkspaceProps> = ({
                   </p>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 content-start">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1 content-start">
                   {paginatedPlans.map((plan) => {
                     const isBuying = buyingPlanId === plan.id;
+                    const regionText =
+                      plan.region === 'global'
+                        ? c.globalLabel(plan.countriesCount)
+                        : plan.region === 'regional'
+                        ? c.regionalLabel(plan.countriesCount)
+                        : c.localLabel;
                     return (
                       <div
                         key={plan.id}
-                        className="cyber-card-3d p-4 rounded-xl bg-[#090D18]/90 border border-white/10 flex flex-col justify-between gap-4"
+                        className="group relative rounded-xl p-3 bg-[#090D18]/90 hover:bg-[#0D1324] border border-white/10 hover:border-cyan-400/45 transition-all duration-200 flex flex-col justify-between gap-2.5"
                       >
-                    <div>
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-center gap-3 min-w-0">
-                          <CountryFlagSvg
-                            iso2={plan.iso2}
-                            iconUrl={plan.iconUrl}
-                            className="w-10 h-7 rounded-[4px] shadow-xs"
-                          />
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <h3 className="text-sm font-extrabold text-white truncate">
-                                {getPlanCountryName(plan)}
-                              </h3>
-                              {plan.isCustomAdminPlan && (
-                                <span className="text-[10px] font-bold text-amber-300">
-                                  {c.specialOffer}
+                        {/* Top Row: Identity + Key Data/Validity Specs */}
+                        <div className="flex items-start justify-between gap-2.5">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <CountryFlagSvg
+                              iso2={plan.iso2}
+                              iconUrl={plan.iconUrl}
+                              className="w-8 h-6 rounded-[4px] shadow-xs shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <h3 className="text-[13px] font-extrabold text-white truncate leading-tight">
+                                  {getPlanCountryName(plan)}
+                                </h3>
+                                {plan.isCustomAdminPlan && (
+                                  <span className="text-[10px] font-bold text-amber-300 shrink-0">
+                                    {c.specialOffer}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1 text-[11px] text-slate-400 mt-0.5 truncate">
+                                <span className="truncate">{regionText}</span>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-mono text-cyan-300/90 inline-flex items-center gap-0.5 shrink-0">
+                                  <Wifi className="w-3 h-3 text-cyan-400" />
+                                  {plan.networkType || '5G/LTE'}
                                 </span>
-                              )}
-                            </div>
-                            <div className="flex items-center gap-1.5 text-xs text-slate-400 mt-0.5 truncate">
-                              <span className="font-mono">{plan.nameEn}</span>
-                              <span aria-hidden="true">·</span>
-                              <span>
-                                {plan.region === 'global'
-                                  ? c.globalLabel(plan.countriesCount)
-                                  : plan.region === 'regional'
-                                  ? c.regionalLabel(plan.countriesCount)
-                                  : c.localLabel}
-                              </span>
+                                <span aria-hidden="true" className="hidden sm:inline">·</span>
+                                <span className="text-emerald-400/90 shrink-0 hidden sm:inline">
+                                  Hotspot
+                                </span>
+                              </div>
                             </div>
                           </div>
-                        </div>
 
-                        <span className="text-[11px] font-mono font-bold text-cyan-300 flex items-center gap-1 shrink-0">
-                          <Wifi className="w-3.5 h-3.5 text-cyan-400" />
-                          <span>{plan.networkType || '5G/LTE'}</span>
-                        </span>
-                      </div>
-
-                      <div className="mt-4 pt-3 border-t border-white/10 grid grid-cols-3 gap-2 text-center">
-                        <div>
-                          <div className="text-[11px] text-slate-400">{c.dataVolume}</div>
-                          <div className="text-xs font-extrabold text-white mt-0.5">
-                            {formatDataLabel(plan.dataLabelAr)}
+                          <div className="text-end shrink-0">
+                            <div className="text-sm font-black text-white font-mono tabular-nums leading-tight">
+                              {formatDataLabel(plan.dataLabelAr)}
+                            </div>
+                            <div className="text-[11px] font-bold text-cyan-300/90 font-mono tabular-nums mt-0.5">
+                              {plan.validityDays} {c.daysUnit}
+                            </div>
                           </div>
                         </div>
-                        <div>
-                          <div className="text-[11px] text-slate-400">{c.validityPeriod}</div>
-                          <div className="text-xs font-extrabold text-white mt-0.5 font-mono tabular-nums">
-                            {plan.validityDays} {c.daysUnit}
-                          </div>
-                        </div>
-                        <div>
-                          <div className="text-[11px] text-slate-400">{c.hotspot}</div>
-                          <div className="text-xs font-bold text-emerald-400 mt-0.5">
-                            {c.supported}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
 
-                    <div className="flex items-center justify-between pt-3 border-t border-white/10">
-                      <div className="text-base font-black font-mono tabular-nums text-cyan-300">
-                        {formatPrice(plan.finalPriceUsd)}
-                      </div>
+                        {/* Bottom Action Row: Price + Compact Buy CTA */}
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.08]">
+                          <div className="min-w-0">
+                            <div className="text-[15px] font-black font-mono tabular-nums text-cyan-300 leading-none">
+                              {formatPrice(plan.finalPriceUsd)}
+                            </div>
+                            <div
+                              className="text-[10px] text-slate-500 font-mono truncate mt-0.5"
+                              dir="ltr"
+                            >
+                              {plan.nameEn}
+                            </div>
+                          </div>
 
-                      <button
-                        onClick={() => handlePurchasePlan(plan)}
-                        disabled={isBuying}
-                        className="px-4 py-2.5 rounded-xl bg-gradient-to-l from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 disabled:opacity-50 text-white text-xs font-extrabold transition-all whitespace-nowrap shrink-0 cursor-pointer min-h-[40px] btn-solid-white"
-                      >
-                        {isBuying ? c.issuing : c.buyActivate}
-                      </button>
-                    </div>
+                          <button
+                            onClick={() => handlePurchasePlan(plan)}
+                            disabled={isBuying}
+                            className="px-3.5 py-1.5 rounded-lg bg-gradient-to-l from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 disabled:opacity-50 text-white text-xs font-extrabold transition-all whitespace-nowrap shrink-0 cursor-pointer min-h-[36px] btn-solid-white"
+                          >
+                            {isBuying ? c.issuing : c.buyActivate}
+                          </button>
+                        </div>
                       </div>
                     );
                   })}

@@ -364,9 +364,188 @@ export default function App() {
       }
     }
 
-    // Keep the static same-origin <link rel="manifest" href="./manifest.webmanifest" /> intact!
-    // Swapping manifest href at runtime to a cross-origin URL or mismatched icon dimensions
-    // prevents Chrome/Android from firing beforeinstallprompt and breaks PWA installation.
+    // Dynamically sync Admin-uploaded logo & app name into same-origin Service Worker cache
+    // so both newly installed and already-installed PWAs update their Home Screen icon safely
+    // while keeping <link rel="manifest"> 100% same-origin with exact PNG dimensions.
+    let cancelled = false;
+    const isCustomLogo =
+      rawLogo.startsWith('data:image/') ||
+      rawLogo.startsWith('https://') ||
+      rawLogo.startsWith('http://');
+    const shortName = (cmsConfig.appShortName || siteName || 'alisim').trim().slice(0, 16);
+
+    const renderExactPngBuffer = (
+      img: HTMLImageElement,
+      size: number,
+      padRatio = 0,
+      bgColor?: string
+    ): Promise<ArrayBuffer | null> =>
+      new Promise((resolve) => {
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = size;
+          canvas.height = size;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return resolve(null);
+          if (bgColor) {
+            ctx.fillStyle = bgColor;
+            ctx.fillRect(0, 0, size, size);
+          } else {
+            ctx.clearRect(0, 0, size, size);
+          }
+          const inner = Math.round(size * (1 - padRatio * 2));
+          const natW = img.naturalWidth || size;
+          const natH = img.naturalHeight || size;
+          const scale = Math.min(inner / natW, inner / natH);
+          const dw = Math.max(1, Math.round(natW * scale));
+          const dh = Math.max(1, Math.round(natH * scale));
+          const dx = Math.round((size - dw) / 2);
+          const dy = Math.round((size - dh) / 2);
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
+          ctx.drawImage(img, dx, dy, dw, dh);
+          canvas.toBlob(
+            (blob) => {
+              if (!blob) return resolve(null);
+              blob.arrayBuffer().then(resolve).catch(() => resolve(null));
+            },
+            'image/png'
+          );
+        } catch {
+          resolve(null);
+        }
+      });
+
+    const syncPwaManifestWithSw = async () => {
+      if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+      try {
+        const reg = await navigator.serviceWorker.ready;
+        const worker = navigator.serviceWorker.controller || reg.active;
+        if (!worker || cancelled) return;
+
+        const manifestEl = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
+        const appleIcons = document.querySelectorAll<HTMLLinkElement>('link[rel="apple-touch-icon"]');
+
+        if (!isCustomLogo && siteName === 'alisim' && shortName === 'alisim') {
+          const ch = new MessageChannel();
+          worker.postMessage({ type: 'CLEAR_BRAND_MANIFEST' }, [ch.port2]);
+          if (manifestEl) manifestEl.href = './manifest.webmanifest?v=5';
+          appleIcons.forEach((el) => {
+            el.href = './apple-touch-icon.png?v=5';
+          });
+          return;
+        }
+
+        // Compute deterministic short version hash for cache busting
+        const sig = `${siteName}|${shortName}|${rawLogo.length}|${rawLogo.slice(0, 96)}|${rawLogo.slice(-48)}`;
+        let h = 2166136261;
+        for (let i = 0; i < sig.length; i += 1) {
+          h ^= sig.charCodeAt(i);
+          h = Math.imul(h, 16777619);
+        }
+        const versionHash = (h >>> 0).toString(36);
+
+        let icon192Buffer: ArrayBuffer | null = null;
+        let icon512Buffer: ArrayBuffer | null = null;
+        let iconMaskableBuffer: ArrayBuffer | null = null;
+        let iconAppleBuffer: ArrayBuffer | null = null;
+
+        if (isCustomLogo) {
+          const loadedImg = await new Promise<HTMLImageElement | null>((resolve) => {
+            const img = new Image();
+            if (!rawLogo.startsWith('data:')) {
+              img.crossOrigin = 'anonymous';
+            }
+            img.onload = () => resolve(img);
+            img.onerror = () => resolve(null);
+            img.src = rawLogo;
+          });
+          if (!loadedImg || cancelled) return;
+          [icon192Buffer, icon512Buffer, iconMaskableBuffer, iconAppleBuffer] = await Promise.all([
+            renderExactPngBuffer(loadedImg, 192, 0),
+            renderExactPngBuffer(loadedImg, 512, 0),
+            renderExactPngBuffer(loadedImg, 512, 0.13, '#06080E'),
+            renderExactPngBuffer(loadedImg, 180, 0.06, '#06080E'),
+          ]);
+          if (!icon192Buffer || !icon512Buffer || cancelled) return;
+        }
+
+        const manifestObj = {
+          id: './',
+          name: `${siteName} — منصة الأرقام الافتراضية وشرائح eSIM`,
+          short_name: shortName || 'alisim',
+          description: `منصة ${siteName} الاحترافية لشرائح البيانات الإلكترونية eSIM وأرقام التفعيل الفورية SMS مع شحن سريع عبر شام كاش وباينانس وسيرياتيل كاش.`,
+          theme_color: '#06080E',
+          background_color: '#06080E',
+          display: 'standalone',
+          orientation: 'portrait',
+          dir: 'rtl',
+          lang: 'ar',
+          start_url: './',
+          scope: './',
+          icons: [
+            {
+              src: `./pwa-192x192.png?v=${versionHash}`,
+              sizes: '192x192',
+              type: 'image/png',
+              purpose: 'any',
+            },
+            {
+              src: `./pwa-512x512.png?v=${versionHash}`,
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'any',
+            },
+            {
+              src: `./pwa-maskable-512x512.png?v=${versionHash}`,
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'maskable',
+            },
+          ],
+        };
+
+        const synced = await new Promise<boolean>((resolve) => {
+          const ch = new MessageChannel();
+          const timer = window.setTimeout(() => resolve(false), 3000);
+          ch.port1.onmessage = (ev) => {
+            window.clearTimeout(timer);
+            resolve(Boolean(ev.data && ev.data.ok));
+          };
+          worker.postMessage(
+            {
+              type: 'SYNC_BRAND_MANIFEST',
+              versionHash,
+              manifestJson: JSON.stringify(manifestObj),
+              icon192Buffer,
+              icon512Buffer,
+              iconMaskableBuffer,
+              iconAppleBuffer,
+            },
+            [ch.port2]
+          );
+        });
+
+        if (synced && !cancelled && navigator.serviceWorker.controller) {
+          if (manifestEl) {
+            manifestEl.href = `./manifest.webmanifest?v=${versionHash}`;
+          }
+          if (iconAppleBuffer) {
+            appleIcons.forEach((el) => {
+              el.href = `./apple-touch-icon.png?v=${versionHash}`;
+            });
+          }
+        }
+      } catch {
+        // Keep static same-origin manifest intact as fallback
+      }
+    };
+
+    void syncPwaManifestWithSw();
+
+    return () => {
+      cancelled = true;
+    };
   }, [cmsConfig.platformName, cmsConfig.appShortName, cmsConfig.siteLogoUrl]);
 
   // Ensure non-staff never stays on Admin/Moderator section

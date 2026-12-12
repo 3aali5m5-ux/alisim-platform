@@ -426,51 +426,40 @@ export const SmsServicesSkeleton: React.FC<{ rows?: number }> = ({ rows = 8 }) =
   </div>
 );
 
-export const ESimPlansSkeleton: React.FC<{ cards?: number }> = ({ cards = 6 }) => (
+export const ESimPlansSkeleton: React.FC<{ cards?: number }> = ({ cards = 8 }) => (
   <div
-    className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2"
+    className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1"
     aria-busy="true"
     aria-label="Loading eSIM plans"
   >
     {Array.from({ length: cards }).map((_, idx) => (
       <div
         key={idx}
-        className="p-4 rounded-xl bg-[#090D18]/90 border border-white/10 flex flex-col justify-between gap-4 min-h-[214px]"
+        className="p-3 rounded-xl bg-[#090D18]/90 border border-white/10 flex flex-col justify-between gap-2.5 min-h-[112px]"
       >
-        <div>
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center gap-3 min-w-0 flex-1">
-              <div className="w-10 h-7 rounded-[4px] skeleton-shimmer shrink-0" />
-              <div className="min-w-0 flex-1 space-y-2">
-                <div
-                  className="h-4 rounded-md skeleton-shimmer"
-                  style={{ width: `${45 + ((idx * 13) % 30)}%` }}
-                />
-                <div className="w-28 h-3 rounded-md skeleton-shimmer" />
-              </div>
+        <div className="flex items-start justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <div className="w-8 h-6 rounded-[4px] skeleton-shimmer shrink-0" />
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <div
+                className="h-3.5 rounded-md skeleton-shimmer"
+                style={{ width: `${45 + ((idx * 13) % 30)}%` }}
+              />
+              <div className="w-28 h-2.5 rounded-md skeleton-shimmer" />
             </div>
-            <div className="w-14 h-4 rounded-md skeleton-shimmer shrink-0" />
           </div>
-
-          <div className="mt-4 pt-3 border-t border-white/10 grid grid-cols-3 gap-2">
-            <div className="flex flex-col items-center gap-1.5">
-              <div className="w-12 h-2.5 rounded skeleton-shimmer" />
-              <div className="w-14 h-3.5 rounded skeleton-shimmer" />
-            </div>
-            <div className="flex flex-col items-center gap-1.5">
-              <div className="w-12 h-2.5 rounded skeleton-shimmer" />
-              <div className="w-10 h-3.5 rounded skeleton-shimmer" />
-            </div>
-            <div className="flex flex-col items-center gap-1.5">
-              <div className="w-12 h-2.5 rounded skeleton-shimmer" />
-              <div className="w-12 h-3.5 rounded skeleton-shimmer" />
-            </div>
+          <div className="flex flex-col items-end gap-1 shrink-0">
+            <div className="w-12 h-3.5 rounded-md skeleton-shimmer" />
+            <div className="w-10 h-2.5 rounded-md skeleton-shimmer" />
           </div>
         </div>
 
-        <div className="flex items-center justify-between pt-3 border-t border-white/10">
-          <div className="w-20 h-5 rounded-md skeleton-shimmer" />
-          <div className="w-32 h-10 rounded-xl skeleton-shimmer" />
+        <div className="flex items-center justify-between pt-2 border-t border-white/[0.08]">
+          <div className="space-y-1">
+            <div className="w-16 h-4 rounded-md skeleton-shimmer" />
+            <div className="w-24 h-2.5 rounded-md skeleton-shimmer" />
+          </div>
+          <div className="w-28 h-9 rounded-lg skeleton-shimmer" />
         </div>
       </div>
     ))}
