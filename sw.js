@@ -1,21 +1,23 @@
-const CACHE_NAME = 'alisms-pwa-v9';
-const DYNAMIC_BRAND_CACHE = 'alisms-dynamic-brand-v1';
+const CACHE_NAME = 'alisms-pwa-v10';
+const DYNAMIC_BRAND_CACHE = 'alisms-dynamic-brand-v2';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
-  './manifest.webmanifest?v=5',
+  './manifest.webmanifest?v=6',
   './icon.svg',
-  './pwa-192x192.png?v=5',
-  './pwa-512x512.png?v=5',
-  './pwa-maskable-512x512.png?v=5',
-  './apple-touch-icon.png?v=5',
-  './favicon.png?v=5',
+  './pwa-192x192.png?v=6',
+  './pwa-maskable-192x192.png?v=6',
+  './pwa-512x512.png?v=6',
+  './pwa-maskable-512x512.png?v=6',
+  './apple-touch-icon.png?v=6',
+  './favicon.png?v=6',
   './notification-badge.png?v=3',
 ];
 
 const DYNAMIC_BRAND_FILES = [
   'manifest.webmanifest',
   'pwa-192x192.png',
+  'pwa-maskable-192x192.png',
   'pwa-512x512.png',
   'pwa-maskable-512x512.png',
   'apple-touch-icon.png',
@@ -89,7 +91,7 @@ self.addEventListener('fetch', (event) => {
   );
 });
 
-let customPlatformIcon = './pwa-192x192.png?v=5';
+let customPlatformIcon = './pwa-192x192.png?v=6';
 const recentShownTags = new Map();
 
 function shouldSkipDuplicateTag(tag) {
@@ -221,6 +223,7 @@ self.addEventListener('message', (event) => {
           };
           await Promise.all([
             putPng('pwa-192x192.png', data.icon192Buffer),
+            putPng('pwa-maskable-192x192.png', data.iconMaskable192Buffer),
             putPng('pwa-512x512.png', data.icon512Buffer),
             putPng('pwa-maskable-512x512.png', data.iconMaskableBuffer),
             putPng('apple-touch-icon.png', data.iconAppleBuffer),
