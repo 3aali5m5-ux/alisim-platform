@@ -5867,6 +5867,36 @@ app.post('/api/topups', async (req, res) => {
     return res.status(400).json({ error: 'بيانات طلب الشحن غير مكتملة.' });
   }
 
+  // Enforce configured gateway minimum top-up amount from Supabase
+  try {
+    const cleanGwLookup = String(gatewayId).trim();
+    const gwRows = /^[A-Za-z0-9._-]{1,80}$/.test(cleanGwLookup)
+      ? await supabaseSelect<any>(
+          'payment_gateways',
+          `?or=(id.eq.${encodeURIComponent(cleanGwLookup)},code.eq.${encodeURIComponent(cleanGwLookup.toLowerCase())})&select=id,code,name_ar,currency,min_topup_amount&limit=1`
+        )
+      : [];
+    const matchedGw = gwRows[0] || null;
+    if (matchedGw) {
+      const baseMin = Math.max(0.1, Number(matchedGw.min_topup_amount || 1));
+      const gwCur = String(matchedGw.currency || 'USD').toUpperCase();
+      let requiredMin = baseMin;
+      if (normCurrency === 'SYP' && gwCur !== 'SYP') {
+        requiredMin = Math.max(1000, Math.round(baseMin * sypRate));
+      } else if (normCurrency !== 'SYP' && gwCur === 'SYP') {
+        requiredMin = Math.max(0.1, Number((baseMin / sypRate).toFixed(2)));
+      }
+      if (numAmount < requiredMin * 0.999) {
+        const unitLabel = normCurrency === 'SYP' ? 'ل.س' : normCurrency;
+        return res.status(400).json({
+          error: `الحد الأدنى للشحن عبر ${String(matchedGw.name_ar || gatewayNameAr || gatewayId)} هو ${requiredMin.toLocaleString('en-US')} ${unitLabel}.`,
+        });
+      }
+    }
+  } catch {
+    // Allow fallback if gateway lookup temporarily unavailable
+  }
+
   // Global cross-account duplicate Reference ID guard (check both server registry and live Supabase DB!)
   const existingDbRef = await supabaseSelect<any>(
     'topup_requests',
@@ -9504,10 +9534,15 @@ app.post('/api/payments/direct-verify', async (req, res) => {
       : gateway === 'usdt_trc20'
       ? serverConfig.binanceUsdtTrc20
       : serverConfig.binanceUsdtBep20);
-  const minTopUp = Math.max(0.5, Number(gwRow?.min_topup_amount || 1));
+  const minTopUp = Math.max(0.1, Number(gwRow?.min_topup_amount || 1));
 
   if (!walletAddress) {
     return res.status(400).json({ error: 'عنوان محفظة الاستلام غير مضبوط لهذه البوابة في لوحة الإدارة.' });
+  }
+  if (Number.isFinite(requestedAmount) && requestedAmount > 0 && requestedAmount < minTopUp * 0.999) {
+    return res.status(400).json({
+      error: `الحد الأدنى للشحن عبر هذه الطريقة هو ${minTopUp} ${String(gwRow?.currency || 'USDT')}.`,
+    });
   }
 
   const lookbackMs = Date.now() - 48 * 3600_000;
@@ -10253,16 +10288,19 @@ app.post('/api/supabase/sync', requireAdmin, async (req, res) => {
         return {
           id: cleanId,
           code: g.code,
-          name_ar: g.nameAr,
+          name_ar: String(g.nameAr || g.code || '').trim().slice(0, 120),
           account_address: cleanAddr,
-          account_holder: String(g.accountHolder || ''),
+          account_holder: String(g.accountHolder || '').trim().slice(0, 120),
           qr_code_text:
             code === 'binance'
               ? cleanAddr
                 ? `BINANCEPAY:${cleanAddr}`
                 : ''
               : String(g.qrCodeText || '').trim() || cleanAddr,
-          min_topup_amount: Number(g.minTopUpAmount) || 1,
+          min_topup_amount:
+            Number.isFinite(Number(g.minTopUpAmount)) && Number(g.minTopUpAmount) > 0
+              ? Number(g.minTopUpAmount)
+              : 1,
           currency: g.currency || 'USD',
           is_enabled: Boolean(g.isEnabled),
           instructions_ar: g.instructionsAr || '',

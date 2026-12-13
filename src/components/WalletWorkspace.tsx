@@ -417,10 +417,16 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
 
     const cleanRef = directRefInput.trim();
     const numAmount = Number(directAmountInput);
-    if (!Number.isFinite(numAmount) || numAmount < 0.5 || numAmount > 25000) {
+    const directMinAmount = Math.max(0.1, Number(selectedGateway.minTopUpAmount || 1));
+    if (!Number.isFinite(numAmount) || numAmount < directMinAmount || numAmount > 25000) {
       setDirectFeedback({
         type: 'error',
-        text: 'يرجى إدخال مبلغ صحيح بالدولار (بين 0.50 و 25,000 USDT).',
+        text:
+          lang === 'tr'
+            ? `Minimum yükleme tutarı ${directMinAmount.toLocaleString('en-US')} ${selectedGateway.currency} (maksimum 25,000).`
+            : lang === 'en'
+            ? `Minimum top-up amount is ${directMinAmount.toLocaleString('en-US')} ${selectedGateway.currency} (max 25,000).`
+            : `الحد الأدنى للشحن عبر هذه الطريقة هو ${directMinAmount.toLocaleString('en-US')} ${selectedGateway.currency} (والحد الأقصى 25,000).`,
       });
       return;
     }
@@ -710,7 +716,7 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
 
   const activeMinAmount = useMemo(() => {
     if (!selectedGateway) return 1;
-    const baseMin = Number(selectedGateway.minTopUpAmount || 1);
+    const baseMin = Math.max(0.1, Number(selectedGateway.minTopUpAmount || 1));
     if (isShamCashGateway && shamCashCurrency === 'SYP') {
       const rate = rates.usdToSypRate || 14800;
       const baseUsd = selectedGateway.currency === 'SYP' ? baseMin / rate : baseMin;
@@ -718,7 +724,7 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
     }
     if (isShamCashGateway && shamCashCurrency === 'USD' && selectedGateway.currency === 'SYP') {
       const rate = rates.usdToSypRate || 14800;
-      return Math.max(1, Number((baseMin / rate).toFixed(2)));
+      return Math.max(0.1, Number((baseMin / rate).toFixed(2)));
     }
     return baseMin;
   }, [selectedGateway, isShamCashGateway, shamCashCurrency, rates.usdToSypRate]);
@@ -1167,6 +1173,15 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
                       </div>
                     </div>
 
+                    {selectedGateway.accountHolder && selectedGateway.accountHolder.trim() && (
+                      <div className="text-xs text-slate-300">
+                        <span className="text-slate-400">{t(lang, 'account_holder')}: </span>
+                        <span className="font-extrabold text-white">
+                          {translateCms(selectedGateway.accountHolder.trim())}
+                        </span>
+                      </div>
+                    )}
+
                     <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-200 leading-relaxed">
                       {selectedGateway.code === 'binance'
                         ? 'حوّل أي مبلغ تريده عبر Binance Pay إلى المعرّف أعلاه، ثم أدخل المبلغ ورمز العملية (Order ID) بالأسفل للتحقق والتأكيد.'
@@ -1210,17 +1225,24 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
                 <form onSubmit={handleDirectVerify} className="space-y-3">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="text-xs font-bold text-slate-300 block mb-1">
-                        المبلغ المحوّل (USDT / USD) *
-                      </label>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label className="text-xs font-bold text-slate-300">
+                          المبلغ المحوّل ({selectedGateway.currency}) *
+                        </label>
+                        <span className="text-[10px] font-mono text-emerald-300">
+                          {lang === 'tr' ? 'Min:' : lang === 'en' ? 'Min:' : 'الحد الأدنى:'}{' '}
+                          {activeMinAmount.toLocaleString('en-US')} {selectedGateway.currency}
+                        </span>
+                      </div>
                       <input
                         type="number"
-                        step="0.01"
-                        min="0.5"
+                        step="any"
+                        min={activeMinAmount}
                         max="25000"
                         required
                         value={directAmountInput}
                         onChange={(e) => setDirectAmountInput(e.target.value)}
+                        placeholder={`Min ${activeMinAmount.toLocaleString('en-US')}`}
                         dir="ltr"
                         className="w-full px-3.5 py-2.5 text-xs sm:text-sm font-mono font-bold rounded-xl bg-[#070A12] border border-white/15 text-white focus:outline-none focus:border-cyan-400"
                       />
@@ -1581,11 +1603,11 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
                       </div>
                     </div>
 
-                    {selectedGateway.accountHolder && (
+                    {selectedGateway.accountHolder && selectedGateway.accountHolder.trim() && (
                       <div className="text-xs text-slate-300">
                         <span className="text-slate-400">{t(lang, 'account_holder')}: </span>
                         <span className="font-extrabold text-white">
-                          {translateCms(selectedGateway.accountHolder)}
+                          {translateCms(selectedGateway.accountHolder.trim())}
                         </span>
                       </div>
                     )}
@@ -1721,16 +1743,24 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="text-xs font-bold text-slate-300 block mb-1">
-                        {t(lang, 'amount')} (
-                        {activeGatewayCurrency === 'SYP' && lang === 'ar'
-                          ? 'ل.س SYP'
-                          : activeGatewayCurrency}
-                        ) *
-                      </label>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label className="text-xs font-bold text-slate-300">
+                          {t(lang, 'amount')} (
+                          {activeGatewayCurrency === 'SYP' && lang === 'ar'
+                            ? 'ل.س SYP'
+                            : activeGatewayCurrency}
+                          ) *
+                        </label>
+                        <span className="text-[10px] font-mono text-emerald-300">
+                          {lang === 'tr' ? 'Min:' : lang === 'en' ? 'Min:' : 'الحد الأدنى:'}{' '}
+                          {activeMinAmount.toLocaleString('en-US')}{' '}
+                          {activeGatewayCurrency === 'SYP' && lang === 'ar' ? 'ل.س' : activeGatewayCurrency}
+                        </span>
+                      </div>
                       <input
                         type="number"
                         step="any"
+                        min={activeMinAmount}
                         required
                         value={amountInput}
                         onChange={(e) => setAmountInput(e.target.value)}

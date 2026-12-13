@@ -1667,11 +1667,30 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   };
 
   const handleSaveGatewaysToDatabase = async () => {
-    const trcGw = paymentGateways.find((g) => g.code.toLowerCase() === 'usdt_trc20');
-    const bepGw = paymentGateways.find((g) => g.code.toLowerCase() === 'usdt_bep20');
-    const binGw = paymentGateways.find((g) => g.code.toLowerCase() === 'binance');
-    const shamGw = paymentGateways.find((g) => g.code.toLowerCase() === 'shamcash');
-    const syrGw = paymentGateways.find((g) => g.code.toLowerCase() === 'syriatel');
+    for (const gw of paymentGateways) {
+      if (!String(gw.nameAr || '').trim()) {
+        showSavedFeedback('يرجى إدخال اسم صالح لكل طريقة دفع قبل الحفظ.');
+        return;
+      }
+      const minAmt = Number(gw.minTopUpAmount);
+      if (!Number.isFinite(minAmt) || minAmt <= 0) {
+        showSavedFeedback(`يرجى إدخال أقل مبلغ شحن صالح (أكبر من 0) لطريقة الدفع "${gw.nameAr}".`);
+        return;
+      }
+    }
+
+    const normalizedGateways = paymentGateways.map((g) => ({
+      ...g,
+      nameAr: String(g.nameAr || '').trim(),
+      accountHolder: String(g.accountHolder || '').trim(),
+      minTopUpAmount: Number(g.minTopUpAmount) > 0 ? Number(g.minTopUpAmount) : 1,
+    }));
+
+    const trcGw = normalizedGateways.find((g) => g.code.toLowerCase() === 'usdt_trc20');
+    const bepGw = normalizedGateways.find((g) => g.code.toLowerCase() === 'usdt_bep20');
+    const binGw = normalizedGateways.find((g) => g.code.toLowerCase() === 'binance');
+    const shamGw = normalizedGateways.find((g) => g.code.toLowerCase() === 'shamcash');
+    const syrGw = normalizedGateways.find((g) => g.code.toLowerCase() === 'syriatel');
 
     const trcAddr = String(trcGw?.accountAddress || '').trim();
     const bepAddr = String(bepGw?.accountAddress || '').trim();
@@ -1684,9 +1703,10 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       return;
     }
 
+    onUpdatePaymentGateways(normalizedGateways);
     setSavingGatewaysDb(true);
     try {
-      await onTriggerFullSupabaseSync();
+      await onTriggerFullSupabaseSync(normalizedGateways);
       const payload: Record<string, unknown> = {};
       if (binGw) payload.binancePayId = String(binGw.accountAddress || '').trim();
       if (trcGw) payload.binanceUsdtTrc20 = trcAddr;
@@ -1702,7 +1722,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       if (Object.keys(payload).length > 0) {
         await onSaveSettings(payload);
       }
-      showSavedFeedback('تم حفظ جميع تعديلات بوابات الدفع وعناوين المحافظ في قاعدة البيانات بنجاح!');
+      showSavedFeedback('تم حفظ جميع تعديلات طرق الدفع (الاسم، المستفيد، أقل مبلغ، العناوين) في قاعدة البيانات بنجاح!');
     } finally {
       setSavingGatewaysDb(false);
     }
@@ -3948,7 +3968,9 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                                   {gw.nameAr}
                                 </div>
                                 <div className="text-[10px] font-mono text-slate-400">
-                                  {gw.currency} · {gwFields.length} خانات مخصصة ·{' '}
+                                  {gw.currency} · أقل شحن: {Number(gw.minTopUpAmount || 1).toLocaleString('en-US')}
+                                  {gw.accountHolder?.trim() ? ` · المستفيد: ${gw.accountHolder.trim()}` : ''} ·{' '}
+                                  {gwFields.length} خانات مخصصة ·{' '}
                                   {gw.qrImageUrl ? 'صورة QR مرفوعة ✓' : 'QR تلقائي'}
                                 </div>
                               </div>
@@ -4048,38 +4070,113 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                             </div>
                           </div>
 
-                          <input
-                            type="text"
-                            value={gw.accountAddress}
-                            placeholder={
-                              gw.code === 'usdt_trc20'
-                                ? 'أدخل عنوان محفظة TRC20 الخاص بك (يبدأ بـ T...)'
-                                : gw.code === 'usdt_bep20'
-                                ? 'أدخل عنوان محفظة BEP20 الخاص بك (يبدأ بـ 0x...)'
-                                : 'عنوان / معرّف الاستلام'
-                            }
-                            onChange={(e) => {
-                              const nextVal = e.target.value;
-                              onUpdatePaymentGateways(
-                                paymentGateways.map((g) =>
-                                  g.id === gw.id
-                                    ? {
-                                        ...g,
-                                        accountAddress: nextVal,
-                                        qrCodeText:
-                                          g.code === 'binance'
-                                            ? nextVal.trim()
-                                              ? `BINANCEPAY:${nextVal.trim()}`
-                                              : ''
-                                            : nextVal.trim(),
-                                      }
-                                    : g
-                                )
-                              );
-                            }}
-                            className="w-full px-2.5 py-1.5 text-xs font-mono rounded-lg bg-[#0B0F1A] border border-white/10 text-cyan-300"
-                            dir="ltr"
-                          />
+                          {/* Core Editable Gateway Fields: Name, Beneficiary Name, Min Top-Up Amount */}
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            <div>
+                              <label className="text-[10px] text-slate-400 block mb-1">
+                                اسم طريقة الدفع
+                              </label>
+                              <input
+                                type="text"
+                                value={gw.nameAr}
+                                placeholder="اسم طريقة الدفع (مثال: شام كاش)"
+                                onChange={(e) => {
+                                  const nextName = e.target.value;
+                                  onUpdatePaymentGateways(
+                                    paymentGateways.map((g) =>
+                                      g.id === gw.id ? { ...g, nameAr: nextName } : g
+                                    )
+                                  );
+                                }}
+                                className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-[#0B0F1A] border border-white/10 text-white focus:outline-none focus:border-cyan-400"
+                              />
+                            </div>
+                            <div>
+                              <label className="text-[10px] text-slate-400 block mb-1">
+                                اسم المستفيد / صاحب الحساب
+                              </label>
+                              <input
+                                type="text"
+                                value={gw.accountHolder || ''}
+                                placeholder="اسم المستفيد (اتركه فارغاً للإخفاء)"
+                                onChange={(e) => {
+                                  const nextHolder = e.target.value;
+                                  onUpdatePaymentGateways(
+                                    paymentGateways.map((g) =>
+                                      g.id === gw.id ? { ...g, accountHolder: nextHolder } : g
+                                    )
+                                  );
+                                }}
+                                className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-[#0B0F1A] border border-white/10 text-white focus:outline-none focus:border-cyan-400"
+                              />
+                            </div>
+                            <div>
+                              <label className="text-[10px] text-slate-400 block mb-1">
+                                أقل مبلغ شحن ({gw.currency})
+                              </label>
+                              <input
+                                type="number"
+                                min="0.1"
+                                step="any"
+                                value={gw.minTopUpAmount ?? ''}
+                                placeholder="مثال: 1"
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  const parsed = raw === '' ? 0 : Number(raw);
+                                  onUpdatePaymentGateways(
+                                    paymentGateways.map((g) =>
+                                      g.id === gw.id
+                                        ? {
+                                            ...g,
+                                            minTopUpAmount: Number.isFinite(parsed) ? parsed : 0,
+                                          }
+                                        : g
+                                    )
+                                  );
+                                }}
+                                className="w-full px-2.5 py-1.5 text-xs font-mono rounded-lg bg-[#0B0F1A] border border-white/10 text-emerald-300 focus:outline-none focus:border-cyan-400"
+                                dir="ltr"
+                              />
+                            </div>
+                          </div>
+
+                          <div>
+                            <label className="text-[10px] text-slate-400 block mb-1">
+                              عنوان / معرّف الاستلام
+                            </label>
+                            <input
+                              type="text"
+                              value={gw.accountAddress}
+                              placeholder={
+                                gw.code === 'usdt_trc20'
+                                  ? 'أدخل عنوان محفظة TRC20 الخاص بك (يبدأ بـ T...)'
+                                  : gw.code === 'usdt_bep20'
+                                  ? 'أدخل عنوان محفظة BEP20 الخاص بك (يبدأ بـ 0x...)'
+                                  : 'عنوان / معرّف الاستلام'
+                              }
+                              onChange={(e) => {
+                                const nextVal = e.target.value;
+                                onUpdatePaymentGateways(
+                                  paymentGateways.map((g) =>
+                                    g.id === gw.id
+                                      ? {
+                                          ...g,
+                                          accountAddress: nextVal,
+                                          qrCodeText:
+                                            g.code === 'binance'
+                                              ? nextVal.trim()
+                                                ? `BINANCEPAY:${nextVal.trim()}`
+                                                : ''
+                                              : nextVal.trim(),
+                                        }
+                                      : g
+                                  )
+                                );
+                              }}
+                              className="w-full px-2.5 py-1.5 text-xs font-mono rounded-lg bg-[#0B0F1A] border border-white/10 text-cyan-300"
+                              dir="ltr"
+                            />
+                          </div>
 
                           {isExpanded && (
                             <div className="pt-2.5 border-t border-white/10 space-y-3">

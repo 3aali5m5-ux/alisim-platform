@@ -4463,7 +4463,37 @@ Deno.serve(async (req: Request) => {
         return jsonResponse({ error: "بيانات طلب الشحن غير مكتملة." }, 400);
       }
 
-      const isShamCash = /sham|شام/i.test(String(gatewayId)) || /sham|شام/i.test(String(gatewayNameAr || ""));
+      const gwLookupKey = String(gatewayId).trim();
+      const safeGwLookup = /^[A-Za-z0-9._-]{1,80}$/.test(gwLookupKey) ? gwLookupKey : "";
+      const { data: gwRows } = safeGwLookup
+        ? await supabase
+            .from("payment_gateways")
+            .select("id,code,name_ar,currency,min_topup_amount")
+            .or(`id.eq.${safeGwLookup},code.eq.${safeGwLookup.toLowerCase()}`)
+            .limit(1)
+        : { data: [] };
+      const matchedGw = Array.isArray(gwRows) && gwRows.length > 0 ? gwRows[0] : null;
+      if (matchedGw) {
+        const baseMin = Math.max(0.1, Number(matchedGw.min_topup_amount || 1));
+        const gwCur = String(matchedGw.currency || "USD").toUpperCase();
+        let requiredMinInSubmittedCur = baseMin;
+        if (normCurrency === "SYP" && gwCur !== "SYP") {
+          requiredMinInSubmittedCur = Math.max(1000, Math.round(baseMin * sypRate));
+        } else if (normCurrency !== "SYP" && gwCur === "SYP") {
+          requiredMinInSubmittedCur = Math.max(0.1, Number((baseMin / sypRate).toFixed(2)));
+        }
+        if (numAmount < requiredMinInSubmittedCur * 0.999) {
+          const unitLabel = normCurrency === "SYP" ? "ل.س" : normCurrency;
+          return jsonResponse(
+            {
+              error: `الحد الأدنى للشحن عبر ${String(matchedGw.name_ar || gatewayNameAr || gatewayId)} هو ${requiredMinInSubmittedCur.toLocaleString("en-US")} ${unitLabel}.`,
+            },
+            400
+          );
+        }
+      }
+
+      const isShamCash = /sham|شام/i.test(String(gatewayId)) || /sham|شام/i.test(String(gatewayNameAr || "")) || String(matchedGw?.code || "").toLowerCase() === "shamcash";
       if (isShamCash) {
         if (!authUser) {
           return jsonResponse({ code: "AUTH_REQUIRED", error: "يرجى تسجيل الدخول أولاً لاستخدام الشحن عبر شام كاش." }, 401);
@@ -5209,9 +5239,15 @@ Deno.serve(async (req: Request) => {
         getEffectivePaymentApiCredentialsEdge(supabase),
       ]);
       const walletAddress = String(gwRow?.account_address || "").trim();
-      const minTopUp = Math.max(0.5, Number(gwRow?.min_topup_amount || 1));
+      const minTopUp = Math.max(0.1, Number(gwRow?.min_topup_amount || 1));
       if (!walletAddress) {
         return jsonResponse({ error: "عنوان محفظة الاستلام غير مضبوط لهذه البوابة في لوحة الإدارة." }, 400);
+      }
+      if (Number.isFinite(requestedAmount) && requestedAmount > 0 && requestedAmount < minTopUp * 0.999) {
+        return jsonResponse(
+          { error: `الحد الأدنى للشحن عبر هذه الطريقة هو ${minTopUp} ${String(gwRow?.currency || "USDT")}.` },
+          400
+        );
       }
 
       const lookbackMs = Date.now() - 48 * 3600_000;
@@ -6522,12 +6558,15 @@ Deno.serve(async (req: Request) => {
 
       const [cfg, gwAllRes, syncStatus] = await Promise.all([
         getAppSettings(supabase),
-        supabase.from("payment_gateways").select("code,account_address"),
+        supabase.from("payment_gateways").select("code,account_address,account_holder"),
         getProviderBalance(),
       ]);
       const gwAddrMap = new Map<string, string>();
+      const gwHolderMap = new Map<string, string>();
       for (const r of gwAllRes.data || []) {
-        gwAddrMap.set(String(r.code || "").toLowerCase(), String(r.account_address || "").trim());
+        const c = String(r.code || "").toLowerCase();
+        gwAddrMap.set(c, String(r.account_address || "").trim());
+        gwHolderMap.set(c, String(r.account_holder || "").trim());
       }
       return jsonResponse({
         settings: {
@@ -6548,9 +6587,9 @@ Deno.serve(async (req: Request) => {
           usdToUsdtRate: cfg.usdToUsdtRate,
           rubToUsdRate: cfg.rubToUsdRate,
           syriatelMerchantCode: gwAddrMap.get("syriatel") ?? cfg.syriatelMerchantCode,
-          syriatelMerchantName: cfg.syriatelMerchantName,
+          syriatelMerchantName: gwHolderMap.get("syriatel") ?? cfg.syriatelMerchantName,
           shamcashWalletAddress: gwAddrMap.get("shamcash") ?? cfg.shamcashWalletAddress,
-          shamcashAccountHolder: cfg.shamcashAccountHolder,
+          shamcashAccountHolder: gwHolderMap.get("shamcash") ?? cfg.shamcashAccountHolder,
           binancePayId: gwAddrMap.get("binance") ?? "",
           binanceUsdtTrc20: gwAddrMap.get("usdt_trc20") ?? "",
           binanceUsdtBep20: gwAddrMap.get("usdt_bep20") ?? "",
@@ -6624,16 +6663,19 @@ Deno.serve(async (req: Request) => {
           return {
             id: cleanId,
             code: g.code,
-            name_ar: g.nameAr,
+            name_ar: String(g.nameAr || g.code || "").trim().slice(0, 120),
             account_address: cleanAddr,
-            account_holder: String(g.accountHolder || ""),
+            account_holder: String(g.accountHolder || "").trim().slice(0, 120),
             qr_code_text:
               code === "binance"
                 ? cleanAddr
                   ? `BINANCEPAY:${cleanAddr}`
                   : ""
                 : String(g.qrCodeText || "").trim() || cleanAddr,
-            min_topup_amount: Number(g.minTopUpAmount) || 1,
+            min_topup_amount:
+              Number.isFinite(Number(g.minTopUpAmount)) && Number(g.minTopUpAmount) > 0
+                ? Number(g.minTopUpAmount)
+                : 1,
             currency: g.currency || "USD",
             is_enabled: Boolean(g.isEnabled),
             instructions_ar: g.instructionsAr || "",
