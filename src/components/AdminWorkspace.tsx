@@ -4633,7 +4633,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                       </span>
                       <button
                         type="button"
-                        onClick={() => copyWebhookText('macro-body', '{not_title}\n{notification}')}
+                        onClick={() => copyWebhookText('macro-body', '[not_title]\n[notification]')}
                         className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/15 text-white text-[10px] font-bold cursor-pointer"
                       >
                         {copiedWebhookField === 'macro-body' ? 'تم النسخ ✓' : 'نسخ نص Body'}
@@ -4643,9 +4643,12 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                       • <strong className="text-slate-200">Method:</strong> POST &nbsp;|&nbsp;{' '}
                       <strong className="text-slate-200">Header:</strong>{' '}
                       <code className="font-mono text-amber-300" dir="ltr">x-webhook-secret</code> = مفتاحك أعلاه &nbsp;|&nbsp;{' '}
-                      <strong className="text-slate-200">Content Body (Text):</strong>{' '}
-                      <code className="font-mono text-emerald-300" dir="ltr">{'{not_title}'}</code> وسطر جديد ثم{' '}
-                      <code className="font-mono text-emerald-300" dir="ltr">{'{notification}'}</code> (أقواس معكوفة <code className="font-mono">{'{ }'}</code> أو اخترهما من زر <code className="font-mono">...</code> في MacroDroid).
+                      <strong className="text-slate-200">Content Body (Text):</strong> اضغط زر{' '}
+                      <code className="font-mono text-cyan-300">...</code> (Magic Text) في MacroDroid واختر{' '}
+                      <code className="font-mono text-emerald-300" dir="ltr">Notification Title</code> ثم{' '}
+                      <code className="font-mono text-emerald-300" dir="ltr">Notification Text</code> (تظهر كـ{' '}
+                      <code className="font-mono text-emerald-300" dir="ltr">[not_title]</code> و{' '}
+                      <code className="font-mono text-emerald-300" dir="ltr">[notification]</code>).
                     </div>
                   </div>
 
