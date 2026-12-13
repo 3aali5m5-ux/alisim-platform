@@ -1061,10 +1061,10 @@ async function pushAccountNotificationToDb(
 }
 
 async function getEffectiveShamCashWebhookSecret(supabase: any): Promise<string> {
-  const envSec = (Deno.env.get("SHAMCASH_WEBHOOK_SECRET") || "").trim();
-  if (envSec) return envSec;
   const kvSec = await getKvValue<string>(supabase, "shamcash_webhook_secret_cfg", "");
-  return typeof kvSec === "string" ? kvSec.trim() : "";
+  if (typeof kvSec === "string" && kvSec.trim()) return kvSec.trim();
+  const envSec = (Deno.env.get("SHAMCASH_WEBHOOK_SECRET") || "").trim();
+  return envSec;
 }
 
 function isSafeExternalHttpsUrlEdge(rawUrl: string): boolean {
@@ -1137,10 +1137,11 @@ async function callBscJsonRpc(method: string, params: unknown[]): Promise<any> {
 }
 
 function normalizeDigitsEdge(input: string): string {
+  const stripped = input.replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, "");
   const ar = "٠١٢٣٤٥٦٧٨٩";
   const fa = "۰۱۲۳۴۵۶۷۸۹";
   let out = "";
-  for (const ch of input) {
+  for (const ch of stripped) {
     const ia = ar.indexOf(ch);
     if (ia !== -1) { out += String(ia); continue; }
     const ifa = fa.indexOf(ch);
@@ -1149,7 +1150,7 @@ function normalizeDigitsEdge(input: string): string {
     if (ch === "٬") { out += ","; continue; }
     out += ch;
   }
-  return out;
+  return out.replace(/(\d)،(\d)/g, "$1,$2");
 }
 
 function parseNumericAmountEdge(rawNum: string): number | null {
@@ -1170,34 +1171,119 @@ function parseNumericAmountEdge(rawNum: string): number | null {
 
 function detectCurrencyEdge(raw: string): "USD" | "SYP" | "TRY" {
   const upper = raw.toUpperCase();
-  if (/SYP|ل\.?\s*س|ليرة\s*سوري|ليره\s*سوري|سوري/i.test(raw) || upper.includes("SYP")) return "SYP";
-  if (/TRY|TL|₺|ل\.?\s*ت|ليرة\s*تركي|ليره\s*تركي|تركي/i.test(raw) || upper.includes("TRY")) return "TRY";
+  if (/SYP|ل\.?\s*س\.?|ليرة\s*سوري|ليره\s*سوري|سوري/i.test(raw) || upper.includes("SYP")) return "SYP";
+  if (/TRY|TL|₺|ل\.?\s*ت\.?|ليرة\s*تركي|ليره\s*تركي|تركي/i.test(raw) || upper.includes("TRY")) return "TRY";
   return "USD";
 }
 
+function parseMacroDroidBodyEdge(bodyText: string, contentType: string): Record<string, unknown> {
+  const trimmed = bodyText.trim();
+  if (!trimmed) return {};
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // fallback below
+  }
+  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+    try {
+      const sanitized = trimmed
+        .replace(/\r\n/g, "\\n")
+        .replace(/\n/g, "\\n")
+        .replace(/\r/g, "\\n")
+        .replace(/\t/g, "\\t");
+      const parsed = JSON.parse(sanitized);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      // fallback below
+    }
+  }
+  if (
+    contentType.toLowerCase().includes("application/x-www-form-urlencoded") ||
+    (!trimmed.startsWith("{") && /(?:^|&)(?:raw_text|text|title|message|body|notification|transaction_id|reference_id|amount)=/i.test(trimmed))
+  ) {
+    try {
+      const params = new URLSearchParams(trimmed);
+      const obj: Record<string, unknown> = {};
+      for (const [k, v] of params.entries()) {
+        if (k) obj[k] = v;
+      }
+      if (Object.keys(obj).length > 0) return obj;
+    } catch {
+      // fallback below
+    }
+  }
+  return { raw_text: trimmed };
+}
+
+function firstNonEmptyStringEdge(payload: Record<string, unknown>, keys: string[]): string {
+  for (const k of keys) {
+    const v = payload[k];
+    if (typeof v === "string" && v.trim()) return v.trim();
+  }
+  return "";
+}
+
+async function appendWebhookDebugLogEdge(
+  supabase: any,
+  entry: {
+    endpoint: string;
+    status: number;
+    outcome: string;
+    contentType?: string;
+    rawPreview?: string;
+    parsedTxId?: string;
+    parsedAmount?: number | null;
+    parsedCurrency?: string;
+    detail?: string;
+  }
+): Promise<void> {
+  try {
+    const existing = await getKvValue<any[]>(supabase, "shamcash_webhook_debug_log", []);
+    const list = Array.isArray(existing) ? existing : [];
+    const nextEntry = {
+      id: `wh-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      at: Date.now(),
+      endpoint: entry.endpoint,
+      status: entry.status,
+      outcome: entry.outcome,
+      contentType: (entry.contentType || "").slice(0, 80),
+      rawPreview: (entry.rawPreview || "").replace(/\s+/g, " ").trim().slice(0, 260),
+      parsedTxId: entry.parsedTxId || undefined,
+      parsedAmount: entry.parsedAmount ?? undefined,
+      parsedCurrency: entry.parsedCurrency || undefined,
+      detail: (entry.detail || "").slice(0, 200),
+    };
+    await setKvValue(supabase, "shamcash_webhook_debug_log", [nextEntry, ...list].slice(0, 25));
+  } catch {
+    // non-fatal
+  }
+}
+
 function parseShamCashPayloadEdge(payload: Record<string, unknown>) {
-  const title = typeof payload.title === "string" ? payload.title.trim() : "";
-  const rawInput =
-    typeof payload.raw_text === "string"
-      ? payload.raw_text.trim()
-      : typeof payload.text === "string"
-      ? payload.text.trim()
-      : "";
+  const title = firstNonEmptyStringEdge(payload, ["title", "not_title", "subject", "header"]);
+  const rawInput = firstNonEmptyStringEdge(payload, [
+    "raw_text",
+    "text",
+    "message",
+    "body",
+    "notification",
+    "not_text",
+    "content",
+  ]);
   const sourceApp =
-    typeof payload.app_name === "string" && payload.app_name.trim()
-      ? payload.app_name.trim().slice(0, 120)
-      : "AutoRelay";
+    firstNonEmptyStringEdge(payload, ["app_name", "sourceApp", "source_app", "app"]).slice(0, 120) ||
+    "MacroDroid";
   const combinedRaw = [title, rawInput].filter(Boolean).join(" | ").slice(0, 2000);
   const normText = normalizeDigitsEdge(combinedRaw);
 
-  let txId =
-    typeof payload.transaction_id === "string"
-      ? normalizeDigitsEdge(payload.transaction_id).trim()
-      : typeof payload.reference_id === "string"
-      ? normalizeDigitsEdge(payload.reference_id).trim()
-      : typeof payload.referenceId === "string"
-      ? normalizeDigitsEdge(payload.referenceId).trim()
-      : "";
+  let txId = normalizeDigitsEdge(
+    firstNonEmptyStringEdge(payload, ["transaction_id", "reference_id", "referenceId", "tx_id", "txId"])
+  ).trim();
 
   let amount: number | null = null;
   if (typeof payload.amount === "number" && Number.isFinite(payload.amount) && payload.amount > 0) {
@@ -1211,14 +1297,26 @@ function parseShamCashPayloadEdge(payload: Record<string, unknown>) {
       ? detectCurrencyEdge(payload.currency)
       : detectCurrencyEdge(normText);
 
-  if (!txId && amount === null && normText && /(تم\s+إرسال\s+حوالة|تم\s+ارسال\s+حوالة|قمت\s+بتحويل|رمز\s+التحقق|كود\s+التحقق|OTP\s+code|you\s+sent\s+)/i.test(normText)) {
-    return { ok: false as const, code: "IGNORED_NON_CREDIT_NOTIFICATION", error: "Notification is outgoing or OTP; ignored." };
+  const looksIncoming = /(تم\s+استلام|استلمت|حوالة\s+واردة|حواله\s+وارده|وصلتك|تم\s+إيداع|تم\s+ايداع|received\s+)/i.test(normText);
+  if (
+    !txId &&
+    amount === null &&
+    normText &&
+    !looksIncoming &&
+    /(تم\s+إرسال\s+حوالة|تم\s+ارسال\s+حوالة|قمت\s+بتحويل|رمز\s+التحقق|كود\s+التحقق|OTP\s+code|you\s+sent\s+)/i.test(normText)
+  ) {
+    return {
+      ok: false as const,
+      code: "IGNORED_NON_CREDIT_NOTIFICATION",
+      error: "Notification is outgoing or OTP; ignored.",
+      rawText: combinedRaw,
+    };
   }
 
   if (!txId && normText) {
     const patterns = [
-      /(?:رقم\s*(?:العملية|الحوالة|التحويل|المرجع|الاشعار|الإشعار|المعاملة)|المرجع|العملية)\s*[:：#\-]?\s*([A-Z0-9][A-Z0-9_-]{3,40})/i,
-      /(?:transaction\s*(?:id|no|number|#)?|tx\s*(?:id|#)?|ref(?:erence)?\s*(?:id|no|#)?|order\s*(?:id|#)?)\s*[:：#\-]?\s*([A-Z0-9][A-Z0-9_-]{3,40})/i,
+      /(?:رقم\s*(?:العملية|العمليه|الحوالة|الحواله|التحويل|المرجع|الحركة|الحركه|الاشعار|الإشعار|المعاملة|المعامله|السند|الطلب)|الرقم\s*المرجعي|معرّ?ف\s*(?:الحوالة|الحواله|العملية|العمليه)|كود\s*(?:الحوالة|الحواله|العملية|العمليه)|المرجع|العملية)\s*[:：#\-]?\s*([A-Z0-9][A-Z0-9_-]{3,40})/i,
+      /(?:transaction\s*(?:id|no|number|#)?|tx\s*(?:id|#)?|transfer\s*(?:id|no|#)?|ref(?:erence)?\s*(?:id|no|#)?|order\s*(?:id|#)?)\s*[:：#\-]?\s*([A-Z0-9][A-Z0-9_-]{3,40})/i,
       /#([A-Z0-9][A-Z0-9_-]{4,40})/i,
     ];
     for (const p of patterns) {
@@ -1229,9 +1327,9 @@ function parseShamCashPayloadEdge(payload: Record<string, unknown>) {
 
   if (amount === null && normText) {
     const amountPatterns = [
-      /(\d[\d,]*(?:\.\d{1,4})?)\s*(USD|USDT|\$|دولار|د\.?\s*أ|SYP|ل\.?\s*س|ليرة\s*سوري(?:ة)?|ليره\s*سوري(?:ة)?|TRY|TL|₺|ل\.?\s*ت|ليرة\s*تركي(?:ة)?)/i,
+      /(\d[\d,]*(?:\.\d{1,4})?)\s*(USD|USDT|\$|دولار(?:\s*أمريكي|\s*امريكي)?|د\.?\s*أ|SYP|ل\.?\s*س\.?|ليرة\s*سوري(?:ة|ه)?|ليره\s*سوري(?:ة|ه)?|TRY|TL|₺|ل\.?\s*ت\.?|ليرة\s*تركي(?:ة|ه)?)/i,
       /(USD|USDT|\$|SYP|TRY|TL|₺)\s*(\d[\d,]*(?:\.\d{1,4})?)/i,
-      /(?:بمبلغ|بقيمة|مبلغ|قيمة|amount|received|استلام|تحويل)\s*[:：]?\s*(\d[\d,]*(?:\.\d{1,4})?)/i,
+      /(?:المبلغ|بمبلغ|بقيمة|مبلغ|قيمة|amount|received|استلام|استلمت|تحويل)\s*[:：]?\s*(?:USD|USDT|\$|SYP|TRY|TL|₺)?\s*(\d[\d,]*(?:\.\d{1,4})?)/i,
     ];
     for (const p of amountPatterns) {
       const m = normText.match(p);
@@ -1240,6 +1338,9 @@ function parseShamCashPayloadEdge(payload: Record<string, unknown>) {
       const currCandidate = /^\d/.test(m[1]) ? m[2] : m[1];
       const parsed = numCandidate ? parseNumericAmountEdge(numCandidate) : null;
       if (parsed !== null) {
+        if (txId && numCandidate.replace(/,/g, "") === txId.replace(/[^0-9]/g, "")) {
+          continue;
+        }
         amount = parsed;
         if (currCandidate) currency = detectCurrencyEdge(currCandidate);
         break;
@@ -1261,10 +1362,10 @@ function parseShamCashPayloadEdge(payload: Record<string, unknown>) {
 
   const normalizedTxId = normalizePaymentRef(txId);
   if (!normalizedTxId || normalizedTxId.length < 4 || normalizedTxId.length > 64) {
-    return { ok: false as const, code: "MISSING_TRANSACTION_ID", error: "Could not extract a valid transaction_id." };
+    return { ok: false as const, code: "MISSING_TRANSACTION_ID", error: "Could not extract a valid transaction_id.", rawText: combinedRaw };
   }
   if (amount === null || !Number.isFinite(amount) || amount <= 0) {
-    return { ok: false as const, code: "MISSING_AMOUNT", error: "Could not extract a valid amount." };
+    return { ok: false as const, code: "MISSING_AMOUNT", error: "Could not extract a valid amount.", rawText: combinedRaw };
   }
 
   return {
@@ -1430,9 +1531,16 @@ Deno.serve(async (req: Request) => {
   const stateSigningSecret = (Deno.env.get("OAUTH_STATE_SECRET") || serviceRoleKey).trim();
 
   let body: any = {};
+  let rawBodyText = "";
+  const reqContentType = req.headers.get("content-type") || "";
   if (["POST", "PATCH", "PUT"].includes(method)) {
     try {
-      body = await req.json();
+      rawBodyText = await req.text();
+      if (path === "/api/webhooks/shamcash" || path === "/api/webhooks/syriatel") {
+        body = parseMacroDroidBodyEdge(rawBodyText, reqContentType);
+      } else if (rawBodyText.trim()) {
+        body = JSON.parse(rawBodyText);
+      }
     } catch {
       body = {};
     }
@@ -4792,16 +4900,41 @@ Deno.serve(async (req: Request) => {
     if (method === "POST" && path === "/api/webhooks/shamcash") {
       const secret = await getEffectiveShamCashWebhookSecret(supabase);
       if (!secret) {
+        await appendWebhookDebugLogEdge(supabase, {
+          endpoint: "api/webhooks/shamcash",
+          status: 503,
+          outcome: "SECRET_NOT_CONFIGURED",
+          contentType: reqContentType,
+          detail: "SHAMCASH_WEBHOOK_SECRET is not configured on the server.",
+        });
         return jsonResponse({ ok: false, error: "SHAMCASH_WEBHOOK_SECRET is not configured on the server." }, 503);
       }
       const provided = String(req.headers.get("x-webhook-secret") || url.searchParams.get("secret") || "").trim();
       if (!provided || !timingSafeEqualString(provided, secret)) {
+        await appendWebhookDebugLogEdge(supabase, {
+          endpoint: "api/webhooks/shamcash",
+          status: 401,
+          outcome: "UNAUTHORIZED",
+          contentType: reqContentType,
+          detail: provided
+            ? "مفتاح x-webhook-secret المرسل من MacroDroid لا يطابق المفتاح المحفوظ على الخادم."
+            : "لم يتم إرسال هيدر x-webhook-secret أو معامل ?secret=.",
+        });
         return jsonResponse({ ok: false, error: "Unauthorized: invalid x-webhook-secret." }, 401);
       }
 
       const parsed = parseShamCashPayloadEdge((body || {}) as Record<string, unknown>);
       if (!parsed.ok) {
-        return jsonResponse({ ok: false, code: parsed.code, error: parsed.error }, parsed.code === "IGNORED_NON_CREDIT_NOTIFICATION" ? 202 : 422);
+        const statusCode = parsed.code === "IGNORED_NON_CREDIT_NOTIFICATION" ? 202 : 422;
+        await appendWebhookDebugLogEdge(supabase, {
+          endpoint: "api/webhooks/shamcash",
+          status: statusCode,
+          outcome: parsed.code,
+          contentType: reqContentType,
+          rawPreview: parsed.rawText || rawBodyText,
+          detail: parsed.error,
+        });
+        return jsonResponse({ ok: false, code: parsed.code, error: parsed.error }, statusCode);
       }
 
       const { data: rpcData, error: rpcErr } = await supabase.rpc("process_shamcash_webhook", {
@@ -4812,10 +4945,32 @@ Deno.serve(async (req: Request) => {
         p_source_app: parsed.data.sourceApp,
       });
       if (rpcErr) {
+        await appendWebhookDebugLogEdge(supabase, {
+          endpoint: "api/webhooks/shamcash",
+          status: 500,
+          outcome: "RPC_ERROR",
+          contentType: reqContentType,
+          rawPreview: parsed.data.rawText,
+          parsedTxId: parsed.data.normalizedTxId,
+          parsedAmount: parsed.data.amount,
+          parsedCurrency: parsed.data.currency,
+          detail: rpcErr.message,
+        });
         return jsonResponse({ ok: false, error: "Database error while processing transfer." }, 500);
       }
       const resObj = (rpcData ?? {}) as Record<string, any>;
       if (resObj.outcome === "DUPLICATE") {
+        await appendWebhookDebugLogEdge(supabase, {
+          endpoint: "api/webhooks/shamcash",
+          status: 409,
+          outcome: "DUPLICATE",
+          contentType: reqContentType,
+          rawPreview: parsed.data.rawText,
+          parsedTxId: parsed.data.normalizedTxId,
+          parsedAmount: parsed.data.amount,
+          parsedCurrency: parsed.data.currency,
+          detail: "رقم العملية مسجل مسبقاً.",
+        });
         return jsonResponse({ ok: false, outcome: "DUPLICATE", transaction_id: parsed.data.normalizedTxId, error: "رقم العملية مسجل مسبقاً." }, 409);
       }
       if (resObj.outcome === "MATCHED_AND_CREDITED" && resObj.user_id) {
@@ -4833,6 +4988,22 @@ Deno.serve(async (req: Request) => {
           ),
         ]);
       }
+      await appendWebhookDebugLogEdge(supabase, {
+        endpoint: "api/webhooks/shamcash",
+        status: 200,
+        outcome: String(resObj.outcome || "OK"),
+        contentType: reqContentType,
+        rawPreview: parsed.data.rawText,
+        parsedTxId: parsed.data.normalizedTxId,
+        parsedAmount: parsed.data.amount,
+        parsedCurrency: parsed.data.currency,
+        detail:
+          resObj.outcome === "MATCHED_AND_CREDITED"
+            ? `تمت المطابقة والشحن تلقائياً للطلب ${String(resObj.topup_id || "")}`
+            : resObj.outcome === "SAVED_UNCLAIMED_AMOUNT_MISMATCH"
+            ? `رقم الحوالة مطابق لكن المبلغ مختلف (الوارد $${String(resObj.incoming_usd || "")} مقابل المطلوب $${String(resObj.requested_usd || "")})`
+            : "تم حفظ الحوالة بانتظار إدخال العميل لرقم العملية.",
+      });
       return jsonResponse({ ok: true, ...resObj });
     }
 
@@ -4841,10 +5012,13 @@ Deno.serve(async (req: Request) => {
       if (!staff || (staff.role !== "ADMIN" && staff.role !== "MODERATOR")) {
         return jsonResponse({ error: "صلاحيات الإدارة مطلوبة." }, 403);
       }
-      const [secretVal, { data: rows }] = await Promise.all([
-        getEffectiveShamCashWebhookSecret(supabase),
+      const [kvSecVal, debugLogs, { data: rows }] = await Promise.all([
+        getKvValue<string>(supabase, "shamcash_webhook_secret_cfg", ""),
+        getKvValue<any[]>(supabase, "shamcash_webhook_debug_log", []),
         supabase.from("shamcash_incoming_transfers").select("*").order("received_at", { ascending: false }).limit(50),
       ]);
+      const kvConfigured = typeof kvSecVal === "string" && kvSecVal.trim().length > 0;
+      const envConfigured = Boolean((Deno.env.get("SHAMCASH_WEBHOOK_SECRET") || "").trim());
       const transfers = (rows || []).map((r: any) => ({
         id: String(r.id),
         transactionId: String(r.transaction_id),
@@ -4862,31 +5036,74 @@ Deno.serve(async (req: Request) => {
       }));
       return jsonResponse({
         transfers,
-        hasSecret: Boolean(secretVal),
-        envSecretConfigured: Boolean((Deno.env.get("SHAMCASH_WEBHOOK_SECRET") || "").trim()),
+        debugLogs: Array.isArray(debugLogs) ? debugLogs.slice(0, 25) : [],
+        hasSecret: kvConfigured || envConfigured,
+        envSecretConfigured: envConfigured,
+        kvSecretConfigured: kvConfigured,
+        secretSource: kvConfigured ? "kv" : envConfigured ? "env" : "none",
       });
     }
 
     if (method === "POST" && path === "/api/admin/shamcash-webhook-secret") {
       const admin = await getAuthUser(req, supabase);
       if (!admin || admin.role !== "ADMIN") return jsonResponse({ error: "صلاحيات المدير العام مطلوبة." }, 403);
-      if ((Deno.env.get("SHAMCASH_WEBHOOK_SECRET") || "").trim()) {
-        return jsonResponse({ error: "المفتاح مضبوط بالفعل عبر متغير البيئة SHAMCASH_WEBHOOK_SECRET." }, 400);
-      }
       const secret = String(body?.secret || "").trim();
       if (secret.length < 12) return jsonResponse({ error: "يرجى إدخال مفتاح أمان قوي بطول 12 محرفاً على الأقل." }, 400);
+      if (secret.length > 128) return jsonResponse({ error: "طول المفتاح يجب ألا يتجاوز 128 محرفاً." }, 400);
       await setKvValue(supabase, "shamcash_webhook_secret_cfg", secret);
-      return jsonResponse({ ok: true, hasSecret: true });
+      return jsonResponse({
+        ok: true,
+        hasSecret: true,
+        kvSecretConfigured: true,
+        secretSource: "kv",
+        message: "تم تحديث مفتاح أمان Webhook بنجاح — ضع نفس المفتاح تماماً في هيدر x-webhook-secret داخل MacroDroid.",
+      });
+    }
+
+    if (method === "POST" && path === "/api/admin/shamcash-webhook-test") {
+      const admin = await getAuthUser(req, supabase);
+      if (!admin || admin.role !== "ADMIN") return jsonResponse({ error: "صلاحيات المدير العام مطلوبة." }, 403);
+      const sampleText = String(body?.raw_text || body?.text || "").trim();
+      const sampleTitle = String(body?.title || "").trim();
+      if (!sampleText && !sampleTitle) {
+        return jsonResponse({ ok: false, error: "أدخل نص الإشعار لاختبار الاستخراج." }, 400);
+      }
+      const parsed = parseShamCashPayloadEdge({ title: sampleTitle, raw_text: sampleText });
+      if (!parsed.ok) {
+        return jsonResponse({ ok: false, code: parsed.code, error: parsed.error });
+      }
+      return jsonResponse({
+        ok: true,
+        parsed: {
+          transactionId: parsed.data.normalizedTxId,
+          amount: parsed.data.amount,
+          currency: parsed.data.currency,
+        },
+      });
     }
 
     if (method === "POST" && path === "/api/webhooks/syriatel") {
       const creds = await getEffectivePaymentApiCredentialsEdge(supabase);
       const secret = creds.syriatelWebhookSecret;
       if (!secret) {
+        await appendWebhookDebugLogEdge(supabase, {
+          endpoint: "api/webhooks/syriatel",
+          status: 503,
+          outcome: "SECRET_NOT_CONFIGURED",
+          contentType: reqContentType,
+          detail: "SYRIATEL_WEBHOOK_SECRET is not configured.",
+        });
         return jsonResponse({ ok: false, error: "مفتاح أمان سيرياتيل كاش (SYRIATEL_WEBHOOK_SECRET) غير مضبوط بعد." }, 503);
       }
       const provided = String(req.headers.get("x-webhook-secret") || url.searchParams.get("secret") || "").trim();
       if (!provided || !timingSafeEqualString(provided, secret)) {
+        await appendWebhookDebugLogEdge(supabase, {
+          endpoint: "api/webhooks/syriatel",
+          status: 401,
+          outcome: "UNAUTHORIZED",
+          contentType: reqContentType,
+          detail: "Invalid x-webhook-secret for Syriatel Cash.",
+        });
         return jsonResponse({ ok: false, error: "Unauthorized: invalid x-webhook-secret." }, 401);
       }
       const parsed = parseShamCashPayloadEdge({
@@ -4895,7 +5112,16 @@ Deno.serve(async (req: Request) => {
         sourceApp: body?.sourceApp || "SyriatelCash",
       });
       if (!parsed.ok) {
-        return jsonResponse({ ok: false, code: parsed.code, error: parsed.error }, parsed.code === "IGNORED_NON_CREDIT_NOTIFICATION" ? 202 : 422);
+        const statusCode = parsed.code === "IGNORED_NON_CREDIT_NOTIFICATION" ? 202 : 422;
+        await appendWebhookDebugLogEdge(supabase, {
+          endpoint: "api/webhooks/syriatel",
+          status: statusCode,
+          outcome: parsed.code,
+          contentType: reqContentType,
+          rawPreview: parsed.rawText || rawBodyText,
+          detail: parsed.error,
+        });
+        return jsonResponse({ ok: false, code: parsed.code, error: parsed.error }, statusCode);
       }
 
       const [pool, cfg] = await Promise.all([

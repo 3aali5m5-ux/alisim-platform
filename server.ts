@@ -583,10 +583,10 @@ async function pushAccountNotificationToDb(
 }
 
 async function getEffectiveShamCashWebhookSecret(): Promise<string> {
-  const envSec = process.env.SHAMCASH_WEBHOOK_SECRET?.trim();
-  if (envSec) return envSec;
   const kvSec = await getKvValue<string>('shamcash_webhook_secret_cfg', '');
-  return typeof kvSec === 'string' ? kvSec.trim() : '';
+  if (typeof kvSec === 'string' && kvSec.trim()) return kvSec.trim();
+  const envSec = process.env.SHAMCASH_WEBHOOK_SECRET?.trim();
+  return envSec || '';
 }
 
 async function supabaseSyncSmsOrder(order: any) {
@@ -7838,10 +7838,11 @@ function persistShamCashTransfers() {
 }
 
 function normalizeArabicDigits(input: string): string {
+  const stripped = input.replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, '');
   const ar = '٠١٢٣٤٥٦٧٨٩';
   const fa = '۰۱۲۳۴۵۶۷۸۹';
   let out = '';
-  for (const ch of input) {
+  for (const ch of stripped) {
     const idxAr = ar.indexOf(ch);
     if (idxAr !== -1) {
       out += String(idxAr);
@@ -7856,7 +7857,7 @@ function normalizeArabicDigits(input: string): string {
     else if (ch === '٬') out += ',';
     else out += ch;
   }
-  return out;
+  return out.replace(/(\d)،(\d)/g, '$1,$2');
 }
 
 function parseShamCashAmountValue(rawNum: string): number | null {
@@ -7876,8 +7877,8 @@ function parseShamCashAmountValue(rawNum: string): number | null {
 }
 
 function detectShamCashCurrency(raw: string): 'USD' | 'SYP' | 'TRY' {
-  if (/SYP|ل\.?\s*س|ليرة\s*سوري|ليره\s*سوري|سوري/i.test(raw)) return 'SYP';
-  if (/TRY|TL|₺|ل\.?\s*ت|ليرة\s*تركي|ليره\s*تركي|تركي/i.test(raw)) return 'TRY';
+  if (/SYP|ل\.?\s*س\.?|ليرة\s*سوري|ليره\s*سوري|سوري/i.test(raw)) return 'SYP';
+  if (/TRY|TL|₺|ل\.?\s*ت\.?|ليرة\s*تركي|ليره\s*تركي|تركي/i.test(raw)) return 'TRY';
   return 'USD';
 }
 
@@ -7892,28 +7893,21 @@ function parseShamCashNotificationPayload(body: Record<string, any>):
       sourceApp: string;
     }
   | { ok: false; code: string; error: string } {
-  const title = typeof body.title === 'string' ? body.title.trim() : '';
-  const rawInput =
-    typeof body.raw_text === 'string'
-      ? body.raw_text.trim()
-      : typeof body.text === 'string'
-      ? body.text.trim()
-      : '';
-  const sourceApp =
-    typeof body.app_name === 'string' && body.app_name.trim()
-      ? body.app_name.trim().slice(0, 120)
-      : 'AutoRelay';
+  const firstStr = (keys: string[]) => {
+    for (const k of keys) {
+      if (typeof body[k] === 'string' && body[k].trim()) return body[k].trim();
+    }
+    return '';
+  };
+  const title = firstStr(['title', 'not_title', 'subject', 'header']);
+  const rawInput = firstStr(['raw_text', 'text', 'message', 'body', 'notification', 'not_text', 'content']);
+  const sourceApp = firstStr(['app_name', 'sourceApp', 'source_app', 'app']).slice(0, 120) || 'MacroDroid';
   const combinedRaw = [title, rawInput].filter(Boolean).join(' | ').slice(0, 2000);
   const normText = normalizeArabicDigits(combinedRaw);
 
-  let txId =
-    typeof body.transaction_id === 'string'
-      ? normalizeArabicDigits(body.transaction_id).trim()
-      : typeof body.reference_id === 'string'
-      ? normalizeArabicDigits(body.reference_id).trim()
-      : typeof body.referenceId === 'string'
-      ? normalizeArabicDigits(body.referenceId).trim()
-      : '';
+  let txId = normalizeArabicDigits(
+    firstStr(['transaction_id', 'reference_id', 'referenceId', 'tx_id', 'txId'])
+  ).trim();
 
   let amount: number | null = null;
   if (typeof body.amount === 'number' && Number.isFinite(body.amount) && body.amount > 0) {
@@ -7927,10 +7921,12 @@ function parseShamCashNotificationPayload(body: Record<string, any>):
       ? detectShamCashCurrency(body.currency)
       : detectShamCashCurrency(normText);
 
+  const looksIncoming = /(تم\s+استلام|استلمت|حوالة\s+واردة|حواله\s+وارده|وصلتك|تم\s+إيداع|تم\s+ايداع|received\s+)/i.test(normText);
   if (
     !txId &&
     amount === null &&
     normText &&
+    !looksIncoming &&
     /(تم\s+إرسال\s+حوالة|تم\s+ارسال\s+حوالة|قمت\s+بتحويل|رمز\s+التحقق|كود\s+التحقق|OTP\s+code|you\s+sent\s+)/i.test(
       normText
     )
@@ -7944,8 +7940,8 @@ function parseShamCashNotificationPayload(body: Record<string, any>):
 
   if (!txId && normText) {
     const labeledTxPatterns: RegExp[] = [
-      /(?:رقم\s*(?:العملية|الحوالة|التحويل|المرجع|الاشعار|الإشعار|المعاملة)|المرجع|العملية)\s*[:：#\-]?\s*([A-Z0-9][A-Z0-9_-]{3,40})/i,
-      /(?:transaction\s*(?:id|no|number|#)?|tx\s*(?:id|#)?|ref(?:erence)?\s*(?:id|no|#)?|order\s*(?:id|#)?)\s*[:：#\-]?\s*([A-Z0-9][A-Z0-9_-]{3,40})/i,
+      /(?:رقم\s*(?:العملية|العمليه|الحوالة|الحواله|التحويل|المرجع|الحركة|الحركه|الاشعار|الإشعار|المعاملة|المعامله|السند|الطلب)|الرقم\s*المرجعي|معرّ?ف\s*(?:الحوالة|الحواله|العملية|العمليه)|كود\s*(?:الحوالة|الحواله|العملية|العمليه)|المرجع|العملية)\s*[:：#\-]?\s*([A-Z0-9][A-Z0-9_-]{3,40})/i,
+      /(?:transaction\s*(?:id|no|number|#)?|tx\s*(?:id|#)?|transfer\s*(?:id|no|#)?|ref(?:erence)?\s*(?:id|no|#)?|order\s*(?:id|#)?)\s*[:：#\-]?\s*([A-Z0-9][A-Z0-9_-]{3,40})/i,
       /#([A-Z0-9][A-Z0-9_-]{4,40})/i,
     ];
     for (const pattern of labeledTxPatterns) {
@@ -7959,9 +7955,9 @@ function parseShamCashNotificationPayload(body: Record<string, any>):
 
   if (amount === null && normText) {
     const amountPatterns: RegExp[] = [
-      /(\d[\d,]*(?:\.\d{1,4})?)\s*(USD|USDT|\$|دولار|د\.?\s*أ|SYP|ل\.?\s*س|ليرة\s*سوري(?:ة)?|ليره\s*سوري(?:ة)?|TRY|TL|₺|ل\.?\s*ت|ليرة\s*تركي(?:ة)?)/i,
+      /(\d[\d,]*(?:\.\d{1,4})?)\s*(USD|USDT|\$|دولار(?:\s*أمريكي|\s*امريكي)?|د\.?\s*أ|SYP|ل\.?\s*س\.?|ليرة\s*سوري(?:ة|ه)?|ليره\s*سوري(?:ة|ه)?|TRY|TL|₺|ل\.?\s*ت\.?|ليرة\s*تركي(?:ة|ه)?)/i,
       /(USD|USDT|\$|SYP|TRY|TL|₺)\s*(\d[\d,]*(?:\.\d{1,4})?)/i,
-      /(?:بمبلغ|بقيمة|مبلغ|قيمة|amount|received|استلام|تحويل)\s*[:：]?\s*(\d[\d,]*(?:\.\d{1,4})?)/i,
+      /(?:المبلغ|بمبلغ|بقيمة|مبلغ|قيمة|amount|received|استلام|استلمت|تحويل)\s*[:：]?\s*(?:USD|USDT|\$|SYP|TRY|TL|₺)?\s*(\d[\d,]*(?:\.\d{1,4})?)/i,
     ];
     for (const pattern of amountPatterns) {
       const m = normText.match(pattern);
@@ -7970,6 +7966,9 @@ function parseShamCashNotificationPayload(body: Record<string, any>):
       const currCandidate = /^\d/.test(m[1]) ? m[2] : m[1];
       const parsed = numCandidate ? parseShamCashAmountValue(numCandidate) : null;
       if (parsed !== null) {
+        if (txId && numCandidate.replace(/,/g, '') === txId.replace(/[^0-9]/g, '')) {
+          continue;
+        }
         amount = parsed;
         if (currCandidate) currency = detectShamCashCurrency(currCandidate);
         break;
@@ -8972,9 +8971,14 @@ app.post('/api/webhooks/shamcash', async (req, res) => {
   });
 });
 
-// Staff endpoint: View live MacroDroid ShamCash incoming webhook pool
+// Staff endpoint: View live MacroDroid ShamCash incoming webhook pool + diagnostic logs
 app.get('/api/admin/shamcash-transfers', requireStaff, async (_req, res) => {
-  const secret = await getEffectiveShamCashWebhookSecret();
+  const [kvSec, debugLogs] = await Promise.all([
+    getKvValue<string>('shamcash_webhook_secret_cfg', ''),
+    getKvValue<any[]>('shamcash_webhook_debug_log', []),
+  ]);
+  const kvConfigured = typeof kvSec === 'string' && kvSec.trim().length > 0;
+  const envConfigured = Boolean(process.env.SHAMCASH_WEBHOOK_SECRET?.trim());
   let transfers: any[] = [];
   if (isSupabaseConfigured()) {
     const rows = await supabaseSelect<any>(
@@ -9003,23 +9007,50 @@ app.get('/api/admin/shamcash-transfers', requireStaff, async (_req, res) => {
   }
   res.json({
     transfers,
-    hasSecret: Boolean(secret),
-    envSecretConfigured: Boolean(process.env.SHAMCASH_WEBHOOK_SECRET?.trim()),
+    debugLogs: Array.isArray(debugLogs) ? debugLogs.slice(0, 25) : [],
+    hasSecret: kvConfigured || envConfigured,
+    envSecretConfigured: envConfigured,
+    kvSecretConfigured: kvConfigured,
+    secretSource: kvConfigured ? 'kv' : envConfigured ? 'env' : 'none',
   });
 });
 
 app.post('/api/admin/shamcash-webhook-secret', requireAdmin, async (req, res) => {
-  if (process.env.SHAMCASH_WEBHOOK_SECRET?.trim()) {
-    return res.status(400).json({
-      error: 'المفتاح مضبوط بالفعل عبر متغير البيئة SHAMCASH_WEBHOOK_SECRET على الخادم.',
-    });
-  }
   const secret = String(req.body?.secret || '').trim();
   if (secret.length < 12) {
     return res.status(400).json({ error: 'يرجى إدخال مفتاح أمان قوي بطول 12 محرفاً على الأقل.' });
   }
+  if (secret.length > 128) {
+    return res.status(400).json({ error: 'طول المفتاح يجب ألا يتجاوز 128 محرفاً.' });
+  }
   await setKvValue('shamcash_webhook_secret_cfg', secret);
-  res.json({ ok: true, hasSecret: true });
+  res.json({
+    ok: true,
+    hasSecret: true,
+    kvSecretConfigured: true,
+    secretSource: 'kv',
+    message: 'تم تحديث مفتاح أمان Webhook بنجاح — ضع نفس المفتاح تماماً في هيدر x-webhook-secret داخل MacroDroid.',
+  });
+});
+
+app.post('/api/admin/shamcash-webhook-test', requireAdmin, async (req, res) => {
+  const sampleText = String(req.body?.raw_text || req.body?.text || '').trim();
+  const sampleTitle = String(req.body?.title || '').trim();
+  if (!sampleText && !sampleTitle) {
+    return res.status(400).json({ ok: false, error: 'أدخل نص الإشعار لاختبار الاستخراج.' });
+  }
+  const parsed = parseShamCashNotificationPayload({ title: sampleTitle, raw_text: sampleText });
+  if (!parsed.ok) {
+    return res.json({ ok: false, code: parsed.code, error: parsed.error });
+  }
+  res.json({
+    ok: true,
+    parsed: {
+      transactionId: parsed.normalizedTxId,
+      amount: parsed.amount,
+      currency: parsed.currency,
+    },
+  });
 });
 
 interface PaymentApiCredentialsConfig {

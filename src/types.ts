@@ -341,6 +341,20 @@ export interface ShamCashTransferLogItem {
   claimedAt?: number;
 }
 
+export interface ShamCashWebhookDebugLogItem {
+  id: string;
+  at: number;
+  endpoint: string;
+  status: number;
+  outcome: string;
+  contentType?: string;
+  rawPreview?: string;
+  parsedTxId?: string;
+  parsedAmount?: number;
+  parsedCurrency?: string;
+  detail?: string;
+}
+
 export interface AuthUserSession {
   token: string;
   user: ManagedUserAccount;

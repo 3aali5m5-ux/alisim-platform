@@ -91,6 +91,7 @@ import {
   UserRiskProfile,
   KycVerificationRecord,
   ShamCashTransferLogItem,
+  ShamCashWebhookDebugLogItem,
   BroadcastNotificationRecord,
 } from '../types';
 import { SupabaseSqlHubModal } from './SupabaseSqlHubModal';
@@ -249,11 +250,21 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [kycRejectReasonById, setKycRejectReasonById] = useState<Record<string, string>>({});
   const [reviewingKycUserId, setReviewingKycUserId] = useState<string | null>(null);
   const [shamCashTransfers, setShamCashTransfers] = useState<ShamCashTransferLogItem[]>([]);
+  const [shamCashDebugLogs, setShamCashDebugLogs] = useState<ShamCashWebhookDebugLogItem[]>([]);
   const [loadingShamCashTransfers, setLoadingShamCashTransfers] = useState(false);
   const [shamCashEnvConfigured, setShamCashEnvConfigured] = useState(false);
   const [shamCashKvConfigured, setShamCashKvConfigured] = useState(false);
+  const [shamCashSecretSource, setShamCashSecretSource] = useState<'kv' | 'env' | 'none'>('none');
   const [shamCashSecretInput, setShamCashSecretInput] = useState('');
   const [savingShamCashSecret, setSavingShamCashSecret] = useState(false);
+  const [shamCashTestText, setShamCashTestText] = useState('');
+  const [testingShamCashParser, setTestingShamCashParser] = useState(false);
+  const [shamCashTestResult, setShamCashTestResult] = useState<{
+    ok: boolean;
+    message: string;
+    parsed?: { transactionId: string; amount: number; currency: string };
+  } | null>(null);
+  const [copiedWebhookField, setCopiedWebhookField] = useState<string | null>(null);
 
   // Resellers & Distributors Program state (Super Admin only)
   const [resellerCfg, setResellerCfg] = useState<ResellerProgramConfig>({
@@ -1027,8 +1038,12 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       if (res.ok) {
         const data = await res.json();
         setShamCashTransfers(Array.isArray(data.transfers) ? data.transfers : []);
+        setShamCashDebugLogs(Array.isArray(data.debugLogs) ? data.debugLogs : []);
         setShamCashEnvConfigured(Boolean(data.envSecretConfigured));
         setShamCashKvConfigured(Boolean(data.kvSecretConfigured));
+        setShamCashSecretSource(
+          data.secretSource === 'kv' || data.secretSource === 'env' ? data.secretSource : 'none'
+        );
       }
     } catch {
       // ignore
@@ -1040,8 +1055,8 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const handleSaveShamCashSecret = async () => {
     if (!authToken || !isSuperAdmin) return;
     const sec = shamCashSecretInput.trim();
-    if (sec.length < 8) {
-      showSavedFeedback('مفتاح أمان الـ Webhook يجب أن يكون 8 محارف على الأقل.');
+    if (sec.length < 12) {
+      showSavedFeedback('مفتاح أمان الـ Webhook يجب أن يكون 12 محرفاً على الأقل.');
       return;
     }
     setSavingShamCashSecret(true);
@@ -1061,11 +1076,56 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       }
       setShamCashSecretInput('');
       setShamCashKvConfigured(true);
+      setShamCashSecretSource('kv');
       showSavedFeedback(data.message || 'تم حفظ مفتاح Webhook بنجاح!');
       fetchShamCashTransfers();
     } finally {
       setSavingShamCashSecret(false);
     }
+  };
+
+  const handleTestShamCashParser = async () => {
+    if (!authToken || !isSuperAdmin) return;
+    const raw = shamCashTestText.trim();
+    if (!raw) {
+      setShamCashTestResult({ ok: false, message: 'ألصق نص إشعار شام كاش أولاً للاختبار.' });
+      return;
+    }
+    setTestingShamCashParser(true);
+    setShamCashTestResult(null);
+    try {
+      const res = await fetch('/api/admin/shamcash-webhook-test', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ raw_text: raw }),
+      });
+      const data = await res.json();
+      if (data.ok && data.parsed) {
+        setShamCashTestResult({
+          ok: true,
+          message: `نجح الاستخراج ✓ — رقم العملية: #${data.parsed.transactionId} | المبلغ: ${data.parsed.amount} ${data.parsed.currency}`,
+          parsed: data.parsed,
+        });
+      } else {
+        setShamCashTestResult({
+          ok: false,
+          message: `لم يتم استخراج البيانات (${data.code || 'PARSE_ERROR'}): ${data.error || 'تأكد من وجود المبلغ ورقم الحوالة في النص.'}`,
+        });
+      }
+    } catch {
+      setShamCashTestResult({ ok: false, message: 'تعذر الاتصال بالخادم لاختبار النص.' });
+    } finally {
+      setTestingShamCashParser(false);
+    }
+  };
+
+  const copyWebhookText = (id: string, value: string) => {
+    void navigator.clipboard?.writeText(value);
+    setCopiedWebhookField(id);
+    window.setTimeout(() => setCopiedWebhookField((prev) => (prev === id ? null : prev)), 2000);
   };
 
   const handleReviewKyc = async (userId: string, action: 'APPROVE' | 'REJECT') => {
@@ -4458,10 +4518,10 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     <div>
                       <h3 className="text-sm font-black text-white flex items-center gap-2">
                         <BadgeCheck className="w-4 h-4 text-emerald-400" />
-                        <span>أتمتة شام كاش التلقائية (Webhook إشعارات الهاتف)</span>
+                        <span>أتمتة شام كاش التلقائية (Webhook إشعارات MacroDroid)</span>
                       </h3>
                       <p className="text-[11px] text-slate-400 mt-0.5">
-                        يستقبل إشعارات الحوالات الواردة من تطبيق الدفع على جهازك عبر ربط الإشعارات، ويطابق رقم الحوالة والمبلغ تلقائياً ويشحن الرصيد فوراً.
+                        يستقبل إشعارات الحوالات الواردة من تطبيق شام كاش عبر MacroDroid (بصيغة JSON أو نص عادي)، ويطابق رقم الحوالة والمبلغ تلقائياً ويشحن الرصيد فوراً.
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
@@ -4472,8 +4532,10 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                             : 'bg-amber-500/20 text-amber-300'
                         }`}
                       >
-                        {shamCashEnvConfigured || shamCashKvConfigured
-                          ? 'مفتاح الحماية مفعّل ✓'
+                        {shamCashSecretSource === 'kv'
+                          ? 'مفتاح لوحة التحكم مفعّل ✓'
+                          : shamCashSecretSource === 'env' || shamCashEnvConfigured
+                          ? 'مفتاح الخادم مفعّل ✓'
                           : 'أضف x-webhook-secret'}
                       </span>
                       <button
@@ -4492,26 +4554,63 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-[11px]">
                     <div className="p-2.5 rounded-xl bg-[#070A12] border border-white/10 space-y-1">
-                      <div className="text-slate-400 font-bold">رابط Webhook السحابي (الموصى به):</div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-slate-400 font-bold">رابط Webhook السحابي (الموصى به):</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            copyWebhookText(
+                              'primary-url',
+                              'https://kfraikkxjixyybvlzuce.supabase.co/functions/v1/shamcash-webhook'
+                            )
+                          }
+                          className="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 text-[10px] font-bold cursor-pointer"
+                        >
+                          {copiedWebhookField === 'primary-url' ? 'تم النسخ ✓' : 'نسخ'}
+                        </button>
+                      </div>
                       <code className="block font-mono text-cyan-300 break-all" dir="ltr">
                         https://kfraikkxjixyybvlzuce.supabase.co/functions/v1/shamcash-webhook
                       </code>
                     </div>
                     <div className="p-2.5 rounded-xl bg-[#070A12] border border-white/10 space-y-1">
-                      <div className="text-slate-400 font-bold">رابط Webhook البديل (API الرئيسي):</div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-slate-400 font-bold">رابط Webhook البديل (API السحابي):</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            copyWebhookText(
+                              'backup-url',
+                              'https://kfraikkxjixyybvlzuce.supabase.co/functions/v1/api/webhooks/shamcash'
+                            )
+                          }
+                          className="px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-[10px] font-bold cursor-pointer"
+                        >
+                          {copiedWebhookField === 'backup-url' ? 'تم النسخ ✓' : 'نسخ'}
+                        </button>
+                      </div>
                       <code className="block font-mono text-emerald-300 break-all" dir="ltr">
-                        {`${window.location.origin}/api/webhooks/shamcash`}
+                        https://kfraikkxjixyybvlzuce.supabase.co/functions/v1/api/webhooks/shamcash
                       </code>
                     </div>
                   </div>
 
-                  {!shamCashEnvConfigured && (
-                    <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-xl bg-[#070A12] border border-white/10">
+                  {/* Always allow Super Admin to set/update x-webhook-secret so it matches MacroDroid */}
+                  <div className="p-2.5 rounded-xl bg-[#070A12] border border-white/10 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span className="text-slate-300 font-bold">
+                        تعيين أو تحديث مفتاح الحماية <code className="font-mono text-cyan-300">x-webhook-secret</code>:
+                      </span>
+                      <span className="text-[10px] text-slate-400">
+                        ضع نفس المفتاح بالضبط في MacroDroid (هيدر x-webhook-secret أو ?secret=المفتاح)
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
                       <input
                         type="text"
                         value={shamCashSecretInput}
                         onChange={(e) => setShamCashSecretInput(e.target.value)}
-                        placeholder="أدخل مفتاح x-webhook-secret المطابق لإعدادات الربط (8+ محارف)"
+                        placeholder="أدخل مفتاح أمان قوي (12 محرفاً على الأقل) لمطابقته مع MacroDroid"
                         dir="ltr"
                         className="flex-1 min-w-[200px] px-3 py-1.5 text-xs font-mono rounded-lg bg-[#0B0F1A] border border-white/10 text-white"
                       />
@@ -4521,18 +4620,134 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                         disabled={savingShamCashSecret}
                         className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
                       >
-                        {savingShamCashSecret ? 'جاري الحفظ...' : 'حفظ مفتاح Webhook'}
+                        {savingShamCashSecret ? 'جاري الحفظ...' : 'حفظ / تحديث المفتاح'}
                       </button>
                     </div>
-                  )}
+                  </div>
+
+                  {/* Quick MacroDroid Body Template */}
+                  <div className="p-2.5 rounded-xl bg-[#070A12] border border-cyan-500/20 space-y-1.5 text-[11px]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold text-cyan-300">
+                        إعداد HTTP Request الصحيح في MacroDroid (POST — text/plain أو application/json):
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => copyWebhookText('macro-body', '[not_title]\n[notification]')}
+                        className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/15 text-white text-[10px] font-bold cursor-pointer"
+                      >
+                        {copiedWebhookField === 'macro-body' ? 'تم النسخ ✓' : 'نسخ نص Body'}
+                      </button>
+                    </div>
+                    <div className="text-[10px] text-slate-400 leading-relaxed">
+                      • <strong className="text-slate-200">Method:</strong> POST &nbsp;|&nbsp;{' '}
+                      <strong className="text-slate-200">Header:</strong>{' '}
+                      <code className="font-mono text-amber-300" dir="ltr">x-webhook-secret</code> = مفتاحك أعلاه &nbsp;|&nbsp;{' '}
+                      <strong className="text-slate-200">Content Body (Text):</strong>{' '}
+                      <code className="font-mono text-emerald-300" dir="ltr">[not_title]</code> وسطر جديد ثم{' '}
+                      <code className="font-mono text-emerald-300" dir="ltr">[notification]</code> (يدعم النص العادي و JSON متعدد الأسطر).
+                    </div>
+                  </div>
+
+                  {/* Live Parser Dry-Run Tester */}
+                  <div className="p-2.5 rounded-xl bg-[#070A12] border border-white/10 space-y-2">
+                    <div className="text-[11px] font-bold text-slate-300">
+                      اختبار قراءة نص إشعار شام كاش (تجربة فورية دون تعديل الرصيد):
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        value={shamCashTestText}
+                        onChange={(e) => setShamCashTestText(e.target.value)}
+                        placeholder="ألصق نص الإشعار الحقيقي الذي وصلك من شام كاش هنا لاختبار استخراج المبلغ ورقم الحوالة..."
+                        className="flex-1 min-w-[220px] px-3 py-1.5 text-xs rounded-lg bg-[#0B0F1A] border border-white/10 text-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleTestShamCashParser}
+                        disabled={testingShamCashParser}
+                        className="px-3.5 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                      >
+                        {testingShamCashParser ? 'جاري الفحص...' : 'اختبار الاستخراج'}
+                      </button>
+                    </div>
+                    {shamCashTestResult && (
+                      <div
+                        className={`px-3 py-2 rounded-lg text-[11px] font-bold ${
+                          shamCashTestResult.ok
+                            ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                            : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
+                        }`}
+                      >
+                        {shamCashTestResult.message}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Live Diagnostic Log of MacroDroid HTTP Requests */}
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-bold text-cyan-300">
+                      سجل اتصالات MacroDroid الأخيرة ({shamCashDebugLogs.length}) — يكشف أي خطأ فوراً:
+                    </div>
+                    {shamCashDebugLogs.length === 0 ? (
+                      <div className="py-3.5 px-3 text-center text-[11px] text-amber-300/90 bg-amber-500/10 rounded-xl border border-amber-500/20">
+                        لم يصل أي اتصال HTTP من MacroDroid إلى الخادم بعد. إذا وصلك إشعار شام كاش ولم يظهر هنا، فهذا يعني أن MacroDroid لم يُطلق الـ Macro أو أرسل إلى رابط خاطئ (تحقق من صلاحية Notification Access واستثناء البطارية في هاتفك).
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5 max-h-52 overflow-y-auto">
+                        {shamCashDebugLogs.slice(0, 15).map((lg) => (
+                          <div
+                            key={lg.id}
+                            className="p-2 rounded-xl bg-[#070A12] border border-white/10 text-[11px] space-y-1"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span
+                                  className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-black ${
+                                    lg.status >= 200 && lg.status < 300
+                                      ? 'bg-emerald-500/20 text-emerald-300'
+                                      : lg.status === 401
+                                      ? 'bg-rose-500/20 text-rose-300'
+                                      : 'bg-amber-500/20 text-amber-300'
+                                  }`}
+                                >
+                                  HTTP {lg.status}
+                                </span>
+                                <span className="font-mono text-slate-200 font-bold">{lg.outcome}</span>
+                                {lg.parsedTxId && (
+                                  <span className="font-mono text-cyan-300" dir="ltr">
+                                    #{lg.parsedTxId}
+                                  </span>
+                                )}
+                                {typeof lg.parsedAmount === 'number' && (
+                                  <span className="font-mono text-emerald-300" dir="ltr">
+                                    {lg.parsedAmount} {lg.parsedCurrency || ''}
+                                  </span>
+                                )}
+                              </div>
+                              <span className="text-[10px] text-slate-500 font-mono" dir="ltr">
+                                {new Date(lg.at).toLocaleString('ar-SY')}
+                              </span>
+                            </div>
+                            {lg.detail && <div className="text-[10px] text-slate-300">{lg.detail}</div>}
+                            {lg.rawPreview && (
+                              <div className="text-[10px] text-slate-500 truncate" title={lg.rawPreview}>
+                                النص المستلم: {lg.rawPreview}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
 
                   <div className="space-y-1.5">
                     <div className="text-xs font-bold text-slate-300">
-                      آخر الحوالات الواردة تلقائياً ({shamCashTransfers.length}):
+                      آخر الحوالات الواردة والمحفوظة ({shamCashTransfers.length}):
                     </div>
                     {shamCashTransfers.length === 0 ? (
-                      <div className="py-5 text-center text-xs text-slate-500 bg-[#070A12] rounded-xl border border-white/5">
-                        لم يتم استقبال إشعارات حوالات تلقائية بعد.
+                      <div className="py-4 text-center text-xs text-slate-500 bg-[#070A12] rounded-xl border border-white/5">
+                        لم يتم حفظ حوالات واردة صالحة بعد.
                       </div>
                     ) : (
                       <div className="space-y-1.5 max-h-60 overflow-y-auto">
@@ -5828,8 +6043,8 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   <div className="space-y-0.5">
                     <div>
                       <strong className="text-white">رابط Webhook سيرياتيل كاش (MacroDroid):</strong>{' '}
-                      <code className="font-mono text-cyan-300" dir="ltr">
-                        {`${window.location.origin}/api/webhooks/syriatel`}
+                      <code className="font-mono text-cyan-300 break-all" dir="ltr">
+                        https://kfraikkxjixyybvlzuce.supabase.co/functions/v1/api/webhooks/syriatel
                       </code>
                     </div>
                     <div className="text-[10px] text-slate-400">
