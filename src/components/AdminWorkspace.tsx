@@ -1757,15 +1757,49 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       showSavedFeedback('يرجى اختيار صورة بصيغة PNG أو JPG أو WEBP فقط.');
       return;
     }
-    if (file.size > maxBytes) {
-      showSavedFeedback(`حجم الصورة كبير جداً (الحد الأقصى ${Math.round(maxBytes / 1024)}KB).`);
+    if (file.size > Math.max(maxBytes, 5 * 1024 * 1024)) {
+      showSavedFeedback('حجم الصورة كبير جداً (الحد الأقصى 5MB).');
       return;
     }
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        onLoaded(reader.result);
-      }
+      if (typeof reader.result !== 'string') return;
+      const rawDataUrl = reader.result;
+      const isIcon = maxBytes <= 600_000;
+      const targetMaxDim = isIcon ? 160 : 480;
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const natW = img.naturalWidth || targetMaxDim;
+          const natH = img.naturalHeight || targetMaxDim;
+          const scale = Math.min(1, targetMaxDim / Math.max(natW, natH));
+          const w = Math.max(1, Math.round(natW * scale));
+          const h = Math.max(1, Math.round(natH * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            onLoaded(rawDataUrl);
+            return;
+          }
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
+          ctx.drawImage(img, 0, 0, w, h);
+          const compressed = isIcon
+            ? canvas.toDataURL('image/webp', 0.86)
+            : canvas.toDataURL('image/png');
+          const outUrl =
+            compressed.startsWith('data:image/') && compressed.length < rawDataUrl.length
+              ? compressed
+              : rawDataUrl;
+          onLoaded(outUrl);
+        } catch {
+          onLoaded(rawDataUrl);
+        }
+      };
+      img.onerror = () => onLoaded(rawDataUrl);
+      img.src = rawDataUrl;
     };
     reader.readAsDataURL(file);
   };

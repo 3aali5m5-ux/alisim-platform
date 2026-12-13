@@ -747,6 +747,14 @@ async function loadLiveSnapshotFromSupabase(authUser: AuthRecord | null) {
         serverConfig.syriatelMerchantName = String(g.account_holder || '');
       }
     }
+    const rawIcon = typeof meta.iconUrl === 'string' ? meta.iconUrl.trim() : '';
+    const rawQr = typeof meta.qrImageUrl === 'string' ? meta.qrImageUrl.trim() : '';
+    const servedIconUrl = rawIcon.startsWith('data:image/')
+      ? `/api/gateway-asset/${encodeURIComponent(String(g.id))}/icon?v=${fastAssetHashServer(rawIcon)}`
+      : rawIcon || undefined;
+    const servedQrUrl = rawQr.startsWith('data:image/')
+      ? `/api/gateway-asset/${encodeURIComponent(String(g.id))}/qr?v=${fastAssetHashServer(rawQr)}`
+      : rawQr || undefined;
     return {
       id: String(g.id),
       code: String(g.code),
@@ -754,8 +762,8 @@ async function loadLiveSnapshotFromSupabase(authUser: AuthRecord | null) {
       accountAddress: String(g.account_address || ''),
       accountHolder: String(g.account_holder || ''),
       qrCodeText: String(g.qr_code_text || g.account_address || ''),
-      iconUrl: meta.iconUrl,
-      qrImageUrl: meta.qrImageUrl,
+      iconUrl: servedIconUrl,
+      qrImageUrl: servedQrUrl,
       minTopUpAmount: Number(g.min_topup_amount || 1),
       currency: (g.currency || 'USD') as 'USD' | 'USDT' | 'SYP' | 'TRY',
       isEnabled: g.is_enabled !== false,
@@ -1049,8 +1057,20 @@ async function loadLiveSnapshotFromSupabase(authUser: AuthRecord | null) {
   const pinnedCountries = Array.isArray(fav?.pinned_countries) ? fav.pinned_countries : [];
   const pinnedServices = Array.isArray(fav?.pinned_services) ? fav.pinned_services : [];
 
+  const rawCms = appRow?.cms_payload && typeof appRow.cms_payload === 'object' ? appRow.cms_payload : null;
+  const servedCms =
+    rawCms
+      ? {
+          ...rawCms,
+          siteLogoUrl:
+            typeof rawCms.siteLogoUrl === 'string' && rawCms.siteLogoUrl.trim().startsWith('data:image/')
+              ? `/api/brand-icon.png?size=512&v=${fastAssetHashServer(rawCms.siteLogoUrl.trim())}`
+              : rawCms.siteLogoUrl,
+        }
+      : null;
+
   return {
-    cmsConfig: appRow?.cms_payload && typeof appRow.cms_payload === 'object' ? appRow.cms_payload : null,
+    cmsConfig: servedCms,
     walletUsd: realWalletUsd,
     paymentGateways,
     pricingOverrides,
@@ -1580,6 +1600,61 @@ function isSafeExternalHttpsUrl(rawUrl: string): boolean {
   }
 }
 
+function fastAssetHashServer(val: string): string {
+  let h = 2166136261;
+  const sample = `${val.length}|${val.slice(0, 96)}|${val.slice(-48)}`;
+  for (let i = 0; i < sample.length; i += 1) {
+    h ^= sample.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
+let cachedGatewayMetaServer: { timestamp: number; data: Record<string, PaymentGatewayMetaEntry> } | null = null;
+
+app.get('/api/gateway-asset/:id/:kind', async (req, res) => {
+  const gwId = String(req.params.id || '').trim();
+  const kind = String(req.params.kind || '').trim();
+  if (!/^[A-Za-z0-9._-]{1,80}$/.test(gwId) || (kind !== 'icon' && kind !== 'qr')) {
+    return res.status(400).end();
+  }
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+
+  let gwMeta: Record<string, PaymentGatewayMetaEntry>;
+  if (cachedGatewayMetaServer && Date.now() - cachedGatewayMetaServer.timestamp < 5 * 60_000) {
+    gwMeta = cachedGatewayMetaServer.data;
+  } else {
+    gwMeta = await getKvValue<Record<string, PaymentGatewayMetaEntry>>('payment_gateways_meta', {});
+    cachedGatewayMetaServer = { timestamp: Date.now(), data: gwMeta && typeof gwMeta === 'object' ? gwMeta : {} };
+  }
+  const entry = gwMeta[gwId] || gwMeta[gwId.toLowerCase()];
+  const rawMedia = typeof (kind === 'icon' ? entry?.iconUrl : entry?.qrImageUrl) === 'string'
+    ? String(kind === 'icon' ? entry.iconUrl : entry.qrImageUrl).trim()
+    : '';
+
+  const dataUrlMatch = /^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=\s]+)$/i.exec(rawMedia);
+  if (dataUrlMatch) {
+    try {
+      const mime = dataUrlMatch[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : dataUrlMatch[1].toLowerCase();
+      const buf = Buffer.from(dataUrlMatch[2].replace(/\s+/g, ''), 'base64');
+      if (buf.length > 0 && buf.length <= 4 * 1024 * 1024) {
+        res.setHeader('Content-Type', mime);
+        res.setHeader('Cache-Control', req.query.v ? 'public, max-age=86400, immutable' : 'public, max-age=600');
+        return res.status(200).send(buf);
+      }
+    } catch {
+      // ignore
+    }
+  }
+  if (rawMedia.startsWith('https://') && isSafeExternalHttpsUrl(rawMedia)) {
+    res.setHeader('Cache-Control', 'public, max-age=600');
+    return res.redirect(302, rawMedia);
+  }
+  return res.status(404).end();
+});
+
 async function loadLatestBrandCmsForManifest(): Promise<{
   platformName: string;
   appShortName: string;
@@ -1589,7 +1664,7 @@ async function loadLatestBrandCmsForManifest(): Promise<{
   let appShortName = 'alisim';
   let siteLogoUrl = './pwa-192x192.png';
   try {
-    const rows = await supabaseSelect<any>('app_settings', '?id=eq.1&select=cms_payload&limit=1');
+    const rows = await supabaseSelect<any>('app_settings', '?id=eq.global_config&select=cms_payload&limit=1');
     const cms = rows[0]?.cms_payload;
     if (cms && typeof cms === 'object') {
       if (typeof cms.platformName === 'string' && cms.platformName.trim()) {
@@ -1615,15 +1690,18 @@ app.get('/api/brand-icon.png', async (req, res) => {
   const sizeParam = String(req.query.size || '512');
   const brand = await loadLatestBrandCmsForManifest();
   const logo = brand.siteLogoUrl || '';
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
 
-  const dataUrlMatch = /^data:(image\/(?:png|jpeg|jpg|webp|svg\+xml));base64,([A-Za-z0-9+/=\s]+)$/i.exec(logo);
+  const dataUrlMatch = /^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=\s]+)$/i.exec(logo);
   if (dataUrlMatch) {
     try {
       const mime = dataUrlMatch[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : dataUrlMatch[1].toLowerCase();
       const buf = Buffer.from(dataUrlMatch[2].replace(/\s+/g, ''), 'base64');
       if (buf.length > 0 && buf.length <= 4 * 1024 * 1024) {
         res.setHeader('Content-Type', mime);
-        res.setHeader('Cache-Control', 'public, max-age=300');
+        res.setHeader('Cache-Control', req.query.v ? 'public, max-age=86400, immutable' : 'public, max-age=300');
         return res.status(200).send(buf);
       }
     } catch {
@@ -1721,12 +1799,15 @@ app.get('/api/manifest.webmanifest', async (req, res) => {
 
 app.get('/api/bootstrap', async (req, res) => {
   const authUser = await resolveAuthUserFromRequest(req);
+  const isStaff = Boolean(authUser && (authUser.role === 'ADMIN' || authUser.role === 'MODERATOR'));
   const [ , syncStatus, dynamicCountries, dbSnap, shamSecret] = await Promise.all([
     checkSupabaseHealth(),
-    syncProviderBalance(),
+    isStaff
+      ? syncProviderBalance()
+      : Promise.resolve({ isLive: Boolean(serverConfig.grizzlyApiKey.trim()), balanceRub: null as number | null, error: undefined }),
     fetchDynamicCountries(),
     loadLiveSnapshotFromSupabase(authUser),
-    getEffectiveShamCashWebhookSecret(),
+    isStaff ? getEffectiveShamCashWebhookSecret() : Promise.resolve(''),
   ]);
   const balanceUsd =
     syncStatus.balanceRub !== null
@@ -10049,20 +10130,27 @@ app.post('/api/supabase/sync', requireAdmin, async (req, res) => {
   let syncedTables = 0;
 
   try {
-    // 1. app_settings
+    // 1. app_settings (preserve existing stored Base64 logo if incoming URL is our own /brand-icon.png proxy)
+    let cmsToPersist = body.cmsConfig && typeof body.cmsConfig === 'object' ? { ...body.cmsConfig } : {};
+    if (typeof cmsToPersist.siteLogoUrl === 'string' && cmsToPersist.siteLogoUrl.includes('/brand-icon.png')) {
+      const existingBrand = await loadLatestBrandCmsForManifest();
+      if (existingBrand.siteLogoUrl && existingBrand.siteLogoUrl.startsWith('data:image/')) {
+        cmsToPersist.siteLogoUrl = existingBrand.siteLogoUrl;
+      }
+    }
     const rSettings = await fetch(`${cfg.url}/rest/v1/app_settings`, {
       method: 'POST',
       headers,
       body: JSON.stringify({
         id: 'global_config',
-        platform_name: String(body.cmsConfig?.platformName || 'alisim'),
+        platform_name: String(cmsToPersist?.platformName || 'alisim'),
         sms_markup_percent: serverConfig.smsMarkupPercent,
         esim_markup_percent: serverConfig.esimMarkupPercent,
         usd_to_syp_rate: serverConfig.usdToSypRate,
         usd_to_try_rate: serverConfig.usdToTryRate,
         usd_to_usdt_rate: 1,
         rub_to_usd_rate: serverConfig.rubToUsdRate,
-        cms_payload: body.cmsConfig || {},
+        cms_payload: cmsToPersist,
       }),
     });
     if (rSettings.ok || rSettings.status === 201 || rSettings.status === 204) syncedTables++;
@@ -10109,6 +10197,7 @@ app.post('/api/supabase/sync', requireAdmin, async (req, res) => {
     // 4. payment_gateways + extended metadata (badges, icons, QR images, custom fields)
     if (Array.isArray(body.paymentGateways) && body.paymentGateways.length > 0) {
       const nowIso = new Date().toISOString();
+      const existingGwMeta = await getKvValue<Record<string, PaymentGatewayMetaEntry>>('payment_gateways_meta', {});
       const metaMap: Record<string, PaymentGatewayMetaEntry> = {};
       const incomingIds = new Set<string>();
       const gwPayload = body.paymentGateways.map((g: any) => {
@@ -10127,6 +10216,15 @@ app.post('/api/supabase/sync', requireAdmin, async (req, res) => {
           serverConfig.syriatelMerchantCode = cleanAddr;
           serverConfig.syriatelMerchantName = String(g.accountHolder || '').trim();
         }
+        const prevMeta = existingGwMeta?.[cleanId] || existingGwMeta?.[code] || {};
+        const incomingIcon = typeof g.iconUrl === 'string' ? g.iconUrl.trim() : '';
+        const incomingQr = typeof g.qrImageUrl === 'string' ? g.qrImageUrl.trim() : '';
+        const resolvedIcon = incomingIcon.includes('/gateway-asset/')
+          ? prevMeta.iconUrl
+          : sanitizeGatewayMediaUrl(g.iconUrl, 900_000);
+        const resolvedQr = incomingQr.includes('/gateway-asset/')
+          ? prevMeta.qrImageUrl
+          : sanitizeGatewayMediaUrl(g.qrImageUrl, 2_200_000);
         const safeFields = Array.isArray(g.customFields)
           ? g.customFields.slice(0, 15).map((f: any) => ({
               id: String(f?.id || `cf-${Date.now()}`),
@@ -10148,8 +10246,8 @@ app.post('/api/supabase/sync', requireAdmin, async (req, res) => {
             typeof g.allowReceiptUpload === 'boolean' ? g.allowReceiptUpload : undefined,
           requireReceiptUpload:
             typeof g.requireReceiptUpload === 'boolean' ? g.requireReceiptUpload : undefined,
-          iconUrl: sanitizeGatewayMediaUrl(g.iconUrl, 900_000),
-          qrImageUrl: sanitizeGatewayMediaUrl(g.qrImageUrl, 2_200_000),
+          iconUrl: resolvedIcon,
+          qrImageUrl: resolvedQr,
           customFields: safeFields,
         };
         return {
@@ -10178,6 +10276,7 @@ app.post('/api/supabase/sync', requireAdmin, async (req, res) => {
         body: JSON.stringify(gwPayload),
       });
       await setKvValue('payment_gateways_meta', metaMap);
+      cachedGatewayMetaServer = { timestamp: Date.now(), data: metaMap };
       for (const row of existingGwRows) {
         const oldId = String(row.id);
         if (!incomingIds.has(oldId)) {

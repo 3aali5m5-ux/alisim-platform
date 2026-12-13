@@ -92,16 +92,30 @@ interface LiveGrizzlyServiceMeta {
 
 let cachedDynamicCountries: { timestamp: number; list: LiveGrizzlyCountryItem[] } | null = null;
 let cachedDynamicServices: { timestamp: number; map: Map<string, LiveGrizzlyServiceMeta> } | null = null;
+let cachedProviderBalance: { timestamp: number; value: { isLive: boolean; balanceRub: number | null; error?: string } } | null = null;
+let cachedGatewayMeta: { timestamp: number; data: Record<string, any> } | null = null;
+let cachedBrandLogo: { timestamp: number; logo: string } | null = null;
+const cachedPricesV3ByCountry = new Map<
+  string,
+  { timestamp: number; data: Record<string, { cost: number; count: number; rawTiers?: { providerId: string; count: number; priceRub: number }[] }> }
+>();
 
-async function fetchDynamicCountries(): Promise<LiveGrizzlyCountryItem[]> {
-  if (
-    cachedDynamicCountries &&
-    cachedDynamicCountries.list.length > 0 &&
-    Date.now() - cachedDynamicCountries.timestamp < 10 * 60_000
-  ) {
-    return cachedDynamicCountries.list;
+function fastAssetHash(val: string): string {
+  let h = 2166136261;
+  const sample = `${val.length}|${val.slice(0, 96)}|${val.slice(-48)}`;
+  for (let i = 0; i < sample.length; i += 1) {
+    h ^= sample.charCodeAt(i);
+    h = Math.imul(h, 16777619);
   }
+  return (h >>> 0).toString(36);
+}
 
+function isSelfProxyAssetUrl(urlStr: string, marker: "/gateway-asset/" | "/brand-icon.png"): boolean {
+  const s = urlStr.trim();
+  return s.includes(marker);
+}
+
+async function fetchLiveCountriesFromGrizzly(): Promise<LiveGrizzlyCountryItem[]> {
   const list: LiveGrizzlyCountryItem[] = [];
   const seenIds = new Set<string>();
   const handlerCountriesMap = new Map<string, any>();
@@ -109,7 +123,7 @@ async function fetchDynamicCountries(): Promise<LiveGrizzlyCountryItem[]> {
   const [webRes, handlerRaw] = await Promise.all([
     fetch(
       "https://grizzlysms.com/api/country?per-page=500&fields=external_id,name,phone_code,popular,sort,sort_list,status,slug,icon_id,name_intl",
-      { signal: AbortSignal.timeout(8000) }
+      { signal: AbortSignal.timeout(4500) }
     ).catch(() => null),
     Deno.env.get("GRIZZLY_API_KEY")?.trim()
       ? callGrizzlyApi({ action: "getCountries" }).catch(() => "")
@@ -182,7 +196,7 @@ async function fetchDynamicCountries(): Promise<LiveGrizzlyCountryItem[]> {
       if (!id || seenIds.has(id)) continue;
       seenIds.add(id);
       const eng = String(v?.eng || v?.name || v?.title || `Country #${id}`).trim();
-      const dial = v?.phone_code ? `+${String(v.phone_code).replace(/^\+/, "")}` : "";
+      const dial = v?.phone_code ? `+${String(v?.phone_code).replace(/^\+/, "")}` : "";
       list.push({
         id,
         nameAr: eng,
@@ -201,11 +215,53 @@ async function fetchDynamicCountries(): Promise<LiveGrizzlyCountryItem[]> {
   return list;
 }
 
+async function fetchDynamicCountries(supabase?: any): Promise<LiveGrizzlyCountryItem[]> {
+  if (
+    cachedDynamicCountries &&
+    cachedDynamicCountries.list.length > 0 &&
+    Date.now() - cachedDynamicCountries.timestamp < 30 * 60_000
+  ) {
+    return cachedDynamicCountries.list;
+  }
+
+  // Fast cold-start fallback: read persisted snapshot from platform_kv_store (<40ms instead of waiting up to 8s on GrizzlySMS)
+  if (supabase) {
+    try {
+      const snap = await getKvValue<{ updatedAt?: number; list?: LiveGrizzlyCountryItem[] } | null>(
+        supabase,
+        "cached_countries_list",
+        null
+      );
+      if (snap && Array.isArray(snap.list) && snap.list.length > 10) {
+        cachedDynamicCountries = { timestamp: Date.now(), list: snap.list };
+        const ageMs = Date.now() - Number(snap.updatedAt || 0);
+        if (ageMs > 6 * 60 * 60_000) {
+          // Stale-while-revalidate in background without blocking caller
+          fetchLiveCountriesFromGrizzly()
+            .then((fresh) => {
+              if (fresh.length > 10) {
+                return setKvValue(supabase, "cached_countries_list", { updatedAt: Date.now(), list: fresh });
+              }
+            })
+            .catch(() => {});
+        }
+        return snap.list;
+      }
+    } catch {}
+  }
+
+  const live = await fetchLiveCountriesFromGrizzly();
+  if (supabase && live.length > 10) {
+    setKvValue(supabase, "cached_countries_list", { updatedAt: Date.now(), list: live }).catch(() => {});
+  }
+  return live;
+}
+
 async function fetchLiveGrizzlyServicesMap(): Promise<Map<string, LiveGrizzlyServiceMeta>> {
   if (
     cachedDynamicServices &&
     cachedDynamicServices.map.size > 0 &&
-    Date.now() - cachedDynamicServices.timestamp < 10 * 60_000
+    Date.now() - cachedDynamicServices.timestamp < 30 * 60_000
   ) {
     return cachedDynamicServices.map;
   }
@@ -550,17 +606,27 @@ async function callGrizzlyApi(params: Record<string, string>): Promise<string> {
   return (await resp.text()).trim();
 }
 
-async function getProviderBalance(): Promise<{ isLive: boolean; balanceRub: number | null; error?: string }> {
+async function getProviderBalance(forceFresh = false): Promise<{ isLive: boolean; balanceRub: number | null; error?: string }> {
   const apiKey = (Deno.env.get("GRIZZLY_API_KEY") || "").trim();
   if (!apiKey) return { isLive: false, balanceRub: null };
+  if (!forceFresh && cachedProviderBalance && Date.now() - cachedProviderBalance.timestamp < 60_000) {
+    return cachedProviderBalance.value;
+  }
   try {
-    const text = await callGrizzlyApi({ action: "getBalance" });
+    const url = new URL("https://api.grizzlysms.com/stubs/handler_api.php");
+    url.searchParams.set("api_key", apiKey);
+    url.searchParams.set("action", "getBalance");
+    const resp = await fetch(url.toString(), { signal: AbortSignal.timeout(3500) });
+    const text = (await resp.text()).trim();
     if (text.startsWith("ACCESS_BALANCE:")) {
       const rub = parseFloat(text.split(":")[1] || "0");
-      return { isLive: true, balanceRub: Number.isNaN(rub) ? 0 : rub };
+      const val = { isLive: true, balanceRub: Number.isNaN(rub) ? 0 : rub };
+      cachedProviderBalance = { timestamp: Date.now(), value: val };
+      return val;
     }
     return { isLive: false, balanceRub: null, error: text };
   } catch (e: any) {
+    if (cachedProviderBalance) return cachedProviderBalance.value;
     return { isLive: false, balanceRub: null, error: e?.message || "NETWORK_ERROR" };
   }
 }
@@ -1374,15 +1440,30 @@ Deno.serve(async (req: Request) => {
 
   try {
     // ------------------------------------------------------------------------
-    // 0. Dynamic PWA Brand Icon & Web App Manifest (Synced with Admin CMS)
+    // 0. Dynamic PWA Brand Icon, Gateway Assets & Web App Manifest
     // ------------------------------------------------------------------------
-    if (method === "GET" && path === "/api/brand-icon.png") {
-      const sizeParam = url.searchParams.get("size") || "512";
-      const cfg = await getAppSettings(supabase);
-      const cms = (cfg.cmsConfig && typeof cfg.cmsConfig === "object" ? cfg.cmsConfig : {}) as Record<string, any>;
-      const logo = typeof cms.siteLogoUrl === "string" ? cms.siteLogoUrl.trim() : "";
+    const publicAssetCorsHeaders: Record<string, string> = {
+      "Access-Control-Allow-Origin": "*",
+      "Cross-Origin-Resource-Policy": "cross-origin",
+      "X-Content-Type-Options": "nosniff",
+    };
 
-      const dataUrlMatch = /^data:(image\/(?:png|jpeg|jpg|webp|svg\+xml));base64,([A-Za-z0-9+/=\s]+)$/i.exec(logo);
+    const gwAssetMatch = method === "GET" ? /^\/api\/gateway-asset\/([A-Za-z0-9._-]{1,80})\/(icon|qr)$/.exec(path) : null;
+    if (gwAssetMatch) {
+      const gwId = decodeURIComponent(gwAssetMatch[1]);
+      const kind = gwAssetMatch[2] as "icon" | "qr";
+      let gwMeta: Record<string, any>;
+      if (cachedGatewayMeta && Date.now() - cachedGatewayMeta.timestamp < 5 * 60_000) {
+        gwMeta = cachedGatewayMeta.data;
+      } else {
+        gwMeta = await getKvValue<Record<string, any>>(supabase, "payment_gateways_meta", {});
+        cachedGatewayMeta = { timestamp: Date.now(), data: gwMeta && typeof gwMeta === "object" ? gwMeta : {} };
+      }
+      const entry = gwMeta[gwId] || gwMeta[gwId.toLowerCase()];
+      const rawMedia = typeof (kind === "icon" ? entry?.iconUrl : entry?.qrImageUrl) === "string"
+        ? String(kind === "icon" ? entry.iconUrl : entry.qrImageUrl).trim()
+        : "";
+      const dataUrlMatch = /^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=\s]+)$/i.exec(rawMedia);
       if (dataUrlMatch) {
         try {
           const mime = dataUrlMatch[1].toLowerCase() === "image/jpg" ? "image/jpeg" : dataUrlMatch[1].toLowerCase();
@@ -1390,12 +1471,54 @@ Deno.serve(async (req: Request) => {
           const bytes = new Uint8Array(binaryStr.length);
           for (let i = 0; i < binaryStr.length; i += 1) bytes[i] = binaryStr.charCodeAt(i);
           if (bytes.length > 0 && bytes.length <= 4 * 1024 * 1024) {
+            const hasVersion = Boolean(url.searchParams.get("v"));
             return new Response(bytes, {
               status: 200,
               headers: {
-                ...reqCorsHeaders,
+                ...publicAssetCorsHeaders,
                 "Content-Type": mime,
-                "Cache-Control": "public, max-age=300",
+                "Cache-Control": hasVersion ? "public, max-age=86400, immutable" : "public, max-age=600",
+              },
+            });
+          }
+        } catch {}
+      }
+      if (rawMedia.startsWith("https://") && isSafeExternalHttpsUrlEdge(rawMedia)) {
+        return new Response(null, {
+          status: 302,
+          headers: { ...publicAssetCorsHeaders, Location: rawMedia, "Cache-Control": "public, max-age=600" },
+        });
+      }
+      return new Response("Not Found", { status: 404, headers: publicAssetCorsHeaders });
+    }
+
+    if (method === "GET" && path === "/api/brand-icon.png") {
+      const sizeParam = url.searchParams.get("size") || "512";
+      let logo = "";
+      if (cachedBrandLogo && Date.now() - cachedBrandLogo.timestamp < 60_000) {
+        logo = cachedBrandLogo.logo;
+      } else {
+        const cfg = await getAppSettings(supabase);
+        const cms = (cfg.cmsConfig && typeof cfg.cmsConfig === "object" ? cfg.cmsConfig : {}) as Record<string, any>;
+        logo = typeof cms.siteLogoUrl === "string" ? cms.siteLogoUrl.trim() : "";
+        cachedBrandLogo = { timestamp: Date.now(), logo };
+      }
+
+      const dataUrlMatch = /^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=\s]+)$/i.exec(logo);
+      if (dataUrlMatch) {
+        try {
+          const mime = dataUrlMatch[1].toLowerCase() === "image/jpg" ? "image/jpeg" : dataUrlMatch[1].toLowerCase();
+          const binaryStr = atob(dataUrlMatch[2].replace(/\s+/g, ""));
+          const bytes = new Uint8Array(binaryStr.length);
+          for (let i = 0; i < binaryStr.length; i += 1) bytes[i] = binaryStr.charCodeAt(i);
+          if (bytes.length > 0 && bytes.length <= 4 * 1024 * 1024) {
+            const hasVersion = Boolean(url.searchParams.get("v"));
+            return new Response(bytes, {
+              status: 200,
+              headers: {
+                ...publicAssetCorsHeaders,
+                "Content-Type": mime,
+                "Cache-Control": hasVersion ? "public, max-age=86400, immutable" : "public, max-age=300",
               },
             });
           }
@@ -1405,7 +1528,7 @@ Deno.serve(async (req: Request) => {
       if (logo.startsWith("https://") && isSafeExternalHttpsUrlEdge(logo)) {
         return new Response(null, {
           status: 302,
-          headers: { ...reqCorsHeaders, Location: logo, "Cache-Control": "public, max-age=300" },
+          headers: { ...publicAssetCorsHeaders, Location: logo, "Cache-Control": "public, max-age=300" },
         });
       }
 
@@ -1413,10 +1536,10 @@ Deno.serve(async (req: Request) => {
       const fallbackBase = url.searchParams.get("base") || "/alisim-platform/";
       const safeOrig = isSafeExternalHttpsUrlEdge(fallbackOrigin) ? new URL(fallbackOrigin).origin : "https://3aali5m5-ux.github.io";
       const safeBase = /^\/[A-Za-z0-9._\-/]*\/$/.test(fallbackBase) ? fallbackBase : "/";
-      const fileName = sizeParam === "192" ? "pwa-192x192.png?v=3" : "pwa-512x512.png?v=3";
+      const fileName = sizeParam === "192" ? "pwa-192x192.png?v=6" : "pwa-512x512.png?v=6";
       return new Response(null, {
         status: 302,
-        headers: { ...reqCorsHeaders, Location: `${safeOrig}${safeBase}${fileName}`, "Cache-Control": "public, max-age=300" },
+        headers: { ...publicAssetCorsHeaders, Location: `${safeOrig}${safeBase}${fileName}`, "Cache-Control": "public, max-age=300" },
       });
     }
 
@@ -1504,10 +1627,12 @@ Deno.serve(async (req: Request) => {
     if (method === "GET" && path === "/api/bootstrap") {
       const authUser = await getAuthUser(req, supabase);
       const isStaff = Boolean(authUser && (authUser.role === "ADMIN" || authUser.role === "MODERATOR"));
+      const selfApiBase = `${supabaseUrl}/functions/v1/api`;
 
       const [
         cfg,
         syncStatus,
+        dynamicCountries,
         gwRes,
         ovrRes,
         customEsimRes,
@@ -1528,7 +1653,10 @@ Deno.serve(async (req: Request) => {
         smsOrderMetaMap,
       ] = await Promise.all([
         getAppSettings(supabase),
-        getProviderBalance(),
+        isStaff
+          ? getProviderBalance()
+          : Promise.resolve({ isLive: Boolean(Deno.env.get("GRIZZLY_API_KEY")?.trim()), balanceRub: null }),
+        fetchDynamicCountries(supabase),
         supabase.from("payment_gateways").select("*").order("id", { ascending: true }),
         supabase.from("pricing_overrides").select("*").order("updated_at", { ascending: false }),
         supabase.from("esim_custom_catalog").select("*").order("updated_at", { ascending: false }),
@@ -1554,10 +1682,16 @@ Deno.serve(async (req: Request) => {
         isStaff
           ? supabase.from("auth_users").select("*").order("last_active_at", { ascending: false })
           : Promise.resolve({ data: [] }),
-        loadKycMap(supabase),
+        isStaff ? loadKycMap(supabase) : Promise.resolve({}),
         authUser ? loadUserNotifications(supabase, String(authUser.id), String(authUser.role || "USER")) : Promise.resolve([]),
-        getEffectiveShamCashWebhookSecret(supabase),
-        getKvValue<Record<string, any>>(supabase, "payment_gateways_meta", {}),
+        isStaff ? getEffectiveShamCashWebhookSecret(supabase) : Promise.resolve(""),
+        cachedGatewayMeta && Date.now() - cachedGatewayMeta.timestamp < 5 * 60_000
+          ? Promise.resolve(cachedGatewayMeta.data)
+          : getKvValue<Record<string, any>>(supabase, "payment_gateways_meta", {}).then((m) => {
+              const obj = m && typeof m === "object" ? m : {};
+              cachedGatewayMeta = { timestamp: Date.now(), data: obj };
+              return obj;
+            }),
         authUser ? getKvValue<Record<string, string>>(supabase, "sms_order_owners", {}) : Promise.resolve({}),
         authUser ? getKvValue<Record<string, string>>(supabase, "esim_order_owners", {}) : Promise.resolve({}),
         authUser
@@ -1595,6 +1729,15 @@ Deno.serve(async (req: Request) => {
           syriatelMerchantCode = addr;
           if (g.account_holder !== undefined) syriatelMerchantName = String(g.account_holder || "");
         }
+        const rawIcon = typeof meta.iconUrl === "string" ? meta.iconUrl.trim() : "";
+        const rawQr = typeof meta.qrImageUrl === "string" ? meta.qrImageUrl.trim() : "";
+        const servedIconUrl = rawIcon.startsWith("data:image/")
+          ? `${selfApiBase}/gateway-asset/${encodeURIComponent(String(g.id))}/icon?v=${fastAssetHash(rawIcon)}`
+          : rawIcon || undefined;
+        const servedQrUrl = rawQr.startsWith("data:image/")
+          ? `${selfApiBase}/gateway-asset/${encodeURIComponent(String(g.id))}/qr?v=${fastAssetHash(rawQr)}`
+          : rawQr || undefined;
+
         return {
           id: String(g.id),
           code: String(g.code),
@@ -1602,8 +1745,8 @@ Deno.serve(async (req: Request) => {
           accountAddress: String(g.account_address || ""),
           accountHolder: String(g.account_holder || ""),
           qrCodeText: String(g.qr_code_text || g.account_address || ""),
-          iconUrl: meta.iconUrl,
-          qrImageUrl: meta.qrImageUrl,
+          iconUrl: servedIconUrl,
+          qrImageUrl: servedQrUrl,
           minTopUpAmount: Number(g.min_topup_amount || 1),
           currency: (g.currency || "USD") as "USD" | "USDT" | "SYP" | "TRY",
           isEnabled: g.is_enabled !== false,
@@ -1866,12 +2009,23 @@ Deno.serve(async (req: Request) => {
           ? Number(syncStatus.balanceRub.toFixed(2))
           : null;
 
-      const dynamicCountries = await fetchDynamicCountries();
+      const servedCmsConfig =
+        cfg.cmsConfig && typeof cfg.cmsConfig === "object"
+          ? {
+              ...cfg.cmsConfig,
+              siteLogoUrl:
+                typeof cfg.cmsConfig.siteLogoUrl === "string" &&
+                cfg.cmsConfig.siteLogoUrl.trim().startsWith("data:image/")
+                  ? `${selfApiBase}/brand-icon.png?size=512&v=${fastAssetHash(cfg.cmsConfig.siteLogoUrl.trim())}`
+                  : cfg.cmsConfig.siteLogoUrl,
+            }
+          : cfg.cmsConfig;
+
       return jsonResponse({
         walletUsd: liveWalletUsd,
         walletSyp: Math.round(liveWalletUsd * cfg.usdToSypRate),
         countries: dynamicCountries,
-        cmsConfig: cfg.cmsConfig,
+        cmsConfig: servedCmsConfig,
         paymentGateways,
         pricingOverrides,
         customESimPlans,
@@ -1924,85 +2078,37 @@ Deno.serve(async (req: Request) => {
     // 2. SMS CATALOG, BUY, POLL, SET-STATUS, SYNC-ACTIVE, GUIDES, DOCS-TESTER
     // ------------------------------------------------------------------------
     if (method === "GET" && path === "/api/grizzly/sms/countries") {
-      const list = await fetchDynamicCountries();
+      const list = await fetchDynamicCountries(supabase);
       return jsonResponse({ countries: list, total: list.length });
     }
 
     if (method === "GET" && path === "/api/grizzly/sms/catalog") {
       const countryId = String(url.searchParams.get("country") || "16");
       const queryCountry = countryId === "any" ? "0" : countryId;
-      const cfg = await getAppSettings(supabase);
-      const authUser = await getAuthUser(req, supabase);
+      const [cfg, authUser, liveServicesMap, pricingRowsRes] = await Promise.all([
+        getAppSettings(supabase),
+        getAuthUser(req, supabase),
+        fetchLiveGrizzlyServicesMap(),
+        supabase.from("pricing_overrides").select("*"),
+      ]);
       const resellerPct =
         authUser && authUser.role === "RESELLER"
           ? Math.max(0, Math.min(40, Number(authUser.reseller_discount_percent || 10)))
           : 0;
-      const markupFactor = (1 + cfg.smsMarkupPercent / 100) * (1 - resellerPct / 100);
 
       let livePricesObj: Record<
         string,
         { cost: number; count: number; rawTiers?: { providerId: string; count: number; priceRub: number }[] }
       > | null = null;
 
-      try {
-        const raw = await callGrizzlyApi({ action: "getPricesV3", country: queryCountry });
-        const parsed = JSON.parse(raw);
-        const countryMap = parsed[queryCountry] || parsed;
-        if (countryMap && typeof countryMap === "object") {
-          livePricesObj = {};
-          for (const [serviceCode, val] of Object.entries(countryMap)) {
-            if (val && typeof val === "object") {
-              const vObj = val as any;
-              const cost = Number(vObj.price ?? vObj.cost ?? 0);
-              const count = Number(vObj.count ?? 0);
-              const byPrice = new Map<number, { providerIds: string[]; count: number; priceRub: number }>();
-              const basePriceKey = Number(cost.toFixed(4));
-              if (basePriceKey > 0) {
-                byPrice.set(basePriceKey, {
-                  providerIds: ["direct"],
-                  count,
-                  priceRub: basePriceKey,
-                });
-              }
-              if (vObj.providers && typeof vObj.providers === "object") {
-                for (const [, pData] of Object.entries(vObj.providers)) {
-                  const pd = pData as any;
-                  const pPrices = Array.isArray(pd.price) ? pd.price.map(Number) : [Number(pd.price || cost)];
-                  const pCount = Number(pd.count || 0);
-                  if (pCount <= 0) continue;
-                  for (const pr of pPrices) {
-                    if (pr > 0 && (cost <= 0 || pr >= cost * 0.995)) {
-                      const priceKey = Number(pr.toFixed(4));
-                      const existing = byPrice.get(priceKey);
-                      if (!existing) {
-                        byPrice.set(priceKey, {
-                          providerIds: ["direct"],
-                          count: pCount,
-                          priceRub: priceKey,
-                        });
-                      } else if (existing.providerIds[0] !== "direct") {
-                        existing.count += pCount;
-                      }
-                    }
-                  }
-                }
-              }
-              const rawTiers = Array.from(byPrice.values())
-                .sort((a, b) => a.priceRub - b.priceRub)
-                .map((item) => ({
-                  providerId: "direct",
-                  count: item.count > 0 ? item.count : count,
-                  priceRub: item.priceRub,
-                }));
-              if (cost > 0 && count > 0) {
-                livePricesObj[serviceCode] = { cost, count, rawTiers };
-              }
-            }
-          }
-        }
-      } catch {
+      const cachedPrices = cachedPricesV3ByCountry.get(queryCountry);
+      if (cachedPrices && Date.now() - cachedPrices.timestamp < 20_000) {
+        livePricesObj = cachedPrices.data;
+      }
+
+      if (!livePricesObj) {
         try {
-          const raw = await callGrizzlyApi({ action: "getPrices", country: queryCountry });
+          const raw = await callGrizzlyApi({ action: "getPricesV3", country: queryCountry });
           const parsed = JSON.parse(raw);
           const countryMap = parsed[queryCountry] || parsed;
           if (countryMap && typeof countryMap === "object") {
@@ -2010,13 +2116,77 @@ Deno.serve(async (req: Request) => {
             for (const [serviceCode, val] of Object.entries(countryMap)) {
               if (val && typeof val === "object") {
                 const vObj = val as any;
-                const cost = Number(vObj.cost ?? 0);
+                const cost = Number(vObj.price ?? vObj.cost ?? 0);
                 const count = Number(vObj.count ?? 0);
-                if (cost > 0 && count > 0) livePricesObj[serviceCode] = { cost, count };
+                const byPrice = new Map<number, { providerIds: string[]; count: number; priceRub: number }>();
+                const basePriceKey = Number(cost.toFixed(4));
+                if (basePriceKey > 0) {
+                  byPrice.set(basePriceKey, {
+                    providerIds: ["direct"],
+                    count,
+                    priceRub: basePriceKey,
+                  });
+                }
+                if (vObj.providers && typeof vObj.providers === "object") {
+                  for (const [, pData] of Object.entries(vObj.providers)) {
+                    const pd = pData as any;
+                    const pPrices = Array.isArray(pd.price) ? pd.price.map(Number) : [Number(pd.price || cost)];
+                    const pCount = Number(pd.count || 0);
+                    if (pCount <= 0) continue;
+                    for (const pr of pPrices) {
+                      if (pr > 0 && (cost <= 0 || pr >= cost * 0.995)) {
+                        const priceKey = Number(pr.toFixed(4));
+                        const existing = byPrice.get(priceKey);
+                        if (!existing) {
+                          byPrice.set(priceKey, {
+                            providerIds: ["direct"],
+                            count: pCount,
+                            priceRub: priceKey,
+                          });
+                        } else if (existing.providerIds[0] !== "direct") {
+                          existing.count += pCount;
+                        }
+                      }
+                    }
+                  }
+                }
+                const rawTiers = Array.from(byPrice.values())
+                  .sort((a, b) => a.priceRub - b.priceRub)
+                  .map((item) => ({
+                    providerId: "direct",
+                    count: item.count > 0 ? item.count : count,
+                    priceRub: item.priceRub,
+                  }));
+                if (cost > 0 && count > 0) {
+                  livePricesObj[serviceCode] = { cost, count, rawTiers };
+                }
               }
             }
+            if (Object.keys(livePricesObj).length > 0) {
+              cachedPricesV3ByCountry.set(queryCountry, { timestamp: Date.now(), data: livePricesObj });
+            }
           }
-        } catch {}
+        } catch {
+          try {
+            const raw = await callGrizzlyApi({ action: "getPrices", country: queryCountry });
+            const parsed = JSON.parse(raw);
+            const countryMap = parsed[queryCountry] || parsed;
+            if (countryMap && typeof countryMap === "object") {
+              livePricesObj = {};
+              for (const [serviceCode, val] of Object.entries(countryMap)) {
+                if (val && typeof val === "object") {
+                  const vObj = val as any;
+                  const cost = Number(vObj.cost ?? 0);
+                  const count = Number(vObj.count ?? 0);
+                  if (cost > 0 && count > 0) livePricesObj[serviceCode] = { cost, count };
+                }
+              }
+              if (Object.keys(livePricesObj).length > 0) {
+                cachedPricesV3ByCountry.set(queryCountry, { timestamp: Date.now(), data: livePricesObj });
+              }
+            }
+          } catch {}
+        }
       }
 
       if (!livePricesObj || Object.keys(livePricesObj).length === 0) {
@@ -2028,11 +2198,7 @@ Deno.serve(async (req: Request) => {
         });
       }
 
-      const [liveServicesMap, { data: pricingRowsData }] = await Promise.all([
-        fetchLiveGrizzlyServicesMap(),
-        supabase.from("pricing_overrides").select("*"),
-      ]);
-      const pricingRows = Array.isArray(pricingRowsData) ? pricingRowsData : [];
+      const pricingRows = Array.isArray(pricingRowsRes.data) ? pricingRowsRes.data : [];
       const countryRule = pricingRows.find(
         (r: any) => r.target_type === "country" && String(r.target_code) === String(countryId)
       );
@@ -2177,7 +2343,7 @@ Deno.serve(async (req: Request) => {
       } = body;
 
       const [liveCountries, liveServicesMap] = await Promise.all([
-        fetchDynamicCountries(),
+        fetchDynamicCountries(supabase),
         fetchLiveGrizzlyServicesMap(),
       ]);
       const country = liveCountries.find((c) => c.id === String(countryId)) || liveCountries[0] || {
@@ -6398,12 +6564,28 @@ Deno.serve(async (req: Request) => {
         return jsonResponse({ ok: false, syncedTables: 0, message: "صلاحيات المدير العام مطلوبة." }, 403);
       }
       let syncedTables = 0;
-      if (body?.cmsConfig) {
-        await supabase.from("app_settings").upsert({ id: "global_config", cms_payload: body.cmsConfig }, { onConflict: "id" });
+      if (body?.cmsConfig && typeof body.cmsConfig === "object") {
+        const nextCms = { ...body.cmsConfig };
+        if (
+          typeof nextCms.siteLogoUrl === "string" &&
+          isSelfProxyAssetUrl(nextCms.siteLogoUrl, "/brand-icon.png")
+        ) {
+          const existingCfg = await getAppSettings(supabase);
+          const existingLogo =
+            existingCfg.cmsConfig && typeof existingCfg.cmsConfig.siteLogoUrl === "string"
+              ? existingCfg.cmsConfig.siteLogoUrl
+              : "";
+          if (existingLogo) {
+            nextCms.siteLogoUrl = existingLogo;
+          }
+        }
+        await supabase.from("app_settings").upsert({ id: "global_config", cms_payload: nextCms }, { onConflict: "id" });
+        cachedBrandLogo = null;
         syncedTables++;
       }
       if (Array.isArray(body?.paymentGateways) && body.paymentGateways.length > 0) {
         const nowIso = new Date().toISOString();
+        const existingGwMeta = await getKvValue<Record<string, any>>(supabase, "payment_gateways_meta", {});
         const metaMap: Record<string, any> = {};
         const incomingIds = new Set<string>();
         const gwPayload = body.paymentGateways.map((g: any) => {
@@ -6411,6 +6593,15 @@ Deno.serve(async (req: Request) => {
           const cleanAddr = String(g.accountAddress || "").trim();
           const code = String(g.code || "").toLowerCase();
           incomingIds.add(cleanId);
+          const prevMeta = existingGwMeta?.[cleanId] || existingGwMeta?.[code] || {};
+          const incomingIcon = typeof g.iconUrl === "string" ? g.iconUrl.trim() : "";
+          const incomingQr = typeof g.qrImageUrl === "string" ? g.qrImageUrl.trim() : "";
+          const resolvedIcon = isSelfProxyAssetUrl(incomingIcon, "/gateway-asset/")
+            ? prevMeta.iconUrl
+            : sanitizeGatewayMediaUrl(g.iconUrl, 900_000);
+          const resolvedQr = isSelfProxyAssetUrl(incomingQr, "/gateway-asset/")
+            ? prevMeta.qrImageUrl
+            : sanitizeGatewayMediaUrl(g.qrImageUrl, 2_200_000);
           const safeFields = Array.isArray(g.customFields)
             ? g.customFields.slice(0, 15).map((f: any) => ({
                 id: String(f?.id || `cf-${Date.now()}`),
@@ -6426,8 +6617,8 @@ Deno.serve(async (req: Request) => {
             isAutomated: typeof g.isAutomated === "boolean" ? g.isAutomated : undefined,
             allowReceiptUpload: typeof g.allowReceiptUpload === "boolean" ? g.allowReceiptUpload : undefined,
             requireReceiptUpload: typeof g.requireReceiptUpload === "boolean" ? g.requireReceiptUpload : undefined,
-            iconUrl: sanitizeGatewayMediaUrl(g.iconUrl, 900_000),
-            qrImageUrl: sanitizeGatewayMediaUrl(g.qrImageUrl, 2_200_000),
+            iconUrl: resolvedIcon,
+            qrImageUrl: resolvedQr,
             customFields: safeFields,
           };
           return {
@@ -6452,6 +6643,7 @@ Deno.serve(async (req: Request) => {
         const { data: existingRows } = await supabase.from("payment_gateways").select("id");
         await supabase.from("payment_gateways").upsert(gwPayload, { onConflict: "id" });
         await setKvValue(supabase, "payment_gateways_meta", metaMap);
+        cachedGatewayMeta = { timestamp: Date.now(), data: metaMap };
         for (const row of existingRows || []) {
           const oldId = String(row.id);
           if (!incomingIds.has(oldId)) {

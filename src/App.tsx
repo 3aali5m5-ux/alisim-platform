@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useState, useCallback, useRef } from 'react';
+import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import {
   Wifi,
   MessageSquare,
@@ -144,7 +144,53 @@ import {
 
 type ActiveSection = 'sms' | 'esim' | 'wallet' | 'history' | 'admin';
 
+const PUBLIC_BOOTSTRAP_CACHE_KEY = 'alisms_public_bootstrap_cache_v1';
+const PUBLIC_BOOTSTRAP_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+interface PublicBootstrapCachePayload {
+  savedAt: number;
+  countries?: GrizzlyCountry[];
+  cmsConfig?: SiteCmsConfig;
+  paymentGateways?: PaymentGatewayConfig[];
+  pricingOverrides?: PricingOverrideRule[];
+  customESimPlans?: ESimPlan[];
+  pinnedCountries?: string[];
+  pinnedServices?: string[];
+  publicRates?: {
+    smsMarkupPercent?: number;
+    esimMarkupPercent?: number;
+    usdToSypRate?: number;
+    usdToTryRate?: number;
+    usdToUsdtRate?: number;
+    rubToUsdRate?: number;
+  };
+}
+
+function readPublicBootstrapCache(): PublicBootstrapCachePayload | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(PUBLIC_BOOTSTRAP_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PublicBootstrapCachePayload;
+    if (!parsed || typeof parsed !== 'object' || !parsed.savedAt) return null;
+    if (Date.now() - Number(parsed.savedAt) > PUBLIC_BOOTSTRAP_CACHE_TTL_MS) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writePublicBootstrapCache(payload: PublicBootstrapCachePayload): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(PUBLIC_BOOTSTRAP_CACHE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 export default function App() {
+  const initialPublicCache = useMemo(() => readPublicBootstrapCache(), []);
   const [activeSection, setActiveSection] = useState<ActiveSection>('sms');
   const [currency, setCurrency] = useState<SupportedCurrency>('USD');
   const [lang, setLang] = useState<AppLanguage>(() => {
@@ -155,6 +201,7 @@ export default function App() {
   // Auth Session held strictly in React memory (never localStorage)
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [authUser, setAuthUser] = useState<ManagedUserAccount | null>(null);
+  const [authBootChecked, setAuthBootChecked] = useState<boolean>(false);
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
   const [authModalMode, setAuthModalMode] = useState<'login' | 'register' | 'forgot'>('login');
 
@@ -163,9 +210,11 @@ export default function App() {
   const [guidesModalOpen, setGuidesModalOpen] = useState<boolean>(false);
   const [guidesInitialTab, setGuidesInitialTab] = useState<'sms' | 'esim' | 'disclaimer'>('sms');
 
-  // Core Platform State (Production Mode: 100% hydrated from live Supabase via /api/bootstrap)
+  // Core Platform State (Instant Stale-While-Revalidate public cache + live Supabase sync via /api/bootstrap)
   const [walletUsd, setWalletUsd] = useState<number>(0);
-  const [countries, setCountries] = useState<GrizzlyCountry[]>([]);
+  const [countries, setCountries] = useState<GrizzlyCountry[]>(() =>
+    Array.isArray(initialPublicCache?.countries) ? initialPublicCache.countries : []
+  );
   const [selectedCountryId, setSelectedCountryId] = useState<string>('16');
   const [smsServices, setSmsServices] = useState<GrizzlyServiceItem[]>([]);
   const [smsSourceMode, setSmsSourceMode] = useState<'LIVE_GRIZZLY_API'>('LIVE_GRIZZLY_API');
@@ -181,7 +230,7 @@ export default function App() {
   const [activeSmsOrders, setActiveSmsOrders] = useState<ActiveSmsOrder[]>([]);
   const [activeESimOrders, setActiveESimOrders] = useState<ActiveESimOrder[]>([]);
   const [paymentHistory, setPaymentHistory] = useState<PaymentTransaction[]>([]);
-  const [settings, setSettings] = useState<PlatformSettings & { apiStatusError?: string | null }>({
+  const [settings, setSettings] = useState<PlatformSettings & { apiStatusError?: string | null }>(() => ({
     hasApiKey: false,
     maskedApiKey: '',
     hasSyriaTodayKey: false,
@@ -191,12 +240,12 @@ export default function App() {
     providerBalanceUsd: null,
     staticCryptoWalletTrx: null,
     lastSyncAt: Date.now(),
-    smsMarkupPercent: 25,
-    esimMarkupPercent: 20,
-    usdToSypRate: 14800,
-    usdToTryRate: 50.5,
-    usdToUsdtRate: 1.0,
-    rubToUsdRate: 0.0108,
+    smsMarkupPercent: initialPublicCache?.publicRates?.smsMarkupPercent ?? 25,
+    esimMarkupPercent: initialPublicCache?.publicRates?.esimMarkupPercent ?? 20,
+    usdToSypRate: initialPublicCache?.publicRates?.usdToSypRate ?? 14800,
+    usdToTryRate: initialPublicCache?.publicRates?.usdToTryRate ?? 50.5,
+    usdToUsdtRate: initialPublicCache?.publicRates?.usdToUsdtRate ?? 1.0,
+    rubToUsdRate: initialPublicCache?.publicRates?.rubToUsdRate ?? 0.0108,
     syriatelMerchantCode: '',
     syriatelMerchantName: '',
     shamcashWalletAddress: '',
@@ -206,19 +255,31 @@ export default function App() {
     binanceUsdtBep20: '',
     hasBinanceApiKeys: false,
     autoVerifyPayments: true,
-  });
+  }));
 
-  // Dynamic CMS & Platform Slices — strictly hydrated from live Supabase DB (zero mock/localStorage seed data)
-  const [cmsConfig, setCmsConfig] = useState<SiteCmsConfig>(DEFAULT_CMS_CONFIG);
-  const [pricingOverrides, setPricingOverrides] = useState<PricingOverrideRule[]>([]);
-  const [paymentGateways, setPaymentGateways] = useState<PaymentGatewayConfig[]>([]);
+  // Dynamic CMS & Platform Slices — instant public cache + live Supabase DB hydration
+  const [cmsConfig, setCmsConfig] = useState<SiteCmsConfig>(() =>
+    initialPublicCache?.cmsConfig ? { ...DEFAULT_CMS_CONFIG, ...initialPublicCache.cmsConfig } : DEFAULT_CMS_CONFIG
+  );
+  const [pricingOverrides, setPricingOverrides] = useState<PricingOverrideRule[]>(() =>
+    Array.isArray(initialPublicCache?.pricingOverrides) ? initialPublicCache.pricingOverrides : []
+  );
+  const [paymentGateways, setPaymentGateways] = useState<PaymentGatewayConfig[]>(() =>
+    Array.isArray(initialPublicCache?.paymentGateways) ? initialPublicCache.paymentGateways : []
+  );
   const [topUpRequests, setTopUpRequests] = useState<TopUpOrderRequest[]>([]);
   const [managedUsers, setManagedUsers] = useState<ManagedUserAccount[]>([]);
-  const [customESimPlans, setCustomESimPlans] = useState<ESimPlan[]>([]);
+  const [customESimPlans, setCustomESimPlans] = useState<ESimPlan[]>(() =>
+    Array.isArray(initialPublicCache?.customESimPlans) ? initialPublicCache.customESimPlans : []
+  );
   const [lpaInventory, setLpaInventory] = useState<ESimLpaInventoryItem[]>([]);
   const [activityLogs, setActivityLogs] = useState<ActivityLogEntry[]>([]);
-  const [pinnedCountries, setPinnedCountries] = useState<string[]>([]);
-  const [pinnedServices, setPinnedServices] = useState<string[]>([]);
+  const [pinnedCountries, setPinnedCountries] = useState<string[]>(() =>
+    Array.isArray(initialPublicCache?.pinnedCountries) ? initialPublicCache.pinnedCountries : []
+  );
+  const [pinnedServices, setPinnedServices] = useState<string[]>(() =>
+    Array.isArray(initialPublicCache?.pinnedServices) ? initialPublicCache.pinnedServices : []
+  );
   const [supabaseConfig, setSupabaseConfig] = useState<SupabaseConfigState>({
     supabaseUrl: '',
     supabaseAnonKey: '',
@@ -235,7 +296,9 @@ export default function App() {
   });
 
   // UI States
-  const [loadingBootstrap, setLoadingBootstrap] = useState<boolean>(true);
+  const [loadingBootstrap, setLoadingBootstrap] = useState<boolean>(
+    () => !(Array.isArray(initialPublicCache?.countries) && initialPublicCache.countries.length > 0)
+  );
   const [loadingSmsCatalog, setLoadingSmsCatalog] = useState<boolean>(false);
   const [buyingServiceCode, setBuyingServiceCode] = useState<string | null>(null);
   const [buyingPlanId, setBuyingPlanId] = useState<string | null>(null);
@@ -1020,6 +1083,28 @@ export default function App() {
         }));
       }
 
+      // Persist lightweight public catalog snapshot for instant next-visit startup (strictly zero private/auth data)
+      writePublicBootstrapCache({
+        savedAt: Date.now(),
+        countries: Array.isArray(data.countries) ? data.countries : [],
+        cmsConfig: data.cmsConfig && typeof data.cmsConfig === 'object' ? data.cmsConfig : undefined,
+        paymentGateways: Array.isArray(data.paymentGateways) ? data.paymentGateways : [],
+        pricingOverrides: Array.isArray(data.pricingOverrides) ? data.pricingOverrides : [],
+        customESimPlans: Array.isArray(data.customESimPlans) ? data.customESimPlans : [],
+        pinnedCountries: Array.isArray(data.pinnedCountries) ? data.pinnedCountries : [],
+        pinnedServices: Array.isArray(data.pinnedServices) ? data.pinnedServices : [],
+        publicRates: data.settings
+          ? {
+              smsMarkupPercent: data.settings.smsMarkupPercent,
+              esimMarkupPercent: data.settings.esimMarkupPercent,
+              usdToSypRate: data.settings.usdToSypRate,
+              usdToTryRate: data.settings.usdToTryRate,
+              usdToUsdtRate: data.settings.usdToUsdtRate,
+              rubToUsdRate: data.settings.rubToUsdRate,
+            }
+          : undefined,
+      });
+
       if (isSignedIn) {
         if (typeof data.walletUsd === 'number' && Number.isFinite(data.walletUsd)) {
           setWalletUsd(data.walletUsd);
@@ -1143,6 +1228,10 @@ export default function App() {
           .catch(() => {});
       } catch {
         // Not signed in or network unavailable
+      } finally {
+        if (!cancelled) {
+          setAuthBootChecked(true);
+        }
       }
     })();
     return () => {
@@ -1151,17 +1240,23 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!authBootChecked) return;
     fetchBootstrap();
+  }, [authBootChecked, fetchBootstrap]);
+
+  useEffect(() => {
     handleSyncSyriaTodayRates();
-  }, [fetchBootstrap, handleSyncSyriaTodayRates]);
+  }, [handleSyncSyriaTodayRates]);
 
   useEffect(() => {
+    if (!authBootChecked) return;
     fetchSmsCatalog(selectedCountryId);
-  }, [selectedCountryId, fetchSmsCatalog]);
+  }, [authBootChecked, selectedCountryId, fetchSmsCatalog]);
 
   useEffect(() => {
+    if (!authBootChecked) return;
     fetchESimCatalog(esimCountryFilter, esimValidityFilter);
-  }, [esimCountryFilter, esimValidityFilter, fetchESimCatalog]);
+  }, [authBootChecked, esimCountryFilter, esimValidityFilter, fetchESimCatalog]);
 
   // Auto-sync real W3C Web Push subscription while signed in (enables background push even when browser tab is closed)
   useEffect(() => {
