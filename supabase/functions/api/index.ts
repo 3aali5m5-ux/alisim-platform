@@ -1315,7 +1315,7 @@ function parseShamCashPayloadEdge(payload: Record<string, unknown>) {
 
   if (!txId && normText) {
     const patterns = [
-      /(?:رقم\s*(?:العملية|العمليه|الحوالة|الحواله|التحويل|المرجع|الحركة|الحركه|الاشعار|الإشعار|المعاملة|المعامله|السند|الطلب)|الرقم\s*المرجعي|معرّ?ف\s*(?:الحوالة|الحواله|العملية|العمليه)|كود\s*(?:الحوالة|الحواله|العملية|العمليه)|المرجع|العملية)\s*[:：#\-]?\s*([A-Z0-9][A-Z0-9_-]{3,40})/i,
+      /(?:رقم\s*(?:العملية|العمليه|الحوالة|الحواله|التحويل|المرجع|الحركة|الحركه|الاشعار|الإشعار|المعاملة|المعامله|السند|الطلب)|(?:العملية|العمليه|الحوالة|الحواله)\s*رقم|الرقم\s*المرجعي|معرّ?ف\s*(?:الحوالة|الحواله|العملية|العمليه)|كود\s*(?:الحوالة|الحواله|العملية|العمليه)|المرجع|العملية)\s*[:：#\-]?\s*([A-Z0-9][A-Z0-9_-]{3,40})/i,
       /(?:transaction\s*(?:id|no|number|#)?|tx\s*(?:id|#)?|transfer\s*(?:id|no|#)?|ref(?:erence)?\s*(?:id|no|#)?|order\s*(?:id|#)?)\s*[:：#\-]?\s*([A-Z0-9][A-Z0-9_-]{3,40})/i,
       /#([A-Z0-9][A-Z0-9_-]{4,40})/i,
     ];
@@ -1360,17 +1360,39 @@ function parseShamCashPayloadEdge(payload: Record<string, unknown>) {
     }
   }
 
-  const normalizedTxId = normalizePaymentRef(txId);
-  if (!normalizedTxId || normalizedTxId.length < 4 || normalizedTxId.length > 64) {
-    return { ok: false as const, code: "MISSING_TRANSACTION_ID", error: "Could not extract a valid transaction_id.", rawText: combinedRaw };
-  }
   if (amount === null || !Number.isFinite(amount) || amount <= 0) {
     return { ok: false as const, code: "MISSING_AMOUNT", error: "Could not extract a valid amount.", rawText: combinedRaw };
   }
 
+  let normalizedTxId = normalizePaymentRef(txId);
+  let matchMode: "TX_ID" | "AMOUNT_ONLY" = "TX_ID";
+  const looksLikeIncomingCredit =
+    /(وصلتك\s*حوالة|وصلتك\s*حواله|حوالة\s*جديدة|حواله\s*جديده|تم\s*استلام|استلمت|حوالة\s*واردة|حواله\s*وارده|تم\s*إيداع|تم\s*ايداع|received\s+)/i.test(normText);
+
+  if (!normalizedTxId || normalizedTxId.length < 4 || normalizedTxId.length > 64) {
+    if (looksLikeIncomingCredit) {
+      const amtTag = String(amount).replace(/[^0-9]/g, "") || "0";
+      const epochSec = Math.floor(Date.now() / 1000);
+      const randHex = Math.random().toString(16).slice(2, 6).toUpperCase();
+      normalizedTxId = `AMT${currency}${amtTag}T${epochSec}${randHex}`.slice(0, 60);
+      txId = normalizedTxId;
+      matchMode = "AMOUNT_ONLY";
+    } else {
+      return { ok: false as const, code: "MISSING_TRANSACTION_ID", error: "Could not extract a valid transaction_id.", rawText: combinedRaw };
+    }
+  }
+
   return {
     ok: true as const,
-    data: { transactionId: txId.trim(), normalizedTxId, amount, currency, rawText: combinedRaw, sourceApp },
+    data: {
+      transactionId: txId.trim(),
+      normalizedTxId,
+      amount,
+      currency,
+      rawText: combinedRaw,
+      sourceApp: matchMode === "AMOUNT_ONLY" ? `${sourceApp} (Amount-Only)` : sourceApp,
+      matchMode,
+    },
   };
 }
 
@@ -4994,14 +5016,18 @@ Deno.serve(async (req: Request) => {
         outcome: String(resObj.outcome || "OK"),
         contentType: reqContentType,
         rawPreview: parsed.data.rawText,
-        parsedTxId: parsed.data.normalizedTxId,
+        parsedTxId: String(resObj.transaction_id || parsed.data.normalizedTxId),
         parsedAmount: parsed.data.amount,
         parsedCurrency: parsed.data.currency,
         detail:
           resObj.outcome === "MATCHED_AND_CREDITED"
-            ? `تمت المطابقة والشحن تلقائياً للطلب ${String(resObj.topup_id || "")}`
+            ? `تمت المطابقة والشحن تلقائياً (${parsed.data.matchMode === "AMOUNT_ONLY" ? "مطابقة المبلغ الدقيق" : "رقم العملية"}) للطلب ${String(resObj.topup_id || "")}`
+            : resObj.outcome === "SAVED_UNCLAIMED_AMBIGUOUS"
+            ? `وُجد أكثر من طلب معلّق بنفس المبلغ تماماً (${String(resObj.pending_matches || 2)}) — تُركت الحوالة للمراجعة اليدوية الآمنة.`
             : resObj.outcome === "SAVED_UNCLAIMED_AMOUNT_MISMATCH"
             ? `رقم الحوالة مطابق لكن المبلغ مختلف (الوارد $${String(resObj.incoming_usd || "")} مقابل المطلوب $${String(resObj.requested_usd || "")})`
+            : parsed.data.matchMode === "AMOUNT_ONLY"
+            ? "تم حفظ إشعار المبلغ بانتظار تقديم طلب الشحن بنفس المبلغ خلال 15 دقيقة."
             : "تم حفظ الحوالة بانتظار إدخال العميل لرقم العملية.",
       });
       return jsonResponse({ ok: true, ...resObj });

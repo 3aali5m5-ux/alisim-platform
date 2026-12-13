@@ -7940,7 +7940,7 @@ function parseShamCashNotificationPayload(body: Record<string, any>):
 
   if (!txId && normText) {
     const labeledTxPatterns: RegExp[] = [
-      /(?:رقم\s*(?:العملية|العمليه|الحوالة|الحواله|التحويل|المرجع|الحركة|الحركه|الاشعار|الإشعار|المعاملة|المعامله|السند|الطلب)|الرقم\s*المرجعي|معرّ?ف\s*(?:الحوالة|الحواله|العملية|العمليه)|كود\s*(?:الحوالة|الحواله|العملية|العمليه)|المرجع|العملية)\s*[:：#\-]?\s*([A-Z0-9][A-Z0-9_-]{3,40})/i,
+      /(?:رقم\s*(?:العملية|العمليه|الحوالة|الحواله|التحويل|المرجع|الحركة|الحركه|الاشعار|الإشعار|المعاملة|المعامله|السند|الطلب)|(?:العملية|العمليه|الحوالة|الحواله)\s*رقم|الرقم\s*المرجعي|معرّ?ف\s*(?:الحوالة|الحواله|العملية|العمليه)|كود\s*(?:الحوالة|الحواله|العملية|العمليه)|المرجع|العملية)\s*[:：#\-]?\s*([A-Z0-9][A-Z0-9_-]{3,40})/i,
       /(?:transaction\s*(?:id|no|number|#)?|tx\s*(?:id|#)?|transfer\s*(?:id|no|#)?|ref(?:erence)?\s*(?:id|no|#)?|order\s*(?:id|#)?)\s*[:：#\-]?\s*([A-Z0-9][A-Z0-9_-]{3,40})/i,
       /#([A-Z0-9][A-Z0-9_-]{4,40})/i,
     ];
@@ -7988,20 +7988,32 @@ function parseShamCashNotificationPayload(body: Record<string, any>):
     }
   }
 
-  const normalizedTxId = txId.toUpperCase().replace(/[^A-Z0-9_-]/g, '');
-  if (!normalizedTxId || normalizedTxId.length < 4 || normalizedTxId.length > 64) {
-    return {
-      ok: false,
-      code: 'MISSING_TRANSACTION_ID',
-      error: 'تعذر استخراج رقم العملية (transaction_id) من نص الإشعار.',
-    };
-  }
   if (amount === null || !Number.isFinite(amount) || amount <= 0) {
     return {
       ok: false,
       code: 'MISSING_AMOUNT',
       error: 'تعذر استخراج قيمة المبلغ (amount) من نص الإشعار.',
     };
+  }
+
+  let normalizedTxId = txId.toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+  const looksLikeIncomingCredit =
+    /(وصلتك\s*حوالة|وصلتك\s*حواله|حوالة\s*جديدة|حواله\s*جديده|تم\s*استلام|استلمت|حوالة\s*واردة|حواله\s*وارده|تم\s*إيداع|تم\s*ايداع|received\s+)/i.test(normText);
+
+  if (!normalizedTxId || normalizedTxId.length < 4 || normalizedTxId.length > 64) {
+    if (looksLikeIncomingCredit) {
+      const amtTag = String(amount).replace(/[^0-9]/g, '') || '0';
+      const epochSec = Math.floor(Date.now() / 1000);
+      const randHex = crypto.randomBytes(2).toString('hex').toUpperCase();
+      normalizedTxId = `AMT${currency}${amtTag}T${epochSec}${randHex}`.slice(0, 60);
+      txId = normalizedTxId;
+    } else {
+      return {
+        ok: false,
+        code: 'MISSING_TRANSACTION_ID',
+        error: 'تعذر استخراج رقم العملية (transaction_id) من نص الإشعار.',
+      };
+    }
   }
 
   return {

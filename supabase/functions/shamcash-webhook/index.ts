@@ -180,6 +180,7 @@ interface ParsedShamCashTransfer {
   currency: "USD" | "SYP" | "TRY";
   rawText: string;
   sourceApp: string;
+  matchMode: "TX_ID" | "AMOUNT_ONLY";
 }
 
 function firstNonEmptyString(payload: Record<string, unknown>, keys: string[]): string {
@@ -246,7 +247,7 @@ function parseShamCashPayload(payload: Record<string, unknown>): {
   // 2. Extract Transaction ID from Arabic/English notification text if not supplied directly
   if (!txId && normText) {
     const labeledTxPatterns: RegExp[] = [
-      /(?:رقم\s*(?:العملية|العمليه|الحوالة|الحواله|التحويل|المرجع|الحركة|الحركه|الاشعار|الإشعار|المعاملة|المعامله|السند|الطلب)|الرقم\s*المرجعي|معرّ?ف\s*(?:الحوالة|الحواله|العملية|العمليه)|كود\s*(?:الحوالة|الحواله|العملية|العمليه)|المرجع|العملية)\s*[:：#\-]?\s*([A-Z0-9][A-Z0-9_-]{3,40})/i,
+      /(?:رقم\s*(?:العملية|العمليه|الحوالة|الحواله|التحويل|المرجع|الحركة|الحركه|الاشعار|الإشعار|المعاملة|المعامله|السند|الطلب)|(?:العملية|العمليه|الحوالة|الحواله)\s*رقم|الرقم\s*المرجعي|معرّ?ف\s*(?:الحوالة|الحواله|العملية|العمليه)|كود\s*(?:الحوالة|الحواله|العملية|العمليه)|المرجع|العملية)\s*[:：#\-]?\s*([A-Z0-9][A-Z0-9_-]{3,40})/i,
       /(?:transaction\s*(?:id|no|number|#)?|tx\s*(?:id|#)?|transfer\s*(?:id|no|#)?|ref(?:erence)?\s*(?:id|no|#)?|order\s*(?:id|#)?)\s*[:：#\-]?\s*([A-Z0-9][A-Z0-9_-]{3,40})/i,
       /#([A-Z0-9][A-Z0-9_-]{4,40})/i,
     ];
@@ -303,15 +304,8 @@ function parseShamCashPayload(payload: Record<string, unknown>): {
   }
 
   // Final validation
-  const normalizedTxId = txId.toUpperCase().replace(/[^A-Z0-9_-]/g, "");
-  if (!normalizedTxId || normalizedTxId.length < 4 || normalizedTxId.length > 64) {
-    return {
-      ok: false,
-      code: "MISSING_TRANSACTION_ID",
-      error: "Could not extract a valid transaction_id from payload or raw_text.",
-      rawText: combinedRaw,
-    };
-  }
+  let normalizedTxId = txId.toUpperCase().replace(/[^A-Z0-9_-]/g, "");
+  let matchMode: "TX_ID" | "AMOUNT_ONLY" = "TX_ID";
 
   if (amount === null || !Number.isFinite(amount) || amount <= 0) {
     return {
@@ -322,6 +316,30 @@ function parseShamCashPayload(payload: Record<string, unknown>): {
     };
   }
 
+  // ShamCash Android push notifications often omit the transaction ID and show only:
+  // "لقد وصلتك حوالة جديدة | تم استلام حوالة بقيمة 0.1 دولار"
+  const looksLikeIncomingCredit =
+    /(وصلتك\s*حوالة|وصلتك\s*حواله|حوالة\s*جديدة|حواله\s*جديده|تم\s*استلام|استلمت|حوالة\s*واردة|حواله\s*وارده|تم\s*إيداع|تم\s*ايداع|received\s+)/i.test(
+      normText,
+    );
+
+  if (!normalizedTxId || normalizedTxId.length < 4 || normalizedTxId.length > 64) {
+    if (looksLikeIncomingCredit) {
+      const amtTag = String(amount).replace(/[^0-9]/g, "") || "0";
+      const epochSec = Math.floor(Date.now() / 1000);
+      const randHex = Math.random().toString(16).slice(2, 6).toUpperCase();
+      normalizedTxId = `AMT${currency}${amtTag}T${epochSec}${randHex}`.slice(0, 60);
+      matchMode = "AMOUNT_ONLY";
+    } else {
+      return {
+        ok: false,
+        code: "MISSING_TRANSACTION_ID",
+        error: "Could not extract a valid transaction_id from payload or raw_text.",
+        rawText: combinedRaw,
+      };
+    }
+  }
+
   return {
     ok: true,
     data: {
@@ -329,7 +347,8 @@ function parseShamCashPayload(payload: Record<string, unknown>): {
       amount,
       currency,
       rawText: combinedRaw,
-      sourceApp,
+      sourceApp: matchMode === "AMOUNT_ONLY" ? `${sourceApp} (Amount-Only)` : sourceApp,
+      matchMode,
     },
   };
 }
@@ -593,14 +612,18 @@ Deno.serve(async (req: Request): Promise<Response> => {
     outcome: String(result.outcome || "OK"),
     contentType,
     rawPreview: parsed.data.rawText,
-    parsedTxId: parsed.data.transactionId,
+    parsedTxId: String(result.transaction_id || parsed.data.transactionId),
     parsedAmount: parsed.data.amount,
     parsedCurrency: parsed.data.currency,
     detail:
       result.outcome === "MATCHED_AND_CREDITED"
-        ? `تمت المطابقة والشحن تلقائياً للطلب ${String(result.topup_id || "")}`
+        ? `تمت المطابقة والشحن تلقائياً (${parsed.data.matchMode === "AMOUNT_ONLY" ? "مطابقة المبلغ الدقيق" : "رقم العملية"}) للطلب ${String(result.topup_id || "")}`
+        : result.outcome === "SAVED_UNCLAIMED_AMBIGUOUS"
+        ? `وُجد أكثر من طلب معلّق بنفس المبلغ تماماً (${String(result.pending_matches || 2)}) — تُركت الحوالة للمراجعة اليدوية الآمنة.`
         : result.outcome === "SAVED_UNCLAIMED_AMOUNT_MISMATCH"
         ? `رقم الحوالة مطابق لكن المبلغ مختلف (الوارد $${String(result.incoming_usd || "")} مقابل المطلوب $${String(result.requested_usd || "")})`
+        : parsed.data.matchMode === "AMOUNT_ONLY"
+        ? "تم حفظ إشعار المبلغ بانتظار تقديم طلب الشحن بنفس المبلغ خلال 15 دقيقة."
         : "تم حفظ الحوالة بانتظار إدخال العميل لرقم العملية.",
   });
 
