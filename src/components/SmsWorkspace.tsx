@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Search,
   RefreshCw,
@@ -112,7 +112,62 @@ export const SmsWorkspace: React.FC<SmsWorkspaceProps> = ({
   const [servicesPage, setServicesPage] = useState(1);
   const [expandedServiceCode, setExpandedServiceCode] = useState<string | null>('wa');
   const [selectedTierByService, setSelectedTierByService] = useState<Record<string, number>>({});
+  const [liveDeliveryByKey, setLiveDeliveryByKey] = useState<
+    Record<
+      string,
+      {
+        loaded: boolean;
+        successRate: number | null;
+        tiers: { providerId: string; priceUsd: number; quantity: number; delivery: number | null }[];
+      }
+    >
+  >({});
   const servicesListRef = React.useRef<HTMLDivElement>(null);
+
+  // On-demand fetch of authentic GrizzlySMS delivery rates when user expands any service
+  useEffect(() => {
+    if (!expandedServiceCode || !selectedCountryId) return;
+    const key = `${selectedCountryId}::${expandedServiceCode}`;
+    if (liveDeliveryByKey[key]?.loaded) return;
+    const targetSvc = services.find((s) => s.code === expandedServiceCode);
+    if (!targetSvc) return;
+    const isLiveTagged = targetSvc.deliverySource === 'LIVE_GRIZZLY_API';
+    const alreadyHasTierRate =
+      isLiveTagged &&
+      (typeof targetSvc.successRate === 'number' ||
+        (targetSvc.priceTiers || []).some((pt) => typeof pt.deliveryRate === 'number'));
+    if (alreadyHasTierRate) return;
+
+    let cancelled = false;
+    fetch(
+      `/api/grizzly/service-delivery?countryId=${encodeURIComponent(
+        selectedCountryId
+      )}&serviceCode=${encodeURIComponent(expandedServiceCode)}`
+    )
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled) return;
+        setLiveDeliveryByKey((prev) => ({
+          ...prev,
+          [key]: {
+            loaded: true,
+            successRate: typeof data?.successRate === 'number' ? data.successRate : null,
+            tiers: Array.isArray(data?.tiers) ? data.tiers : [],
+          },
+        }));
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setLiveDeliveryByKey((prev) => ({
+          ...prev,
+          [key]: { loaded: true, successRate: null, tiers: [] },
+        }));
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [expandedServiceCode, selectedCountryId, services, liveDeliveryByKey]);
 
   const [searchModalState, setSearchModalState] = useState<{
     isOpen: boolean;
@@ -640,15 +695,52 @@ export const SmsWorkspace: React.FC<SmsWorkspaceProps> = ({
                               )}{' '}
                               {t(lang, 'available')}
                             </span>
-                            <span>·</span>
                             {(() => {
+                              const isLiveTagged = service.deliverySource === 'LIVE_GRIZZLY_API';
+                              const liveKey = `${selectedCountryId}::${service.code}`;
+                              const fetchedLive = liveDeliveryByKey[liveKey];
+                              const matchedCurrentTierRate = (() => {
+                                if (
+                                  isLiveTagged &&
+                                  typeof currentTier?.deliveryRate === 'number' &&
+                                  currentTier.deliveryRate > 0
+                                ) {
+                                  return currentTier.deliveryRate;
+                                }
+                                if (fetchedLive && currentTier) {
+                                  const provs = String(currentTier.providerId || '')
+                                    .split(',')
+                                    .map((p) => p.trim())
+                                    .filter(Boolean);
+                                  const hit = fetchedLive.tiers.find(
+                                    (t) =>
+                                      typeof t.delivery === 'number' &&
+                                      t.delivery > 0 &&
+                                      (Math.abs(t.priceUsd - currentTier.baseCostUsd) <= 0.008 ||
+                                        t.providerId
+                                          .split(',')
+                                          .some((id) => provs.includes(id.trim())))
+                                  );
+                                  if (hit && typeof hit.delivery === 'number') return hit.delivery;
+                                }
+                                return null;
+                              })();
+
                               const rate =
-                                typeof service.successRate === 'number'
+                                matchedCurrentTierRate ??
+                                (isLiveTagged &&
+                                typeof service.successRate === 'number' &&
+                                service.successRate > 0
                                   ? service.successRate
-                                  : currentTier?.deliveryRate || 95;
+                                  : typeof fetchedLive?.successRate === 'number' &&
+                                    fetchedLive.successRate > 0
+                                  ? fetchedLive.successRate
+                                  : null);
+
+                              if (rate === null) return null;
+
                               const badgeLevel =
-                                service.successBadge ||
-                                (rate >= 92 ? 'excellent' : rate >= 82 ? 'good' : 'moderate');
+                                rate >= 40 ? 'excellent' : rate >= 15 ? 'good' : 'moderate';
                               const badgeCls =
                                 badgeLevel === 'excellent'
                                   ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-300'
@@ -661,38 +753,35 @@ export const SmsWorkspace: React.FC<SmsWorkspaceProps> = ({
                                     ? 'Yüksek'
                                     : lang === 'en'
                                     ? 'High'
-                                    : 'ممتاز'
+                                    : 'مرتفع'
                                   : badgeLevel === 'good'
                                   ? lang === 'tr'
-                                    ? 'İyi'
+                                    ? 'Orta'
                                     : lang === 'en'
                                     ? 'Good'
                                     : 'جيد'
                                   : lang === 'tr'
-                                  ? 'Orta'
+                                  ? 'Düşük'
                                   : lang === 'en'
-                                  ? 'Fair'
-                                  : 'متوسط';
-                              const sampleNote =
-                                service.successSampleCount && service.successSampleCount > 0
-                                  ? lang === 'tr'
-                                    ? `${service.successSampleCount} gerçek doğrulamaya göre`
-                                    : lang === 'en'
-                                    ? `Based on ${service.successSampleCount} live activations`
-                                    : `بناءً على ${service.successSampleCount} عملية تفعيل فعلية`
-                                  : lang === 'tr'
-                                  ? 'Anlık kod ulaşım başarı oranı'
+                                  ? 'Low'
+                                  : 'منخفض';
+                              const liveTooltip =
+                                lang === 'tr'
+                                  ? 'GrizzlySMS canlı teslimat başarı oranı'
                                   : lang === 'en'
-                                  ? 'Smart OTP delivery success indicator'
-                                  : 'مؤشر نسبة نجاح وصول الكود الذكي';
+                                  ? 'Live delivery rate from GrizzlySMS API'
+                                  : 'نسبة نجاح وصول الكود المباشرة من GrizzlySMS API';
                               return (
-                                <span
-                                  title={sampleNote}
-                                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-bold ${badgeCls}`}
-                                >
-                                  <span>{rate}%</span>
-                                  <span className="font-sans opacity-90">{badgeLabel}</span>
-                                </span>
+                                <>
+                                  <span>·</span>
+                                  <span
+                                    title={liveTooltip}
+                                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-bold ${badgeCls}`}
+                                  >
+                                    <span>{rate}%</span>
+                                    <span className="font-sans opacity-90">{badgeLabel}</span>
+                                  </span>
+                                </>
                               );
                             })()}
                           </div>
@@ -771,7 +860,41 @@ export const SmsWorkspace: React.FC<SmsWorkspaceProps> = ({
                                     {tierDisplayLabel}
                                   </div>
                                   <div className="text-[10px] text-slate-400 font-mono tabular-nums mt-0.5">
-                                    {tier.count} {t(lang, 'available')} · {tier.deliveryRate}%
+                                    {(() => {
+                                      const isLiveTagged = service.deliverySource === 'LIVE_GRIZZLY_API';
+                                      const liveKey = `${selectedCountryId}::${service.code}`;
+                                      const fetchedLive = liveDeliveryByKey[liveKey];
+                                      let realTierRate: number | null =
+                                        isLiveTagged &&
+                                        typeof tier.deliveryRate === 'number' &&
+                                        tier.deliveryRate > 0
+                                          ? tier.deliveryRate
+                                          : null;
+                                      if (realTierRate === null && fetchedLive) {
+                                        const provs = String(tier.providerId || '')
+                                          .split(',')
+                                          .map((p) => p.trim())
+                                          .filter(Boolean);
+                                        const hit = fetchedLive.tiers.find(
+                                          (t) =>
+                                            typeof t.delivery === 'number' &&
+                                            t.delivery > 0 &&
+                                            (Math.abs(t.priceUsd - tier.baseCostUsd) <= 0.008 ||
+                                              t.providerId
+                                                .split(',')
+                                                .some((id) => provs.includes(id.trim())))
+                                        );
+                                        if (hit && typeof hit.delivery === 'number') {
+                                          realTierRate = hit.delivery;
+                                        }
+                                      }
+                                      return (
+                                        <>
+                                          {tier.count.toLocaleString('en-US')} {t(lang, 'available')}
+                                          {realTierRate !== null ? ` · ${realTierRate}%` : ''}
+                                        </>
+                                      );
+                                    })()}
                                   </div>
                                 </div>
 

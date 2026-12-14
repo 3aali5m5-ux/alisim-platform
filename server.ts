@@ -1176,12 +1176,113 @@ interface LiveGrizzlyCountryItem {
 
 interface LiveGrizzlyServiceMeta {
   code: string;
+  grizzlyInternalId?: number;
   nameAr: string;
   nameEn: string;
   nameTr: string;
   iconUrl?: string;
   category: 'social' | 'messaging' | 'finance' | 'shopping' | 'tech' | 'other';
   rank: number;
+}
+
+interface GrizzlyCountryDeliveryEntry {
+  countryDelivery: number | null;
+  tiers: { providerId: string; priceUsd: number; quantity: number; delivery: number | null }[];
+  bestDelivery: number | null;
+}
+
+const cachedGrizzlyDeliveryByServiceId = new Map<
+  number,
+  { timestamp: number; byCountry: Map<string, GrizzlyCountryDeliveryEntry> }
+>();
+
+function parseGrizzlyDeliveryNumber(val: unknown): number | null {
+  if (val === null || val === undefined || val === '') return null;
+  const n = Number(val);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Number(Math.min(100, n).toFixed(1));
+}
+
+async function fetchGrizzlyDeliveryByServiceId(
+  grizzlyInternalId: number
+): Promise<Map<string, GrizzlyCountryDeliveryEntry>> {
+  const cached = cachedGrizzlyDeliveryByServiceId.get(grizzlyInternalId);
+  if (cached && Date.now() - cached.timestamp < 120_000) {
+    return cached.byCountry;
+  }
+  const byCountry = new Map<string, GrizzlyCountryDeliveryEntry>();
+  try {
+    const resp = await fetch(
+      `https://grizzlysms.com/api/country/get-prices/${encodeURIComponent(String(grizzlyInternalId))}`,
+      {
+        headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' },
+        signal: AbortSignal.timeout(4500),
+      }
+    );
+    if (resp.ok) {
+      const rows = await resp.json();
+      if (Array.isArray(rows)) {
+        for (const row of rows) {
+          const cid = String(row?.country_external_id ?? '').trim();
+          if (!cid) continue;
+          const countryDelivery = parseGrizzlyDeliveryNumber(row?.delivery);
+          const rawPrices = Array.isArray(row?.prices) ? row.prices : [];
+          const tiers: GrizzlyCountryDeliveryEntry['tiers'] = [];
+          let bestDelivery: number | null = countryDelivery;
+          for (const p of rawPrices) {
+            const d = parseGrizzlyDeliveryNumber(p?.delivery);
+            const priceUsd = Number(p?.value);
+            const quantity = Number(p?.quantity || 0);
+            const providerId = String(p?.providerId ?? '').trim();
+            if (Number.isFinite(priceUsd) && priceUsd > 0) {
+              tiers.push({ providerId, priceUsd, quantity, delivery: d });
+            }
+            if (d !== null && (bestDelivery === null || d > bestDelivery)) {
+              bestDelivery = d;
+            }
+          }
+          byCountry.set(cid, { countryDelivery, tiers, bestDelivery });
+        }
+      }
+    }
+  } catch {}
+  cachedGrizzlyDeliveryByServiceId.set(grizzlyInternalId, { timestamp: Date.now(), byCountry });
+  return byCountry;
+}
+
+function matchRealGrizzlyTierDelivery(
+  entry: GrizzlyCountryDeliveryEntry | undefined,
+  providerId: string,
+  baseCostUsd: number
+): number | null {
+  if (!entry) return null;
+  const provSet = new Set(
+    String(providerId || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+  );
+  for (const t of entry.tiers) {
+    if (t.delivery === null) continue;
+    const tProvs = t.providerId.split(',').map((s) => s.trim()).filter(Boolean);
+    if (tProvs.some((id) => provSet.has(id)) && Math.abs(t.priceUsd - baseCostUsd) <= 0.02) {
+      return t.delivery;
+    }
+  }
+  for (const t of entry.tiers) {
+    if (t.delivery === null) continue;
+    if (Math.abs(t.priceUsd - baseCostUsd) <= 0.006) {
+      return t.delivery;
+    }
+  }
+  for (const t of entry.tiers) {
+    if (t.delivery === null) continue;
+    const tProvs = t.providerId.split(',').map((s) => s.trim()).filter(Boolean);
+    if (tProvs.some((id) => provSet.has(id))) {
+      return t.delivery;
+    }
+  }
+  return entry.countryDelivery;
 }
 
 // ============================================================================
@@ -1503,7 +1604,7 @@ async function fetchLiveGrizzlyServicesMap(): Promise<Map<string, LiveGrizzlySer
 
   try {
     const resp = await fetch(
-      'https://grizzlysms.com/api/service?per-page=5000&fields=external_id,name,icon,category',
+      'https://grizzlysms.com/api/service?per-page=5000&fields=id,external_id,name,icon,category',
       { signal: AbortSignal.timeout(8500) }
     );
     if (resp.ok) {
@@ -1512,6 +1613,7 @@ async function fetchLiveGrizzlyServicesMap(): Promise<Map<string, LiveGrizzlySer
         rawList.forEach((s: any, idx: number) => {
           const code = String(s?.external_id || '').trim();
           if (!code || map.has(code)) return;
+          const grizzlyInternalId = Number(s?.id);
           const name = String(s?.name || code.toUpperCase()).trim();
           const catCode = String(s?.category?.code || '');
           const category: LiveGrizzlyServiceMeta['category'] =
@@ -1531,6 +1633,7 @@ async function fetchLiveGrizzlyServicesMap(): Promise<Map<string, LiveGrizzlySer
             : undefined;
           map.set(code, {
             code,
+            grizzlyInternalId: Number.isFinite(grizzlyInternalId) && grizzlyInternalId > 0 ? grizzlyInternalId : undefined,
             nameAr: name,
             nameEn: name,
             nameTr: name,
@@ -2048,9 +2151,28 @@ app.get('/api/grizzly/sms/catalog', async (req, res) => {
       return rankA - rankB;
     });
 
+  // Fetch authentic real-time GrizzlySMS delivery rates for top priority services in parallel (cached 2m)
+  const priorityForDelivery = allServiceCodes
+    .filter((code) => {
+      const m = liveServicesMap.get(code);
+      return Boolean(m?.grizzlyInternalId && livePricesObj![code]?.count > 0);
+    })
+    .slice(0, 18);
+
+  const deliveryByServiceCode = new Map<string, GrizzlyCountryDeliveryEntry | undefined>();
+  await Promise.all(
+    priorityForDelivery.map(async (code) => {
+      const internalId = liveServicesMap.get(code)?.grizzlyInternalId;
+      if (!internalId) return;
+      const byCountry = await fetchGrizzlyDeliveryByServiceId(internalId);
+      deliveryByServiceCode.set(code, byCountry.get(String(countryId)));
+    })
+  );
+
   const services = allServiceCodes.map((code) => {
     const meta = liveServicesMap.get(code) || {
       code,
+      grizzlyInternalId: undefined,
       nameAr: code.toUpperCase(),
       nameEn: code.toUpperCase(),
       nameTr: code.toUpperCase(),
@@ -2064,8 +2186,15 @@ app.get('/api/grizzly/sms/catalog', async (req, res) => {
     const liveItem = livePricesObj![code];
     const baseCostUsdOrigin = liveItem.cost;
     const count = liveItem.count;
+    const realDeliveryEntry = deliveryByServiceCode.get(code);
 
-    const calcTier = (rawCostUsd: number, providerId: string, labelAr: string, deliveryRate: number, tierCount: number) => {
+    const calcTier = (
+      rawCostUsd: number,
+      providerId: string,
+      labelAr: string,
+      deliveryRate: number | null,
+      tierCount: number
+    ) => {
       const bUsd = Number(rawCostUsd.toFixed(4));
       let rawFinalUsd = bUsd * markupFactor;
       if (svcRule && svcRule.fixed_price_usd != null && Number(svcRule.fixed_price_usd) > 0) {
@@ -2094,14 +2223,26 @@ app.get('/api/grizzly/sms/catalog', async (req, res) => {
     let priceTiers = [];
     if (liveItem.rawTiers && liveItem.rawTiers.length > 0) {
       const sorted = [...liveItem.rawTiers].sort((a, b) => a.priceRub - b.priceRub);
-      const rawCalculated = sorted.map((t, idx) =>
-        calcTier(t.priceRub, t.providerId, '', 90, t.count || count)
+      const rawCalculated = sorted.map((t) =>
+        calcTier(
+          t.priceRub,
+          t.providerId,
+          '',
+          matchRealGrizzlyTierDelivery(realDeliveryEntry, t.providerId, t.priceRub),
+          t.count || count
+        )
       );
       const byFinalUsd = new Map<string, any>();
       for (const tier of rawCalculated) {
         const key = tier.finalPriceUsd.toFixed(4);
-        if (!byFinalUsd.has(key)) {
+        const existing = byFinalUsd.get(key);
+        if (!existing) {
           byFinalUsd.set(key, { ...tier });
+        } else {
+          existing.count += tier.count;
+          if (tier.deliveryRate !== null && (existing.deliveryRate === null || tier.deliveryRate > existing.deliveryRate)) {
+            existing.deliveryRate = tier.deliveryRate;
+          }
         }
       }
       const uniqueFinalTiers = Array.from(byFinalUsd.values()).sort(
@@ -2116,20 +2257,32 @@ app.get('/api/grizzly/sms/catalog', async (req, res) => {
             : idx === uniqueFinalTiers.length - 1
             ? `الفئة السعرية ${idx + 1} (أولوية وصول قصوى)`
             : `الفئة السعرية ${idx + 1}`;
-        const rate = Math.min(99, 86 + Math.round((idx / Math.max(1, uniqueFinalTiers.length - 1)) * 13));
         return {
           ...t,
           providerLabelAr: tierLabel,
-          deliveryRate: rate,
         };
       });
     } else {
-      // Single authentic upstream price tier — never fabricate fake tiers
-      priceTiers = [calcTier(baseCostUsdOrigin, 'direct', 'الفئة السعرية 1 (السعر الأساسي)', 92, count)];
+      const singleRate = matchRealGrizzlyTierDelivery(realDeliveryEntry, 'direct', baseCostUsdOrigin);
+      priceTiers = [calcTier(baseCostUsdOrigin, 'direct', 'الفئة السعرية 1 (السعر الأساسي)', singleRate, count)];
     }
 
     const lowestTier = priceTiers[0];
-    const successMetrics = computeServiceSuccessMetrics(countryId, code, priceTiers, count);
+    const tierRealRates = priceTiers
+      .map((t: any) => t.deliveryRate)
+      .filter((r: unknown): r is number => typeof r === 'number' && r > 0);
+    const authenticRate =
+      tierRealRates.length > 0
+        ? Math.max(...tierRealRates)
+        : realDeliveryEntry?.bestDelivery ?? null;
+    const authenticBadge: 'excellent' | 'good' | 'moderate' | undefined =
+      authenticRate === null
+        ? undefined
+        : authenticRate >= 40
+        ? 'excellent'
+        : authenticRate >= 15
+        ? 'good'
+        : 'moderate';
 
     return {
       code,
@@ -2144,9 +2297,10 @@ app.get('/api/grizzly/sms/catalog', async (req, res) => {
       finalPriceUsd: lowestTier.finalPriceUsd,
       finalPriceSyp: lowestTier.finalPriceSyp,
       priceTiers,
-      successRate: successMetrics.successRate,
-      successBadge: successMetrics.successBadge,
-      successSampleCount: successMetrics.successSampleCount,
+      successRate: authenticRate,
+      successBadge: authenticBadge,
+      successSampleCount: 0,
+      deliverySource: 'LIVE_GRIZZLY_API' as const,
     };
   });
 
@@ -2158,6 +2312,28 @@ app.get('/api/grizzly/sms/catalog', async (req, res) => {
 
   pricesCache.set(cacheKey, { timestamp: Date.now(), data: payload });
   res.json(applyResellerToCatalog(payload));
+});
+
+app.get('/api/grizzly/service-delivery', async (req, res) => {
+  const countryId = String(req.query.countryId || '').trim();
+  const serviceCode = String(req.query.serviceCode || '').trim();
+  if (!countryId || !serviceCode) {
+    return res.status(400).json({ error: 'countryId and serviceCode are required' });
+  }
+  const liveServicesMap = await fetchLiveGrizzlyServicesMap();
+  const meta = liveServicesMap.get(serviceCode);
+  if (!meta?.grizzlyInternalId) {
+    return res.json({ countryId, serviceCode, successRate: null, tiers: [] });
+  }
+  const byCountry = await fetchGrizzlyDeliveryByServiceId(meta.grizzlyInternalId);
+  const entry = byCountry.get(countryId);
+  return res.json({
+    countryId,
+    serviceCode,
+    successRate: entry?.bestDelivery ?? null,
+    countryDelivery: entry?.countryDelivery ?? null,
+    tiers: entry?.tiers || [],
+  });
 });
 
 // Buy SMS Number supporting tier price selection and maxPrice upgrading

@@ -17,7 +17,7 @@ export interface GrizzlyCountry {
 export interface ServicePriceTier {
   providerId: string;
   providerLabelAr: string;
-  deliveryRate: number;
+  deliveryRate: number | null;
   count: number;
   baseCostRub: number;
   baseCostUsd: number;
@@ -38,9 +38,10 @@ export interface GrizzlyServiceItem {
   finalPriceUsd: number;
   finalPriceSyp: number;
   priceTiers: ServicePriceTier[];
-  successRate?: number;
+  successRate?: number | null;
   successBadge?: 'excellent' | 'good' | 'moderate';
   successSampleCount?: number;
+  deliverySource?: 'LIVE_GRIZZLY_API';
 }
 
 export interface GrizzlyBuyOptions {

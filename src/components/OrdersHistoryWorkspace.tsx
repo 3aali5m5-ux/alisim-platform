@@ -9,16 +9,19 @@ import {
   Check,
   Search,
   QrCode,
-  RotateCcw,
   ShieldCheck,
   CreditCard,
   Radio,
   Lock,
+  ShoppingCart,
+  Loader2,
+  Filter,
 } from 'lucide-react';
 import {
   ActiveSmsOrder,
   ActiveESimOrder,
   PaymentTransaction,
+  TopUpOrderRequest,
   SupportedCurrency,
   AppLanguage,
 } from '../types';
@@ -28,6 +31,7 @@ import {
 } from '../services/hybridSyncEngine';
 import { CountryFlagSvg, ServiceBrandIcon } from './BrandVisuals';
 import { getAllCodesForOrder } from './LiveOtpPanel';
+import { AdminPagination } from './AdminPagination';
 import { getLocalizedServiceName } from '../i18n';
 import {
   useAutoTranslateBatch,
@@ -39,6 +43,7 @@ interface OrdersHistoryWorkspaceProps {
   smsOrders: ActiveSmsOrder[];
   esimOrders: ActiveESimOrder[];
   paymentHistory: PaymentTransaction[];
+  topUpRequests?: TopUpOrderRequest[];
   currency: SupportedCurrency;
   rates: ExchangeRatesConfig;
   onOpenOtpModal?: () => void;
@@ -46,11 +51,15 @@ interface OrdersHistoryWorkspaceProps {
     orderId: string,
     action: 'READY_1' | 'RETRY_3' | 'COMPLETE_6' | 'CANCEL_8'
   ) => Promise<void>;
+  onBuyAgain?: (order: ActiveSmsOrder) => void;
+  buyingAgainOrderId?: string | null;
 }
 
 type OrdersMainCategory = 'sms' | 'esim' | 'payments';
 type SmsFilterStatus = 'all' | 'active' | 'completed' | 'cancelled';
 type ESimFilterStatus = 'all' | 'active' | 'cancelled';
+type TopUpFilterStatus = 'all' | 'APPROVED' | 'PENDING' | 'REJECTED';
+type DateRangeFilter = 'all' | 'today' | '7d' | '30d';
 
 const ORDERS_COPY: Record<
   AppLanguage,
@@ -96,12 +105,27 @@ const ORDERS_COPY: Record<
     showInstallData: string;
     refLabel: string;
     confirmed: string;
+    buyAgain: string;
+    payAll: string;
+    payApproved: string;
+    payPending: string;
+    payRejected: string;
+    allGateways: string;
+    dateAll: string;
+    dateToday: string;
+    date7d: string;
+    date30d: string;
+    payItemLabel: string;
+    statusPending: string;
+    statusRejected: string;
+    totalApprovedLabel: string;
+    resetFilters: string;
   }
 > = {
   ar: {
     title: 'إدارة ومتابعة الطلبات الموحّدة',
     subtitle: 'عرض منظم ومقسّم حسب الحالة لأرقام التفعيل (SMS) وشرائح الإنترنت (eSIM) وسجل الشحن',
-    searchPlaceholder: 'ابحث بالرقم، الخدمة، الكود، ICCID...',
+    searchPlaceholder: 'ابحث بالرقم، الخدمة، الكود، المرجع...',
     catSms: 'الأرقام SMS',
     catEsim: 'شرائح eSIM',
     catPayments: 'الشحن',
@@ -114,7 +138,7 @@ const ORDERS_COPY: Record<
     esimCancelled: 'ملغاة / منتهية',
     emptySms: 'لا توجد طلبات أرقام ضمن هذا التصنيف حالياً.',
     emptyEsim: 'لا توجد شرائح eSIM ضمن هذا التصنيف حالياً.',
-    emptyPayments: 'لا توجد عمليات شحن رصيد مسجلة حتى الآن.',
+    emptyPayments: 'لا توجد عمليات شحن رصيد مطابقة للفلتر الحالي.',
     statusCompleted: 'مفعّل ومكتمل',
     statusCodeArrived: 'وصل الكود بنجاح',
     statusCancelled: 'ملغي ومسترد',
@@ -139,12 +163,27 @@ const ORDERS_COPY: Record<
     hideInstallData: 'إخفاء بيانات التثبيت',
     showInstallData: 'عرض SM-DP+ وكود التفعيل',
     refLabel: 'رقم المرجع:',
-    confirmed: 'مؤكد ✓',
+    confirmed: 'مقبول ومشحون ✓',
+    buyAgain: 'شراء مرة أخرى',
+    payAll: 'كل الطلبات',
+    payApproved: 'مقبول ومشحون',
+    payPending: 'قيد المراجعة',
+    payRejected: 'مرفوض',
+    allGateways: 'كل طرق الدفع',
+    dateAll: 'كل الأوقات',
+    dateToday: 'اليوم',
+    date7d: 'آخر 7 أيام',
+    date30d: 'آخر 30 يوم',
+    payItemLabel: 'عملية شحن',
+    statusPending: 'قيد المراجعة',
+    statusRejected: 'مرفوض',
+    totalApprovedLabel: 'إجمالي الشحن المقبول:',
+    resetFilters: 'إعادة ضبط الفلاتر',
   },
   tr: {
     title: 'Birleşik Sipariş Geçmişi',
     subtitle: 'SMS aktivasyon numaraları, eSIM paketleri ve bakiye yüklemelerini duruma göre takip edin',
-    searchPlaceholder: 'Numara, servis, kod veya ICCID ara...',
+    searchPlaceholder: 'Numara, servis, kod veya referans ara...',
     catSms: 'SMS Numaraları',
     catEsim: 'eSIM Kartlar',
     catPayments: 'Yüklemeler',
@@ -157,7 +196,7 @@ const ORDERS_COPY: Record<
     esimCancelled: 'İptal / Süresi Doldu',
     emptySms: 'Bu kategoride henüz SMS numarası yok.',
     emptyEsim: 'Bu kategoride henüz eSIM siparişi yok.',
-    emptyPayments: 'Henüz kayıtlı bakiye yükleme işlemi yok.',
+    emptyPayments: 'Seçili filtrelere uygun bakiye yükleme işlemi yok.',
     statusCompleted: 'Aktive Edildi',
     statusCodeArrived: 'Kod Geldi',
     statusCancelled: 'İptal & İade Edildi',
@@ -183,11 +222,26 @@ const ORDERS_COPY: Record<
     showInstallData: 'SM-DP+ ve Aktivasyon Kodunu Göster',
     refLabel: 'Referans No:',
     confirmed: 'Onaylandı ✓',
+    buyAgain: 'Tekrar Satın Al',
+    payAll: 'Tümü',
+    payApproved: 'Onaylandı',
+    payPending: 'İncelemede',
+    payRejected: 'Reddedildi',
+    allGateways: 'Tüm Ödeme Yöntemleri',
+    dateAll: 'Tüm Zamanlar',
+    dateToday: 'Bugün',
+    date7d: 'Son 7 Gün',
+    date30d: 'Son 30 Gün',
+    payItemLabel: 'yükleme',
+    statusPending: 'İncelemede',
+    statusRejected: 'Reddedildi',
+    totalApprovedLabel: 'Onaylanan Toplam:',
+    resetFilters: 'Filtreleri Sıfırla',
   },
   en: {
     title: 'Unified Orders & History',
     subtitle: 'Organized tracking for virtual SMS numbers, eSIM profiles, and wallet top-ups',
-    searchPlaceholder: 'Search by number, service, code, ICCID...',
+    searchPlaceholder: 'Search by number, service, code, reference...',
     catSms: 'SMS Numbers',
     catEsim: 'eSIM Profiles',
     catPayments: 'Top-Ups',
@@ -200,7 +254,7 @@ const ORDERS_COPY: Record<
     esimCancelled: 'Cancelled / Expired',
     emptySms: 'No SMS number orders in this category yet.',
     emptyEsim: 'No eSIM orders in this category yet.',
-    emptyPayments: 'No wallet top-up transactions recorded yet.',
+    emptyPayments: 'No wallet top-up transactions match the current filter.',
     statusCompleted: 'Activated',
     statusCodeArrived: 'Code Received',
     statusCancelled: 'Cancelled & Refunded',
@@ -225,7 +279,22 @@ const ORDERS_COPY: Record<
     hideInstallData: 'Hide Installation Details',
     showInstallData: 'Show SM-DP+ & Activation Code',
     refLabel: 'Reference:',
-    confirmed: 'Confirmed ✓',
+    confirmed: 'Approved ✓',
+    buyAgain: 'Buy Again',
+    payAll: 'All',
+    payApproved: 'Approved',
+    payPending: 'Pending',
+    payRejected: 'Rejected',
+    allGateways: 'All Payment Methods',
+    dateAll: 'All Time',
+    dateToday: 'Today',
+    date7d: 'Last 7 Days',
+    date30d: 'Last 30 Days',
+    payItemLabel: 'top-ups',
+    statusPending: 'Pending',
+    statusRejected: 'Rejected',
+    totalApprovedLabel: 'Total Approved:',
+    resetFilters: 'Reset Filters',
   },
 };
 
@@ -234,10 +303,13 @@ export const OrdersHistoryWorkspace: React.FC<OrdersHistoryWorkspaceProps> = ({
   smsOrders,
   esimOrders,
   paymentHistory,
+  topUpRequests = [],
   currency,
   rates,
   onOpenOtpModal,
   onSmsOrderAction,
+  onBuyAgain,
+  buyingAgainOrderId = null,
 }) => {
   const c = ORDERS_COPY[lang];
   const isRtl = lang === 'ar';
@@ -246,13 +318,17 @@ export const OrdersHistoryWorkspace: React.FC<OrdersHistoryWorkspaceProps> = ({
   const [category, setCategory] = useState<OrdersMainCategory>('sms');
   const [smsFilter, setSmsFilter] = useState<SmsFilterStatus>('all');
   const [esimFilter, setEsimFilter] = useState<ESimFilterStatus>('all');
+  const [topUpStatusFilter, setTopUpStatusFilter] = useState<TopUpFilterStatus>('all');
+  const [topUpGatewayFilter, setTopUpGatewayFilter] = useState<string>('ALL');
+  const [topUpDateFilter, setTopUpDateFilter] = useState<DateRangeFilter>('all');
+  const [paymentsPage, setPaymentsPage] = useState(1);
+  const [paymentsPageSize, setPaymentsPageSize] = useState(10);
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [expandedESimId, setExpandedESimId] = useState<string | null>(null);
 
   const [smsVisible, setSmsVisible] = useState(10);
   const [esimVisible, setEsimVisible] = useState(10);
-  const [paymentsVisible, setPaymentsVisible] = useState(10);
   const [nowTs, setNowTs] = useState(() => Date.now());
 
   useEffect(() => {
@@ -264,21 +340,127 @@ export const OrdersHistoryWorkspace: React.FC<OrdersHistoryWorkspaceProps> = ({
     return () => clearInterval(id);
   }, [smsOrders]);
 
+  // Unified deduplicated Top-Up & Payment Ledger
+  const unifiedTopUps = useMemo(() => {
+    type UnifiedEntry = {
+      id: string;
+      referenceId: string;
+      gatewayLabelRaw: string;
+      gatewayLabel: string;
+      status: 'APPROVED' | 'PENDING' | 'REJECTED';
+      usdAmount: number;
+      amountOriginal?: number;
+      currencyOriginal?: string;
+      createdAt: number;
+      rejectionReason?: string;
+    };
+
+    const items: UnifiedEntry[] = [];
+    const seenRefs = new Set<string>();
+
+    for (const req of topUpRequests) {
+      const refKey = String(req.referenceId || req.id).trim().toLowerCase();
+      seenRefs.add(refKey);
+      items.push({
+        id: `req-${req.id}`,
+        referenceId: req.referenceId,
+        gatewayLabelRaw: req.gatewayNameAr,
+        gatewayLabel: getCleanPaymentMethodName(req.gatewayNameAr, lang),
+        status: req.status,
+        usdAmount: req.equivalentUsd,
+        amountOriginal: req.amountOriginal,
+        currencyOriginal: req.currencyOriginal,
+        createdAt: req.createdAt || 0,
+        rejectionReason: req.rejectionReason,
+      });
+    }
+
+    for (const tx of paymentHistory) {
+      const refKey = String(tx.referenceId || tx.id).trim().toLowerCase();
+      if (seenRefs.has(refKey)) continue;
+      seenRefs.add(refKey);
+      items.push({
+        id: `tx-${tx.id}`,
+        referenceId: tx.referenceId,
+        gatewayLabelRaw: tx.gatewayLabelAr,
+        gatewayLabel: getCleanPaymentMethodName(tx.gatewayLabelAr, lang),
+        status: 'APPROVED',
+        usdAmount: tx.creditedUsd,
+        createdAt: tx.createdAt || 0,
+      });
+    }
+
+    items.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    return items;
+  }, [topUpRequests, paymentHistory, lang]);
+
+  const topUpGatewayOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of unifiedTopUps) {
+      if (item.gatewayLabel) set.add(item.gatewayLabel);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [unifiedTopUps]);
+
+  const topUpCounts = useMemo(() => {
+    let approved = 0;
+    let pending = 0;
+    let rejected = 0;
+    let approvedUsd = 0;
+    for (const item of unifiedTopUps) {
+      if (item.status === 'APPROVED') {
+        approved += 1;
+        approvedUsd += item.usdAmount;
+      } else if (item.status === 'PENDING') {
+        pending += 1;
+      } else {
+        rejected += 1;
+      }
+    }
+    return { all: unifiedTopUps.length, approved, pending, rejected, approvedUsd };
+  }, [unifiedTopUps]);
+
+  const filteredTopUps = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const now = Date.now();
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const todayTs = startOfToday.getTime();
+
+    return unifiedTopUps.filter((item) => {
+      if (topUpStatusFilter !== 'all' && item.status !== topUpStatusFilter) return false;
+      if (topUpGatewayFilter !== 'ALL' && item.gatewayLabel !== topUpGatewayFilter) return false;
+      if (topUpDateFilter === 'today' && item.createdAt < todayTs) return false;
+      if (topUpDateFilter === '7d' && item.createdAt < now - 7 * 86_400_000) return false;
+      if (topUpDateFilter === '30d' && item.createdAt < now - 30 * 86_400_000) return false;
+      if (q) {
+        const hay = `${item.referenceId} ${item.gatewayLabel} ${item.gatewayLabelRaw} ${item.usdAmount.toFixed(2)} ${item.amountOriginal ?? ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [unifiedTopUps, topUpStatusFilter, topUpGatewayFilter, topUpDateFilter, searchQuery]);
+
+  const paginatedTopUps = useMemo(() => {
+    const start = (paymentsPage - 1) * paymentsPageSize;
+    return filteredTopUps.slice(start, start + paymentsPageSize);
+  }, [filteredTopUps, paymentsPage, paymentsPageSize]);
+
   const dynamicTexts = useMemo(() => {
     const arr: (string | undefined)[] = [];
-    paymentHistory.slice(0, paymentsVisible).forEach((p) => arr.push(p.gatewayLabelAr));
+    paginatedTopUps.forEach((p) => arr.push(p.gatewayLabelRaw, p.rejectionReason));
     smsOrders.slice(0, smsVisible).forEach((o) => arr.push(o.countryNameAr));
     esimOrders.slice(0, esimVisible).forEach((e) => arr.push(e.countryNameAr, e.dataLabelAr));
     return arr;
-  }, [paymentHistory, paymentsVisible, smsOrders, smsVisible, esimOrders, esimVisible]);
+  }, [paginatedTopUps, smsOrders, smsVisible, esimOrders, esimVisible]);
 
   const translateDynamic = useAutoTranslateBatch(dynamicTexts, lang);
 
   useEffect(() => {
     setSmsVisible(10);
     setEsimVisible(10);
-    setPaymentsVisible(10);
-  }, [category, smsFilter, esimFilter, searchQuery]);
+    setPaymentsPage(1);
+  }, [category, smsFilter, esimFilter, topUpStatusFilter, topUpGatewayFilter, topUpDateFilter, searchQuery, paymentsPageSize]);
 
   const formatPrice = (usd: number) => formatCurrencyAmount(usd, currency, rates);
 
@@ -295,16 +477,11 @@ export const OrdersHistoryWorkspace: React.FC<OrdersHistoryWorkspaceProps> = ({
 
     for (const o of smsOrders) {
       const notExpired = o.expiresAt > nowTs;
+      const codes = getAllCodesForOrder(o);
       if (o.status === 'CANCELLED' || o.status === 'EXPIRED') {
         cancelled.push(o);
-      } else if (o.status === 'COMPLETED') {
+      } else if (o.status === 'COMPLETED' || o.status === 'SMS_RECEIVED' || codes.length > 0) {
         completed.push(o);
-      } else if (o.status === 'SMS_RECEIVED') {
-        if (o.canGetAnotherSms !== false && notExpired) {
-          active.push(o);
-        } else {
-          completed.push(o);
-        }
       } else if (['WAITING_SMS', 'READY_SENT', 'WAIT_RETRY', 'WAIT_RESEND'].includes(o.status)) {
         if (notExpired) {
           active.push(o);
@@ -438,7 +615,7 @@ export const OrdersHistoryWorkspace: React.FC<OrdersHistoryWorkspaceProps> = ({
           >
             <CreditCard className="w-4 h-4 shrink-0" />
             <span>
-              {c.catPayments} ({paymentHistory.length})
+              {c.catPayments} ({unifiedTopUps.length})
             </span>
           </button>
         </div>
@@ -545,6 +722,10 @@ export const OrdersHistoryWorkspace: React.FC<OrdersHistoryWorkspaceProps> = ({
                     'WAIT_RESEND',
                   ].includes(o.status);
                   const isCancelled = o.status === 'CANCELLED' || o.status === 'EXPIRED';
+                  const isExecuted =
+                    !isCancelled &&
+                    (o.status === 'COMPLETED' || o.status === 'SMS_RECEIVED' || allCodes.length > 0);
+                  const isBuyingThisAgain = buyingAgainOrderId === o.id;
                   const displayService = getLocalizedServiceName(
                     {
                       code: o.serviceCode,
@@ -589,15 +770,14 @@ export const OrdersHistoryWorkspace: React.FC<OrdersHistoryWorkspaceProps> = ({
                             className={`inline-block mt-0.5 text-[10px] font-bold px-2 py-0.5 rounded-md ${
                               isCancelled
                                 ? 'bg-rose-500/15 text-rose-300'
-                                : o.status === 'COMPLETED' ||
-                                  (o.status === 'SMS_RECEIVED' && !isWaiting)
+                                : isExecuted
                                 ? 'bg-emerald-500/20 text-emerald-300'
                                 : 'bg-cyan-500/15 text-cyan-300'
                             }`}
                           >
                             {o.status === 'COMPLETED'
                               ? c.statusCompleted
-                              : o.status === 'SMS_RECEIVED'
+                              : o.status === 'SMS_RECEIVED' || isExecuted
                               ? c.statusCodeArrived
                               : isCancelled
                               ? c.statusCancelled
@@ -610,18 +790,20 @@ export const OrdersHistoryWorkspace: React.FC<OrdersHistoryWorkspaceProps> = ({
                         <div className="font-mono text-xs font-bold text-white" dir="ltr">
                           {o.phoneNumber}
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => handleCopy(o.phoneNumber, `ord-ph-${o.id}`)}
-                          className="px-2.5 py-1 rounded-md bg-white/5 hover:bg-white/10 text-[11px] font-bold text-cyan-300 flex items-center gap-1 cursor-pointer"
-                        >
-                          {copiedKey === `ord-ph-${o.id}` ? (
-                            <Check className="w-3.5 h-3.5 text-emerald-400" />
-                          ) : (
-                            <Copy className="w-3.5 h-3.5" />
-                          )}
-                          <span>{copiedKey === `ord-ph-${o.id}` ? c.copied : c.copyNumber}</span>
-                        </button>
+                        {!isExecuted && !isCancelled && (
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(o.phoneNumber, `ord-ph-${o.id}`)}
+                            className="px-2.5 py-1 rounded-md bg-white/5 hover:bg-white/10 text-[11px] font-bold text-cyan-300 flex items-center gap-1 cursor-pointer"
+                          >
+                            {copiedKey === `ord-ph-${o.id}` ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-400" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" />
+                            )}
+                            <span>{copiedKey === `ord-ph-${o.id}` ? c.copied : c.copyNumber}</span>
+                          </button>
+                        )}
                       </div>
 
                       {allCodes.length > 0 && (
@@ -654,9 +836,13 @@ export const OrdersHistoryWorkspace: React.FC<OrdersHistoryWorkspaceProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleCopy(entry.code, `ord-otp-${o.id}-${idx}`)}
-                                className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-black flex items-center gap-1 cursor-pointer shrink-0 btn-solid-white"
+                                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center gap-1 cursor-pointer shrink-0 btn-solid-white"
                               >
-                                <Copy className="w-3.5 h-3.5" />
+                                {copiedKey === `ord-otp-${o.id}-${idx}` ? (
+                                  <Check className="w-3.5 h-3.5" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
                                 <span>
                                   {copiedKey === `ord-otp-${o.id}-${idx}` ? c.copied : c.copyCode}
                                 </span>
@@ -666,7 +852,32 @@ export const OrdersHistoryWorkspace: React.FC<OrdersHistoryWorkspaceProps> = ({
                         </div>
                       )}
 
-                      {(isWaiting || o.status === 'SMS_RECEIVED') && !isCancelled && (
+                      {/* Executed / Completed SMS Orders: ONLY Buy Again (+ Copy Code button above) */}
+                      {isExecuted && onBuyAgain && (
+                        <div className="pt-1">
+                          <button
+                            type="button"
+                            disabled={isBuyingThisAgain}
+                            onClick={() => onBuyAgain(o)}
+                            className="w-full py-2 px-3 rounded-lg bg-gradient-to-l from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer btn-solid-white disabled:opacity-60"
+                          >
+                            {isBuyingThisAgain ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                            ) : (
+                              <ShoppingCart className="w-3.5 h-3.5 shrink-0" />
+                            )}
+                            <span>
+                              {c.buyAgain}{' '}
+                              <span className="font-mono" dir="ltr">
+                                ({formatPrice(o.priceUsd)})
+                              </span>
+                            </span>
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Actively Waiting SMS Orders (No code yet): Live OTP window + Cancel */}
+                      {isWaiting && !isExecuted && !isCancelled && (
                         <div className="grid grid-cols-2 gap-2 pt-1">
                           {onOpenOtpModal && (
                             <button
@@ -679,31 +890,7 @@ export const OrdersHistoryWorkspace: React.FC<OrdersHistoryWorkspaceProps> = ({
                             </button>
                           )}
 
-                          {onSmsOrderAction &&
-                            o.status === 'SMS_RECEIVED' &&
-                            o.canGetAnotherSms !== false && (
-                              <button
-                                type="button"
-                                onClick={() => onSmsOrderAction(o.id, 'RETRY_3')}
-                                className="py-1.5 px-2 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-500/40 text-indigo-200 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
-                              >
-                                <RotateCcw className="w-3.5 h-3.5" />
-                                <span>{c.requestAnotherSms}</span>
-                              </button>
-                            )}
-                          {onSmsOrderAction && o.status === 'SMS_RECEIVED' && (
-                            <button
-                              type="button"
-                              onClick={() => onSmsOrderAction(o.id, 'COMPLETE_6')}
-                              className={`${
-                                o.canGetAnotherSms === false ? 'col-span-2' : ''
-                              } py-1.5 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer btn-solid-white`}
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>{c.finishActivation}</span>
-                            </button>
-                          )}
-                          {onSmsOrderAction && isWaiting && (() => {
+                          {onSmsOrderAction && (() => {
                             const effectiveCancelAt = Math.max(
                               (o.createdAt || 0) + 120_000,
                               o.cancelAvailableAt || 0
@@ -863,46 +1050,212 @@ export const OrdersHistoryWorkspace: React.FC<OrdersHistoryWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Payments History */}
+      {/* Payments & Top-Up Requests History (Segmented + Filtered + Numbered Pagination ≥10/page) */}
       {category === 'payments' && (
-        <div className="cyber-glass rounded-2xl p-4 space-y-3">
-          {paymentHistory.length === 0 ? (
+        <div className="cyber-glass rounded-2xl p-4 space-y-4">
+          {/* Status Segmentation Tabs */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {[
+              {
+                id: 'all' as TopUpFilterStatus,
+                label: c.payAll,
+                count: topUpCounts.all,
+                icon: CreditCard,
+                activeCls: 'bg-indigo-600/25 border-cyan-400/60 text-cyan-200',
+              },
+              {
+                id: 'APPROVED' as TopUpFilterStatus,
+                label: c.payApproved,
+                count: topUpCounts.approved,
+                icon: CheckCircle2,
+                activeCls: 'bg-emerald-500/20 border-emerald-400 text-emerald-200',
+              },
+              {
+                id: 'PENDING' as TopUpFilterStatus,
+                label: c.payPending,
+                count: topUpCounts.pending,
+                icon: Clock,
+                activeCls: 'bg-amber-500/20 border-amber-400 text-amber-200',
+              },
+              {
+                id: 'REJECTED' as TopUpFilterStatus,
+                label: c.payRejected,
+                count: topUpCounts.rejected,
+                icon: XCircle,
+                activeCls: 'bg-rose-500/20 border-rose-400 text-rose-200',
+              },
+            ].map((tab) => {
+              const Icon = tab.icon;
+              const isSelected = topUpStatusFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setTopUpStatusFilter(tab.id)}
+                  className={`p-2.5 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 transition-all cursor-pointer ${
+                    isSelected
+                      ? tab.activeCls
+                      : 'bg-[#070A12] border-white/10 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <span className="flex items-center gap-1.5 truncate">
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{tab.label}</span>
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-black/30 font-mono text-[11px] shrink-0">
+                    {tab.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Filters Row: Gateway + Period + Summary */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 p-2.5 rounded-xl bg-[#070A12] border border-white/10">
+            <div className="flex flex-wrap items-center gap-2">
+              <Filter className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+              <select
+                value={topUpGatewayFilter}
+                onChange={(e) => setTopUpGatewayFilter(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg bg-[#0B0F1A] border border-white/15 text-xs text-white focus:outline-none focus:border-cyan-400 cursor-pointer"
+              >
+                <option value="ALL">{c.allGateways}</option>
+                {topUpGatewayOptions.map((gw) => (
+                  <option key={gw} value={gw}>
+                    {gw}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={topUpDateFilter}
+                onChange={(e) => setTopUpDateFilter(e.target.value as DateRangeFilter)}
+                className="px-2.5 py-1.5 rounded-lg bg-[#0B0F1A] border border-white/15 text-xs text-white focus:outline-none focus:border-cyan-400 cursor-pointer"
+              >
+                <option value="all">{c.dateAll}</option>
+                <option value="today">{c.dateToday}</option>
+                <option value="7d">{c.date7d}</option>
+                <option value="30d">{c.date30d}</option>
+              </select>
+
+              {(topUpStatusFilter !== 'all' ||
+                topUpGatewayFilter !== 'ALL' ||
+                topUpDateFilter !== 'all' ||
+                searchQuery.trim() !== '') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTopUpStatusFilter('all');
+                    setTopUpGatewayFilter('ALL');
+                    setTopUpDateFilter('all');
+                    setSearchQuery('');
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-bold text-cyan-300 cursor-pointer"
+                >
+                  {c.resetFilters}
+                </button>
+              )}
+            </div>
+
+            <div className="text-[11px] text-slate-400 font-bold">
+              {c.totalApprovedLabel}{' '}
+              <span className="font-mono font-black text-emerald-400" dir="ltr">
+                +{formatPrice(topUpCounts.approvedUsd)}
+              </span>
+            </div>
+          </div>
+
+          {filteredTopUps.length === 0 ? (
             <div className="py-12 text-center text-xs text-slate-400">{c.emptyPayments}</div>
           ) : (
             <>
-              <div className="space-y-2.5">
-                {paymentHistory.slice(0, paymentsVisible).map((p) => (
-                  <div
-                    key={p.id}
-                    className="p-3.5 rounded-xl bg-[#070A12] border border-white/10 flex items-center justify-between gap-3"
-                  >
-                    <div>
-                      <div className="text-xs font-extrabold text-white">
-                        {getCleanPaymentMethodName(p.gatewayLabelAr, lang)}
+              <div className="space-y-2">
+                {paginatedTopUps.map((p, idx) => {
+                  const rowNumber = (paymentsPage - 1) * paymentsPageSize + idx + 1;
+                  return (
+                    <div
+                      key={p.id}
+                      className={`p-3.5 rounded-xl bg-[#070A12] border flex flex-wrap items-center justify-between gap-3 ${
+                        p.status === 'PENDING'
+                          ? 'border-amber-500/35'
+                          : p.status === 'REJECTED'
+                          ? 'border-rose-500/25'
+                          : 'border-white/10'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 text-[10px] font-mono font-bold text-slate-400 flex items-center justify-center shrink-0">
+                          {rowNumber}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-xs font-extrabold text-white truncate">
+                            {p.gatewayLabel}
+                          </div>
+                          <div className="text-[11px] font-mono text-slate-400 mt-0.5 break-all">
+                            {c.refLabel} <span className="text-cyan-300">#{p.referenceId}</span>
+                            {p.amountOriginal && p.currencyOriginal
+                              ? ` · ${p.amountOriginal.toLocaleString('en-US')} ${p.currencyOriginal}`
+                              : ''}
+                            {p.createdAt > 0
+                              ? ` · ${new Date(p.createdAt).toLocaleString(locale)}`
+                              : ''}
+                          </div>
+                          {p.status === 'REJECTED' && p.rejectionReason && (
+                            <div className="text-[10px] text-rose-300 mt-0.5">
+                              {translateDynamic(p.rejectionReason)}
+                            </div>
+                          )}
+                        </div>
                       </div>
-                      <div className="text-[11px] font-mono text-slate-400 mt-0.5">
-                        {c.refLabel} {p.referenceId} · {new Date(p.createdAt).toLocaleString(locale)}
+
+                      <div className="text-end shrink-0">
+                        <div
+                          className={`text-xs font-mono font-black ${
+                            p.status === 'APPROVED'
+                              ? 'text-emerald-400'
+                              : p.status === 'REJECTED'
+                              ? 'text-rose-400 line-through'
+                              : 'text-amber-300'
+                          }`}
+                          dir="ltr"
+                        >
+                          {p.status === 'APPROVED' ? '+' : ''}
+                          {formatPrice(p.usdAmount)}
+                        </div>
+                        <span
+                          className={`inline-block mt-1 px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                            p.status === 'APPROVED'
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : p.status === 'REJECTED'
+                              ? 'bg-rose-500/20 text-rose-300'
+                              : 'bg-amber-500/20 text-amber-300'
+                          }`}
+                        >
+                          {p.status === 'APPROVED'
+                            ? c.confirmed
+                            : p.status === 'PENDING'
+                            ? c.statusPending
+                            : c.statusRejected}
+                        </span>
                       </div>
                     </div>
-                    <div className="text-end">
-                      <div className="text-xs font-mono font-black text-emerald-400">
-                        +{formatPrice(p.creditedUsd)}
-                      </div>
-                      <div className="text-[10px] text-slate-400">{c.confirmed}</div>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
 
-              {paymentHistory.length > paymentsVisible && (
-                <button
-                  type="button"
-                  onClick={() => setPaymentsVisible((v) => v + 10)}
-                  className="w-full py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-extrabold text-cyan-300 cursor-pointer"
-                >
-                  {c.showMorePayments} ({paymentHistory.length - paymentsVisible})
-                </button>
-              )}
+              <AdminPagination
+                lang={lang}
+                currentPage={paymentsPage}
+                totalItems={filteredTopUps.length}
+                pageSize={paymentsPageSize}
+                pageSizeOptions={[10, 20, 50]}
+                onPageSizeChange={(size) => {
+                  setPaymentsPageSize(size);
+                  setPaymentsPage(1);
+                }}
+                onPageChange={setPaymentsPage}
+                itemLabel={c.payItemLabel}
+              />
             </>
           )}
         </div>

@@ -26,6 +26,9 @@ import {
   Camera,
   IdCard,
   ShieldAlert,
+  Search,
+  Filter,
+  XCircle,
 } from 'lucide-react';
 import {
   PaymentTransaction,
@@ -54,6 +57,7 @@ import {
   useAutoTranslateBatch,
   getCleanPaymentMethodName,
 } from '../services/dynamicTranslator';
+import { AdminPagination } from './AdminPagination';
 
 interface WalletWorkspaceProps {
   lang?: AppLanguage;
@@ -228,6 +232,127 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Top-up log segmentation, filtering & numbered pagination (min 10 per page)
+  const [logStatusFilter, setLogStatusFilter] = useState<'ALL' | 'APPROVED' | 'PENDING' | 'REJECTED'>('ALL');
+  const [logGatewayFilter, setLogGatewayFilter] = useState<string>('ALL');
+  const [logDateFilter, setLogDateFilter] = useState<'all' | 'today' | '7d' | '30d'>('all');
+  const [logSearchQuery, setLogSearchQuery] = useState('');
+  const [logPage, setLogPage] = useState(1);
+  const [logPageSize, setLogPageSize] = useState(10);
+
+  const unifiedTopUpLog = useMemo(() => {
+    type WalletLogEntry = {
+      id: string;
+      referenceId: string;
+      gatewayNameRaw: string;
+      gatewayLabel: string;
+      status: 'APPROVED' | 'PENDING' | 'REJECTED';
+      usdAmount: number;
+      amountOriginal?: number;
+      currencyOriginal?: string;
+      createdAt: number;
+      receiptImageUrl?: string;
+      rejectionReason?: string;
+    };
+
+    const list: WalletLogEntry[] = [];
+    const seenRefs = new Set<string>();
+
+    for (const req of topUpRequests) {
+      const key = String(req.referenceId || req.id).trim().toLowerCase();
+      seenRefs.add(key);
+      list.push({
+        id: `req-${req.id}`,
+        referenceId: req.referenceId,
+        gatewayNameRaw: req.gatewayNameAr,
+        gatewayLabel: getCleanPaymentMethodName(req.gatewayNameAr, lang),
+        status: req.status,
+        usdAmount: req.equivalentUsd,
+        amountOriginal: req.amountOriginal,
+        currencyOriginal: req.currencyOriginal,
+        createdAt: req.createdAt || 0,
+        receiptImageUrl: req.receiptImageUrl,
+        rejectionReason: req.rejectionReason,
+      });
+    }
+
+    for (const tx of paymentHistory) {
+      const key = String(tx.referenceId || tx.id).trim().toLowerCase();
+      if (seenRefs.has(key)) continue;
+      seenRefs.add(key);
+      list.push({
+        id: `tx-${tx.id}`,
+        referenceId: tx.referenceId,
+        gatewayNameRaw: tx.gatewayLabelAr,
+        gatewayLabel: getCleanPaymentMethodName(tx.gatewayLabelAr, lang),
+        status: 'APPROVED',
+        usdAmount: tx.creditedUsd,
+        createdAt: tx.createdAt || 0,
+      });
+    }
+
+    list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    return list;
+  }, [topUpRequests, paymentHistory, lang]);
+
+  const logGatewayOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of unifiedTopUpLog) {
+      if (item.gatewayLabel) set.add(item.gatewayLabel);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [unifiedTopUpLog]);
+
+  const logSummary = useMemo(() => {
+    let approved = 0;
+    let pending = 0;
+    let rejected = 0;
+    let approvedUsd = 0;
+    let pendingUsd = 0;
+    for (const item of unifiedTopUpLog) {
+      if (item.status === 'APPROVED') {
+        approved += 1;
+        approvedUsd += item.usdAmount;
+      } else if (item.status === 'PENDING') {
+        pending += 1;
+        pendingUsd += item.usdAmount;
+      } else {
+        rejected += 1;
+      }
+    }
+    return { total: unifiedTopUpLog.length, approved, pending, rejected, approvedUsd, pendingUsd };
+  }, [unifiedTopUpLog]);
+
+  const filteredTopUpLog = useMemo(() => {
+    const q = logSearchQuery.trim().toLowerCase();
+    const now = Date.now();
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const todayTs = startOfToday.getTime();
+
+    return unifiedTopUpLog.filter((item) => {
+      if (logStatusFilter !== 'ALL' && item.status !== logStatusFilter) return false;
+      if (logGatewayFilter !== 'ALL' && item.gatewayLabel !== logGatewayFilter) return false;
+      if (logDateFilter === 'today' && item.createdAt < todayTs) return false;
+      if (logDateFilter === '7d' && item.createdAt < now - 7 * 86_400_000) return false;
+      if (logDateFilter === '30d' && item.createdAt < now - 30 * 86_400_000) return false;
+      if (q) {
+        const hay = `${item.referenceId} ${item.gatewayLabel} ${item.gatewayNameRaw} ${item.usdAmount.toFixed(2)} ${item.amountOriginal ?? ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [unifiedTopUpLog, logStatusFilter, logGatewayFilter, logDateFilter, logSearchQuery]);
+
+  const paginatedTopUpLog = useMemo(() => {
+    const start = (logPage - 1) * logPageSize;
+    return filteredTopUpLog.slice(start, start + logPageSize);
+  }, [filteredTopUpLog, logPage, logPageSize]);
+
+  useEffect(() => {
+    setLogPage(1);
+  }, [logStatusFilter, logGatewayFilter, logDateFilter, logSearchQuery, logPageSize]);
   const [lightboxImage, setLightboxImage] = useState<{ src: string; title: string } | null>(null);
   const receiptInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -1994,99 +2119,294 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
         )}
       </div>
 
-      {/* Top-Up Requests & Verified Payment History */}
-      <div className="cyber-glass android-card rounded-2xl p-4 space-y-3">
-        <h3 className="text-sm font-black text-white flex items-center gap-2">
-          <Clock className="w-4 h-4 text-cyan-400" />
-          <span>{t(lang, 'pending_requests')}</span>
-        </h3>
+      {/* Top-Up Requests & Verified Payment History (Segmented + Filtered + Numbered Pagination ≥10/page) */}
+      <div className="cyber-glass android-card rounded-2xl p-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <h3 className="text-sm font-black text-white flex items-center gap-2">
+            <Clock className="w-4 h-4 text-cyan-400" />
+            <span>
+              {t(lang, 'pending_requests')} ({unifiedTopUpLog.length})
+            </span>
+          </h3>
 
-        {topUpRequests.length === 0 && paymentHistory.length === 0 ? (
-          <div className="py-8 text-center text-xs text-slate-400">
-            {t(lang, 'no_transactions')}
+          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-bold">
+              {lang === 'en' ? 'Approved:' : lang === 'tr' ? 'Onaylı:' : 'المقبول:'}{' '}
+              <span className="font-mono font-black" dir="ltr">
+                +{formatCurrencyAmount(logSummary.approvedUsd, currency, rates)}
+              </span>
+            </span>
+            {logSummary.pending > 0 && (
+              <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 font-bold">
+                {lang === 'en' ? 'Pending:' : lang === 'tr' ? 'Bekleyen:' : 'قيد المراجعة:'}{' '}
+                <span className="font-mono font-black" dir="ltr">
+                  {formatCurrencyAmount(logSummary.pendingUsd, currency, rates)}
+                </span>
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Status Segmentation Tabs */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          {[
+            {
+              id: 'ALL' as const,
+              label: lang === 'en' ? 'All' : lang === 'tr' ? 'Tümü' : 'الكل',
+              count: logSummary.total,
+              icon: CreditCard,
+              activeCls: 'bg-indigo-600/25 border-cyan-400/60 text-cyan-200',
+            },
+            {
+              id: 'APPROVED' as const,
+              label: lang === 'en' ? 'Approved' : lang === 'tr' ? 'Onaylandı' : 'مقبول ومشحون',
+              count: logSummary.approved,
+              icon: CheckCircle2,
+              activeCls: 'bg-emerald-500/20 border-emerald-400 text-emerald-200',
+            },
+            {
+              id: 'PENDING' as const,
+              label: lang === 'en' ? 'Pending' : lang === 'tr' ? 'İncelemede' : 'قيد المراجعة',
+              count: logSummary.pending,
+              icon: Clock,
+              activeCls: 'bg-amber-500/20 border-amber-400 text-amber-200',
+            },
+            {
+              id: 'REJECTED' as const,
+              label: lang === 'en' ? 'Rejected' : lang === 'tr' ? 'Reddedildi' : 'مرفوض',
+              count: logSummary.rejected,
+              icon: XCircle,
+              activeCls: 'bg-rose-500/20 border-rose-400 text-rose-200',
+            },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const isSelected = logStatusFilter === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setLogStatusFilter(tab.id)}
+                className={`p-2.5 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 transition-all cursor-pointer ${
+                  isSelected
+                    ? tab.activeCls
+                    : 'bg-[#070A12] border-white/10 text-slate-400 hover:text-white'
+                }`}
+              >
+                <span className="flex items-center gap-1.5 truncate">
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{tab.label}</span>
+                </span>
+                <span className="px-2 py-0.5 rounded-md bg-black/30 font-mono text-[11px] shrink-0">
+                  {tab.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Search + Gateway + Date Filters */}
+        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 p-2.5 rounded-xl bg-[#070A12] border border-white/10">
+          <div className="relative sm:col-span-5">
+            <Search
+              className={`w-3.5 h-3.5 text-slate-400 absolute ${
+                lang === 'ar' ? 'right-3' : 'left-3'
+              } top-1/2 -translate-y-1/2 pointer-events-none`}
+            />
+            <input
+              type="text"
+              value={logSearchQuery}
+              onChange={(e) => setLogSearchQuery(e.target.value)}
+              placeholder={
+                lang === 'en'
+                  ? 'Search by reference, method, or amount...'
+                  : lang === 'tr'
+                  ? 'Referans, yöntem veya tutar ara...'
+                  : 'ابحث برقم العملية، طريقة الدفع، أو المبلغ...'
+              }
+              className={`w-full ${
+                lang === 'ar' ? 'pr-8 pl-3' : 'pl-8 pr-3'
+              } py-1.5 rounded-lg bg-[#0B0F1A] border border-white/15 text-xs text-white focus:outline-none focus:border-cyan-400`}
+            />
+          </div>
+
+          <div className="sm:col-span-4 flex items-center gap-1.5">
+            <Filter className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            <select
+              value={logGatewayFilter}
+              onChange={(e) => setLogGatewayFilter(e.target.value)}
+              className="w-full px-2.5 py-1.5 rounded-lg bg-[#0B0F1A] border border-white/15 text-xs text-white focus:outline-none focus:border-cyan-400 cursor-pointer"
+            >
+              <option value="ALL">
+                {lang === 'en'
+                  ? 'All Payment Methods'
+                  : lang === 'tr'
+                  ? 'Tüm Ödeme Yöntemleri'
+                  : 'كل طرق الدفع'}
+              </option>
+              {logGatewayOptions.map((gw) => (
+                <option key={gw} value={gw}>
+                  {gw}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="sm:col-span-3 flex items-center gap-1.5">
+            <select
+              value={logDateFilter}
+              onChange={(e) => setLogDateFilter(e.target.value as 'all' | 'today' | '7d' | '30d')}
+              className="w-full px-2.5 py-1.5 rounded-lg bg-[#0B0F1A] border border-white/15 text-xs text-white focus:outline-none focus:border-cyan-400 cursor-pointer"
+            >
+              <option value="all">
+                {lang === 'en' ? 'All Time' : lang === 'tr' ? 'Tüm Zamanlar' : 'كل الأوقات'}
+              </option>
+              <option value="today">
+                {lang === 'en' ? 'Today' : lang === 'tr' ? 'Bugün' : 'اليوم'}
+              </option>
+              <option value="7d">
+                {lang === 'en' ? 'Last 7 Days' : lang === 'tr' ? 'Son 7 Gün' : 'آخر 7 أيام'}
+              </option>
+              <option value="30d">
+                {lang === 'en' ? 'Last 30 Days' : lang === 'tr' ? 'Son 30 Gün' : 'آخر 30 يوم'}
+              </option>
+            </select>
+
+            {(logStatusFilter !== 'ALL' ||
+              logGatewayFilter !== 'ALL' ||
+              logDateFilter !== 'all' ||
+              logSearchQuery.trim() !== '') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setLogStatusFilter('ALL');
+                  setLogGatewayFilter('ALL');
+                  setLogDateFilter('all');
+                  setLogSearchQuery('');
+                }}
+                title={lang === 'en' ? 'Reset' : lang === 'tr' ? 'Sıfırla' : 'إعادة ضبط'}
+                className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-cyan-300 shrink-0 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {filteredTopUpLog.length === 0 ? (
+          <div className="py-10 text-center text-xs text-slate-400">
+            {unifiedTopUpLog.length === 0
+              ? t(lang, 'no_transactions')
+              : lang === 'en'
+              ? 'No top-up requests match the selected filters.'
+              : lang === 'tr'
+              ? 'Seçili filtrelere uygun yükleme talebi bulunamadı.'
+              : 'لا توجد طلبات شحن مطابقة للفلاتر المحددة.'}
           </div>
         ) : (
-          <div className="space-y-2">
-            {topUpRequests.slice(0, 10).map((req) => {
-              const cleanReqGwName = getCleanPaymentMethodName(req.gatewayNameAr, lang);
-              const isPendingReq = req.status === 'PENDING';
-              return (
-                <div
-                  key={req.id}
-                  className={`p-3 rounded-xl bg-[#070A12] border flex flex-wrap items-center justify-between gap-2.5 ${
-                    isPendingReq
-                      ? 'scan-surface-sheen border-amber-500/35'
-                      : 'border-white/10'
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    {isPendingReq && !req.receiptImageUrl && (
-                      <WaitingSignalOrb size="sm" tone="amber" variant="radar" />
-                    )}
-                    {req.receiptImageUrl && (
-                      <img
-                        src={req.receiptImageUrl}
-                        alt="Receipt"
-                        onClick={() =>
-                          setLightboxImage({
-                            src: req.receiptImageUrl!,
-                            title: `${cleanReqGwName} #${req.referenceId}`,
-                          })
-                        }
-                        className="w-10 h-10 rounded-lg object-cover border border-cyan-500/40 cursor-pointer shrink-0"
-                      />
-                    )}
-                    <div className="min-w-0">
-                      <div className="text-xs font-extrabold text-white truncate">
-                        {cleanReqGwName}
-                      </div>
-                      <div className="text-[11px] font-mono text-slate-400">
-                        #{req.referenceId} · {req.amountOriginal.toLocaleString('en-US')}{' '}
-                        {req.currencyOriginal} (≈ ${req.equivalentUsd.toFixed(2)})
-                      </div>
-                    </div>
-                  </div>
-
-                  <span
-                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold shrink-0 ${
-                      req.status === 'APPROVED'
-                        ? 'bg-emerald-500/20 text-emerald-300'
-                        : req.status === 'REJECTED'
-                        ? 'bg-rose-500/20 text-rose-300'
-                        : 'bg-amber-500/20 text-amber-300'
+          <>
+            <div className="space-y-2">
+              {paginatedTopUpLog.map((entry, idx) => {
+                const isPendingReq = entry.status === 'PENDING';
+                const rowNumber = (logPage - 1) * logPageSize + idx + 1;
+                const locale = lang === 'ar' ? 'ar-SY' : lang === 'tr' ? 'tr-TR' : 'en-US';
+                return (
+                  <div
+                    key={entry.id}
+                    className={`p-3 rounded-xl bg-[#070A12] border flex flex-wrap items-center justify-between gap-2.5 ${
+                      isPendingReq
+                        ? 'scan-surface-sheen border-amber-500/35'
+                        : entry.status === 'REJECTED'
+                        ? 'border-rose-500/25'
+                        : 'border-white/10'
                     }`}
                   >
-                    {req.status === 'PENDING'
-                      ? t(lang, 'status_pending')
-                      : req.status === 'APPROVED'
-                      ? t(lang, 'status_approved')
-                      : `${t(lang, 'status_rejected')}${
-                          req.rejectionReason ? `: ${translateCms(req.rejectionReason)}` : ''
-                        }`}
-                  </span>
-                </div>
-              );
-            })}
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 text-[10px] font-mono font-bold text-slate-400 flex items-center justify-center shrink-0">
+                        {rowNumber}
+                      </span>
+                      {isPendingReq && !entry.receiptImageUrl && (
+                        <WaitingSignalOrb size="sm" tone="amber" variant="radar" />
+                      )}
+                      {entry.receiptImageUrl && (
+                        <img
+                          src={entry.receiptImageUrl}
+                          alt="Receipt"
+                          onClick={() =>
+                            setLightboxImage({
+                              src: entry.receiptImageUrl!,
+                              title: `${entry.gatewayLabel} #${entry.referenceId}`,
+                            })
+                          }
+                          className="w-10 h-10 rounded-lg object-cover border border-cyan-500/40 cursor-pointer shrink-0"
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <div className="text-xs font-extrabold text-white truncate">
+                          {entry.gatewayLabel}
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-400 break-all">
+                          <span className="text-cyan-300">#{entry.referenceId}</span>
+                          {entry.amountOriginal && entry.currencyOriginal
+                            ? ` · ${entry.amountOriginal.toLocaleString('en-US')} ${entry.currencyOriginal} (≈ $${entry.usdAmount.toFixed(2)})`
+                            : ` · $${entry.usdAmount.toFixed(2)} USD`}
+                          {entry.createdAt > 0
+                            ? ` · ${new Date(entry.createdAt).toLocaleString(locale)}`
+                            : ''}
+                        </div>
+                      </div>
+                    </div>
 
-            {paymentHistory.slice(0, 10).map((tx) => (
-              <div
-                key={tx.id}
-                className="p-3 rounded-xl bg-[#070A12] border border-white/10 flex flex-wrap items-center justify-between gap-2"
-              >
-                <div className="min-w-0">
-                  <div className="text-xs font-extrabold text-white truncate">
-                    {getCleanPaymentMethodName(tx.gatewayLabelAr, lang)}
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span
+                        className={`text-xs font-mono font-black ${
+                          entry.status === 'APPROVED'
+                            ? 'text-emerald-400'
+                            : entry.status === 'REJECTED'
+                            ? 'text-rose-400 line-through'
+                            : 'text-amber-300'
+                        }`}
+                        dir="ltr"
+                      >
+                        {entry.status === 'APPROVED' ? '+' : ''}
+                        {formatCurrencyAmount(entry.usdAmount, currency, rates)}
+                      </span>
+                      <span
+                        className={`px-2.5 py-1 rounded-lg text-[10px] font-bold shrink-0 ${
+                          entry.status === 'APPROVED'
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : entry.status === 'REJECTED'
+                            ? 'bg-rose-500/20 text-rose-300'
+                            : 'bg-amber-500/20 text-amber-300'
+                        }`}
+                      >
+                        {entry.status === 'PENDING'
+                          ? t(lang, 'status_pending')
+                          : entry.status === 'APPROVED'
+                          ? t(lang, 'status_approved')
+                          : `${t(lang, 'status_rejected')}${
+                              entry.rejectionReason ? `: ${translateCms(entry.rejectionReason)}` : ''
+                            }`}
+                      </span>
+                    </div>
                   </div>
-                  <div className="text-[11px] font-mono text-slate-400">
-                    #{tx.referenceId} · +${tx.creditedUsd.toFixed(2)} USD
-                  </div>
-                </div>
-                <span className="px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">
-                  {t(lang, 'status_approved')}
-                </span>
-              </div>
-            ))}
-          </div>
+                );
+              })}
+            </div>
+
+            <AdminPagination
+              lang={lang}
+              currentPage={logPage}
+              totalItems={filteredTopUpLog.length}
+              pageSize={logPageSize}
+              pageSizeOptions={[10, 20, 50]}
+              onPageSizeChange={(size) => {
+                setLogPageSize(size);
+                setLogPage(1);
+              }}
+              onPageChange={setLogPage}
+              itemLabel={lang === 'en' ? 'top-ups' : lang === 'tr' ? 'yükleme' : 'عملية شحن'}
+            />
+          </>
         )}
       </div>
     </div>

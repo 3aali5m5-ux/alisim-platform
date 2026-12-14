@@ -1710,7 +1710,7 @@ export default function App() {
               finalPriceUsd: order.priceUsd,
               finalPriceSyp: Math.round(order.priceUsd * exchangeRates.usdToSypRate),
               count: 1,
-              deliveryRate: 96,
+              deliveryRate: null,
             },
           ],
         };
@@ -3713,10 +3713,13 @@ export default function App() {
                 smsOrders={activeSmsOrders}
                 esimOrders={activeESimOrders}
                 paymentHistory={paymentHistory}
+                topUpRequests={topUpRequests}
                 currency={currency}
                 rates={exchangeRates}
                 onOpenOtpModal={() => setOtpModalOpen(true)}
                 onSmsOrderAction={handleSmsOrderAction}
+                onBuyAgain={handleBuyAgainFromOrder}
+                buyingAgainOrderId={buyAgainModal.isOpen ? buyAgainModal.sourceOrderId : null}
               />
             )}
 

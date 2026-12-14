@@ -58,6 +58,8 @@ import {
   BellRing,
   Zap,
   Mail,
+  Filter,
+  Clock,
 } from 'lucide-react';
 import {
   PlatformSettings,
@@ -236,12 +238,78 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [ordersPage, setOrdersPage] = useState(1);
   const [overridesPage, setOverridesPage] = useState(1);
   const [topupsPage, setTopupsPage] = useState(1);
+  const [topupsPageSize, setTopupsPageSize] = useState(10);
+  const [topupStatusFilter, setTopupStatusFilter] = useState<'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED'>('ALL');
+  const [topupGatewayFilter, setTopupGatewayFilter] = useState<string>('ALL');
+  const [topupDateFilter, setTopupDateFilter] = useState<'all' | 'today' | '7d' | '30d'>('all');
+  const [topupSearchQuery, setTopupSearchQuery] = useState('');
   const [vouchersPage, setVouchersPage] = useState(1);
   const [auditPage, setAuditPage] = useState(1);
   const [resellersPage, setResellersPage] = useState(1);
   const [riskPage, setRiskPage] = useState(1);
   const [fraudPage, setFraudPage] = useState(1);
   const [kycPage, setKycPage] = useState(1);
+
+  const topupGatewayOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const req of topUpRequests) {
+      if (req.gatewayNameAr) set.add(req.gatewayNameAr);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [topUpRequests]);
+
+  const topupQueueSummary = useMemo(() => {
+    let pending = 0;
+    let approved = 0;
+    let rejected = 0;
+    let approvedUsd = 0;
+    let pendingUsd = 0;
+    for (const req of topUpRequests) {
+      if (req.status === 'PENDING') {
+        pending += 1;
+        pendingUsd += req.equivalentUsd || 0;
+      } else if (req.status === 'APPROVED') {
+        approved += 1;
+        approvedUsd += req.equivalentUsd || 0;
+      } else {
+        rejected += 1;
+      }
+    }
+    return {
+      total: topUpRequests.length,
+      pending,
+      approved,
+      rejected,
+      approvedUsd,
+      pendingUsd,
+    };
+  }, [topUpRequests]);
+
+  const filteredTopUpRequests = useMemo(() => {
+    const q = topupSearchQuery.trim().toLowerCase();
+    const now = Date.now();
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const todayTs = startOfToday.getTime();
+
+    return topUpRequests.filter((req) => {
+      if (topupStatusFilter !== 'ALL' && req.status !== topupStatusFilter) return false;
+      if (topupGatewayFilter !== 'ALL' && req.gatewayNameAr !== topupGatewayFilter) return false;
+      const ts = req.createdAt || 0;
+      if (topupDateFilter === 'today' && ts < todayTs) return false;
+      if (topupDateFilter === '7d' && ts < now - 7 * 86_400_000) return false;
+      if (topupDateFilter === '30d' && ts < now - 30 * 86_400_000) return false;
+      if (q) {
+        const hay = `${req.userNameAr || ''} ${req.gatewayNameAr || ''} ${req.referenceId || ''} ${req.amountOriginal ?? ''} ${req.equivalentUsd?.toFixed(2) ?? ''} ${req.reviewedBy || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [topUpRequests, topupStatusFilter, topupGatewayFilter, topupDateFilter, topupSearchQuery]);
+
+  useEffect(() => {
+    setTopupsPage(1);
+  }, [topupStatusFilter, topupGatewayFilter, topupDateFilter, topupSearchQuery, topupsPageSize]);
 
   // KYC Verifications & ShamCash MacroDroid Automation state
   const [kycRecords, setKycRecords] = useState<KycVerificationRecord[]>([]);
@@ -3557,20 +3625,178 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
           {activeSection === 'payments' && (
             <div className="space-y-4">
               {/* Top-Up Queue (Accessible to BOTH Admin & Moderators) */}
-              <div className="cyber-glass rounded-2xl p-4 space-y-3">
-                <h3 className="text-sm font-black text-white">
-                  طلبات شحن الرصيد وإشعارات الدفع الواردة ({topUpRequests.length})
-                </h3>
+              <div className="cyber-glass rounded-2xl p-4 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <h3 className="text-sm font-black text-white flex items-center gap-2">
+                    <CreditCard className="w-4 h-4 text-cyan-400" />
+                    <span>
+                      طلبات شحن الرصيد وإشعارات الدفع الواردة ({topUpRequests.length})
+                    </span>
+                  </h3>
+
+                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-bold">
+                      المقبول:{' '}
+                      <span className="font-mono font-black" dir="ltr">
+                        ${topupQueueSummary.approvedUsd.toFixed(2)}
+                      </span>
+                    </span>
+                    <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 font-bold">
+                      قيد الانتظار:{' '}
+                      <span className="font-mono font-black" dir="ltr">
+                        ${topupQueueSummary.pendingUsd.toFixed(2)}
+                      </span>
+                    </span>
+                  </div>
+                </div>
+
+                {/* Status Segmentation Tabs */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {[
+                    {
+                      id: 'ALL' as const,
+                      label: 'كل الطلبات',
+                      count: topupQueueSummary.total,
+                      icon: CreditCard,
+                      activeCls: 'bg-indigo-600/25 border-cyan-400/60 text-cyan-200',
+                    },
+                    {
+                      id: 'PENDING' as const,
+                      label: 'بانتظار المراجعة',
+                      count: topupQueueSummary.pending,
+                      icon: Clock,
+                      activeCls: 'bg-amber-500/20 border-amber-400 text-amber-200',
+                    },
+                    {
+                      id: 'APPROVED' as const,
+                      label: 'مقبول ومشحون',
+                      count: topupQueueSummary.approved,
+                      icon: CheckCircle2,
+                      activeCls: 'bg-emerald-500/20 border-emerald-400 text-emerald-200',
+                    },
+                    {
+                      id: 'REJECTED' as const,
+                      label: 'مرفوض',
+                      count: topupQueueSummary.rejected,
+                      icon: XCircle,
+                      activeCls: 'bg-rose-500/20 border-rose-400 text-rose-200',
+                    },
+                  ].map((tab) => {
+                    const Icon = tab.icon;
+                    const isSelected = topupStatusFilter === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setTopupStatusFilter(tab.id)}
+                        className={`p-2.5 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 transition-all cursor-pointer ${
+                          isSelected
+                            ? tab.activeCls
+                            : 'bg-[#070A12] border-white/10 text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        <span className="flex items-center gap-1.5 truncate">
+                          <Icon className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">{tab.label}</span>
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-black/30 font-mono text-[11px] shrink-0">
+                          {tab.count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Search + Gateway + Period Filter Bar */}
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 p-2.5 rounded-xl bg-[#070A12] border border-white/10">
+                  <div className="relative sm:col-span-5">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={topupSearchQuery}
+                      onChange={(e) => setTopupSearchQuery(e.target.value)}
+                      placeholder="ابحث باسم العميل، رقم الإشعار، أو المبلغ..."
+                      className="w-full pr-8 pl-3 py-1.5 rounded-lg bg-[#0B0F1A] border border-white/15 text-xs text-white focus:outline-none focus:border-cyan-400"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-4 flex items-center gap-1.5">
+                    <Filter className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                    <select
+                      value={topupGatewayFilter}
+                      onChange={(e) => setTopupGatewayFilter(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-[#0B0F1A] border border-white/15 text-xs text-white focus:outline-none focus:border-cyan-400 cursor-pointer"
+                    >
+                      <option value="ALL">كل طرق الدفع</option>
+                      {topupGatewayOptions.map((gw) => (
+                        <option key={gw} value={gw}>
+                          {gw}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="sm:col-span-3 flex items-center gap-1.5">
+                    <select
+                      value={topupDateFilter}
+                      onChange={(e) =>
+                        setTopupDateFilter(e.target.value as 'all' | 'today' | '7d' | '30d')
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-[#0B0F1A] border border-white/15 text-xs text-white focus:outline-none focus:border-cyan-400 cursor-pointer"
+                    >
+                      <option value="all">كل الأوقات</option>
+                      <option value="today">اليوم</option>
+                      <option value="7d">آخر 7 أيام</option>
+                      <option value="30d">آخر 30 يوم</option>
+                    </select>
+
+                    {(topupStatusFilter !== 'ALL' ||
+                      topupGatewayFilter !== 'ALL' ||
+                      topupDateFilter !== 'all' ||
+                      topupSearchQuery.trim() !== '') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTopupStatusFilter('ALL');
+                          setTopupGatewayFilter('ALL');
+                          setTopupDateFilter('all');
+                          setTopupSearchQuery('');
+                        }}
+                        title="إعادة ضبط الفلاتر"
+                        className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-cyan-300 shrink-0 cursor-pointer"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {filteredTopUpRequests.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-slate-400 rounded-xl bg-[#070A12] border border-dashed border-white/10">
+                    لا توجد طلبات شحن مطابقة لمعايير الفلترة الحالية.
+                  </div>
+                ) : (
                 <div className="space-y-3">
-                  {topUpRequests
-                    .slice((topupsPage - 1) * PAGE_SIZE, topupsPage * PAGE_SIZE)
-                    .map((req) => (
+                  {filteredTopUpRequests
+                    .slice((topupsPage - 1) * topupsPageSize, topupsPage * topupsPageSize)
+                    .map((req, idx) => {
+                      const rowNumber = (topupsPage - 1) * topupsPageSize + idx + 1;
+                      return (
                     <div
                       key={req.id}
-                      className="p-3.5 rounded-xl bg-[#070A12] border border-white/10 space-y-2.5"
+                      className={`p-3.5 rounded-xl bg-[#070A12] border space-y-2.5 ${
+                        req.status === 'PENDING'
+                          ? 'border-amber-500/30'
+                          : req.status === 'REJECTED'
+                          ? 'border-rose-500/20'
+                          : 'border-white/10'
+                      }`}
                     >
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <div className="flex items-start gap-3 min-w-0">
+                          <span className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 text-[10px] font-mono font-bold text-slate-400 flex items-center justify-center shrink-0 mt-0.5">
+                            {rowNumber}
+                          </span>
                           {req.receiptImageUrl && (
                             <button
                               type="button"
@@ -3605,6 +3831,9 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                                 {req.amountOriginal.toLocaleString('en-US')} {req.currencyOriginal} (≈ $
                                 {req.equivalentUsd.toFixed(2)})
                               </span>
+                              {req.createdAt > 0 && (
+                                <> · {new Date(req.createdAt).toLocaleString('ar-SY')}</>
+                              )}
                             </div>
 
                             {req.customFieldValues &&
@@ -3720,15 +3949,22 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                         </div>
                       )}
                     </div>
-                  ))}
+                      );
+                    })}
                   <AdminPagination
                     currentPage={topupsPage}
-                    totalItems={topUpRequests.length}
-                    pageSize={PAGE_SIZE}
+                    totalItems={filteredTopUpRequests.length}
+                    pageSize={topupsPageSize}
+                    pageSizeOptions={[10, 20, 50]}
+                    onPageSizeChange={(size) => {
+                      setTopupsPageSize(size);
+                      setTopupsPage(1);
+                    }}
                     onPageChange={setTopupsPage}
                     itemLabel="طلب شحن"
                   />
                 </div>
+                )}
               </div>
 
               {/* Advanced Payment Gateway Builder (Strictly ADMIN ONLY) */}

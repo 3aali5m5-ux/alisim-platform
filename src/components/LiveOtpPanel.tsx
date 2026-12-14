@@ -9,7 +9,6 @@ import {
   ShieldCheck,
   Ban,
   BookOpen,
-  MessageSquarePlus,
   KeyRound,
   Info,
   Lock,
@@ -608,12 +607,9 @@ export const LiveOtpPanel: React.FC<LiveOtpPanelProps> = ({
             ].includes(order.status);
             const isCancelled = order.status === 'CANCELLED' || order.status === 'EXPIRED';
             const isActivated = allCodes.length > 0 && !isCancelled;
-            // Show "More Messages" ONLY when upstream explicitly indicates the number supports additional SMS
-            const canRetryMore =
-              isActivated &&
-              order.status !== 'COMPLETED' &&
-              countdown.remainingSec > 0 &&
-              order.canGetAnotherSms === true;
+            const isExecuted =
+              !isCancelled &&
+              (order.status === 'COMPLETED' || order.status === 'SMS_RECEIVED' || isActivated);
             const ringRadius = 15;
             const ringCircumference = 2 * Math.PI * ringRadius;
             const ringOffset = ringCircumference * (1 - countdown.progress);
@@ -672,7 +668,7 @@ export const LiveOtpPanel: React.FC<LiveOtpPanelProps> = ({
                     </div>
                   </div>
 
-                  {!isCancelled && order.status !== 'COMPLETED' ? (
+                  {!isCancelled && !isExecuted ? (
                     <div className="flex items-center gap-1.5 shrink-0">
                       <div className="relative w-10 h-10 flex items-center justify-center">
                         <svg className="w-10 h-10 -rotate-90" viewBox="0 0 38 38">
@@ -728,39 +724,41 @@ export const LiveOtpPanel: React.FC<LiveOtpPanelProps> = ({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => handleCopy(withoutDialNoPlus, `ph-nodial-${order.id}`)}
-                      title={withoutDialNoPlus}
-                      className="px-2 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/35 text-cyan-200 text-[10px] sm:text-[11px] font-extrabold flex items-center justify-center gap-1 cursor-pointer transition-colors"
-                    >
-                      {copiedKey === `ph-nodial-${order.id}` ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5 shrink-0" />
-                      )}
-                      <span className="truncate">
-                        {copiedKey === `ph-nodial-${order.id}` ? c.copied : c.copyWithoutDial}
-                      </span>
-                    </button>
+                  {!isExecuted && !isCancelled && (
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(withoutDialNoPlus, `ph-nodial-${order.id}`)}
+                        title={withoutDialNoPlus}
+                        className="px-2 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/35 text-cyan-200 text-[10px] sm:text-[11px] font-extrabold flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                      >
+                        {copiedKey === `ph-nodial-${order.id}` ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5 shrink-0" />
+                        )}
+                        <span className="truncate">
+                          {copiedKey === `ph-nodial-${order.id}` ? c.copied : c.copyWithoutDial}
+                        </span>
+                      </button>
 
-                    <button
-                      type="button"
-                      onClick={() => handleCopy(withDialNoPlus, `ph-withdial-${order.id}`)}
-                      title={withDialNoPlus}
-                      className="px-2 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/40 text-indigo-200 text-[10px] sm:text-[11px] font-extrabold flex items-center justify-center gap-1 cursor-pointer transition-colors"
-                    >
-                      {copiedKey === `ph-withdial-${order.id}` ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5 shrink-0" />
-                      )}
-                      <span className="truncate">
-                        {copiedKey === `ph-withdial-${order.id}` ? c.copied : c.copyWithDial}
-                      </span>
-                    </button>
-                  </div>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(withDialNoPlus, `ph-withdial-${order.id}`)}
+                        title={withDialNoPlus}
+                        className="px-2 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/40 text-indigo-200 text-[10px] sm:text-[11px] font-extrabold flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                      >
+                        {copiedKey === `ph-withdial-${order.id}` ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5 shrink-0" />
+                        )}
+                        <span className="truncate">
+                          {copiedKey === `ph-withdial-${order.id}` ? c.copied : c.copyWithDial}
+                        </span>
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {/* Multi-Code Timeline (NEVER erases previous codes) */}
@@ -849,7 +847,7 @@ export const LiveOtpPanel: React.FC<LiveOtpPanelProps> = ({
                 )}
 
                 {/* Waiting Signal Orb Banner */}
-                {isWaiting && !isCancelled && (
+                {isWaiting && !isCancelled && !isExecuted && (
                   <div className="otp-listening-banner scan-surface-sheen p-2.5 rounded-xl bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-between gap-2">
                     <WaitingSignalOrb
                       size="sm"
@@ -866,7 +864,7 @@ export const LiveOtpPanel: React.FC<LiveOtpPanelProps> = ({
                 )}
 
                 {/* Action Controls */}
-                {!isCancelled && !isActivated && order.status !== 'COMPLETED' && (
+                {!isCancelled && !isExecuted && (
                   /* WAITING FOR CODE: Buy Again (with Price) + Cancel & Refund (matching upstream countdown) */
                   <div className="grid grid-cols-2 gap-1.5 pt-1">
                     {onBuyAgain && (
@@ -917,50 +915,32 @@ export const LiveOtpPanel: React.FC<LiveOtpPanelProps> = ({
                   </div>
                 )}
 
-                {isActivated && (
-                  /* ACTIVATED (CODE RECEIVED): ONLY "Buy Again (Price)" + optional "More Messages" ONLY when supported */
-                  <div className="grid grid-cols-2 gap-1.5 pt-1">
-                    {onBuyAgain && (
-                      <button
-                        type="button"
-                        disabled={isBuyingThisAgain}
-                        onClick={() => onBuyAgain(order)}
-                        className={`${
-                          canRetryMore ? '' : 'col-span-2'
-                        } px-3 py-2.5 rounded-xl bg-gradient-to-l from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white text-[11px] sm:text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer btn-solid-white disabled:opacity-60`}
-                      >
-                        {isBuyingThisAgain ? (
-                          <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
-                        ) : (
-                          <ShoppingCart className="w-3.5 h-3.5 shrink-0" />
-                        )}
-                        <span className="truncate">
-                          {c.buyAgainBtn}{' '}
-                          <span className="font-mono" dir="ltr">
-                            ({priceLabel})
-                          </span>
+                {isExecuted && onBuyAgain && (
+                  /* EXECUTED / COMPLETED ORDER: ONLY "Buy Again" (+ Copy Code button in code box above) */
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      disabled={isBuyingThisAgain}
+                      onClick={() => onBuyAgain(order)}
+                      className="w-full px-3 py-2.5 rounded-xl bg-gradient-to-l from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white text-[11px] sm:text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer btn-solid-white disabled:opacity-60"
+                    >
+                      {isBuyingThisAgain ? (
+                        <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
+                      ) : (
+                        <ShoppingCart className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span className="truncate">
+                        {c.buyAgainBtn}{' '}
+                        <span className="font-mono" dir="ltr">
+                          ({priceLabel})
                         </span>
-                      </button>
-                    )}
-
-                    {canRetryMore && (
-                      <button
-                        type="button"
-                        disabled={busyOrderId === `${order.id}-RETRY_3`}
-                        onClick={() => handleAction(order.id, 'RETRY_3')}
-                        className={`${
-                          onBuyAgain ? '' : 'col-span-2'
-                        } px-2.5 py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-amber-300 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer`}
-                      >
-                        <MessageSquarePlus className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate">{c.moreMessagesBtn}</span>
-                      </button>
-                    )}
+                      </span>
+                    </button>
                   </div>
                 )}
 
                 {/* Activation Instructions Card Directly Below Created Active Number */}
-                {!isCancelled && !isActivated && order.status !== 'COMPLETED' && (
+                {!isCancelled && !isExecuted && (
                   <div className="p-2.5 rounded-xl bg-[#0B0F1A]/90 border border-white/10 space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] font-extrabold text-cyan-300 flex items-center gap-1.5">

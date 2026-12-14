@@ -73,7 +73,7 @@ export const NumberSearchModal: React.FC<NumberSearchModalProps> = ({
     finalPriceUsd: service.finalPriceUsd || 0,
     finalPriceSyp: service.finalPriceSyp || 0,
     count: service.count || 0,
-    deliveryRate: 95,
+    deliveryRate: null,
   };
 
   const formatPrice = useCallback(
@@ -376,10 +376,16 @@ export const NumberSearchModal: React.FC<NumberSearchModalProps> = ({
                             </div>
                             <div className="flex items-center gap-2 text-[11px] text-slate-400 mt-1 mr-6 font-mono tabular-nums">
                               <span>متاح: {tier.count} رقم</span>
-                              <span>·</span>
-                              <span className="text-emerald-400 font-semibold">
-                                نسبة وصول الكود: {tier.deliveryRate}%
-                              </span>
+                              {service.deliverySource === 'LIVE_GRIZZLY_API' &&
+                                typeof tier.deliveryRate === 'number' &&
+                                tier.deliveryRate > 0 && (
+                                <>
+                                  <span>·</span>
+                                  <span className="text-emerald-400 font-semibold">
+                                    نسبة وصول الكود: {tier.deliveryRate}%
+                                  </span>
+                                </>
+                              )}
                             </div>
                           </div>
 
@@ -387,9 +393,13 @@ export const NumberSearchModal: React.FC<NumberSearchModalProps> = ({
                             <div className="text-sm font-bold font-mono tabular-nums text-cyan-300">
                               {formatPrice(tier.finalPriceUsd)}
                             </div>
-                            <div className="text-[10px] font-mono text-emerald-400/80">
-                              وصول {tier.deliveryRate}%
-                            </div>
+                            {service.deliverySource === 'LIVE_GRIZZLY_API' &&
+                              typeof tier.deliveryRate === 'number' &&
+                              tier.deliveryRate > 0 && (
+                              <div className="text-[10px] font-mono text-emerald-400/80">
+                                وصول {tier.deliveryRate}%
+                              </div>
+                            )}
                           </div>
                         </button>
                       );
