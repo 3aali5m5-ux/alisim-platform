@@ -40,9 +40,9 @@
     <meta name="twitter:image" content="./brand-logo.png?v=8" />
 
     <!-- PWA & Mobile App Meta -->
-    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#09172E" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#060C18" />
     <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F4F7FB" />
-    <meta name="theme-color" content="#09172E" />
+    <meta name="theme-color" content="#060C18" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -55,9 +55,17 @@
     <link rel="icon" type="image/png" sizes="192x192" href="./pwa-192x192.png?v=8" />
     <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png?v=8" />
     <script>
+      window.__ALISIM_BOOT_START = Date.now();
       try {
-        if (window.localStorage && window.localStorage.getItem('alisms_theme_mode') === '"light"') {
+        var storedTheme = window.localStorage && window.localStorage.getItem('alisms_theme_mode');
+        if (storedTheme === '"light"' || storedTheme === 'light') {
           document.documentElement.classList.add('light-theme');
+        }
+        var rawLang = window.localStorage && window.localStorage.getItem('alisms_lang_v1');
+        var cleanLang = rawLang ? rawLang.replace(/^"|"$/g, '') : 'ar';
+        if (cleanLang === 'en' || cleanLang === 'tr') {
+          document.documentElement.lang = cleanLang;
+          document.documentElement.dir = 'ltr';
         }
       } catch (e) {}
       window.__deferredPwaPrompt = null;
@@ -67,6 +75,7 @@
         window.dispatchEvent(new Event('pwa-prompt-ready'));
       });
     </script>
+    <style id="alisim-boot-splash-css">html,body{color:#f8fafc;background-color:#060c18;margin:0;padding:0}html.light-theme,html.light-theme body{color:#0b1933;background-color:#f4f7fb}#alisim-boot-splash{z-index:9999;-webkit-user-select:none;user-select:none;color:#f8fafc;opacity:1;background-color:#060c18;flex-direction:column;justify-content:center;align-items:center;font-family:Cairo,system-ui,-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;transition:opacity .46s cubic-bezier(.16,1,.3,1),transform .46s cubic-bezier(.16,1,.3,1);display:flex;position:fixed;inset:0;overflow:hidden;transform:scale(1)}html.light-theme #alisim-boot-splash{color:#0b1933;background-color:#f4f7fb}#alisim-boot-splash.alisim-boot-splash--exiting{opacity:0;pointer-events:none;transform:scale(1.03)}.abs-ambient{pointer-events:none;background:radial-gradient(circle at 50% 44%,#38bdf824 0%,#0f244a47 42%,#0000 72%);position:absolute;inset:0}html.light-theme .abs-ambient{background:radial-gradient(circle at 50% 44%,#0ea5e91f 0%,#0f172a05 45%,#0000 72%)}.abs-orbits{pointer-events:none;justify-content:center;align-items:center;display:flex;position:absolute;inset:0}.abs-orbits svg{width:min(86vw,520px);height:min(86vw,520px);overflow:visible}.abs-ring-outer{stroke:#94d2ff1c;transform-origin:300px 300px;animation:28s linear infinite abs-spin}.abs-orbit-tilt{transform-origin:300px 300px;animation:36s linear infinite reverse abs-spin}.abs-ellipse-a{stroke:#38bdf830}.abs-ellipse-b{stroke:#94d2ff1f}.abs-ripple-1{stroke:#38bdf84d;transform-origin:300px 300px;animation:2.2s cubic-bezier(.16,1,.3,1) .36s infinite abs-ripple}.abs-ripple-2{stroke:#38bdf838;transform-origin:300px 300px;animation:2.2s cubic-bezier(.16,1,.3,1) 1.3s infinite abs-ripple}html.light-theme .abs-ring-outer{stroke:#0b193314}html.light-theme .abs-ellipse-a{stroke:#0284c72e}html.light-theme .abs-ellipse-b{stroke:#0b19331a}html.light-theme .abs-ripple-1{stroke:#0284c747}html.light-theme .abs-ripple-2{stroke:#0284c733}.abs-center{z-index:10;text-align:center;flex-direction:column;align-items:center;padding:0 24px;display:flex;position:relative}.abs-emblem-wrap{will-change:transform, opacity;animation:.68s cubic-bezier(.16,1,.3,1) both abs-emblem-in;position:relative}.abs-emblem-glow{filter:blur(28px);pointer-events:none;background:#38bdf830;border-radius:34px;position:absolute;inset:-14px}.abs-emblem-card{border-radius:26%;width:104px;height:104px;position:relative;overflow:hidden;box-shadow:0 28px 68px -16px #020817e6,0 0 40px -10px #38bdf840}html.light-theme .abs-emblem-card{box-shadow:0 24px 56px -18px #0b193357}.abs-sim-trace{stroke-dasharray:960;stroke-dashoffset:960px;animation:.92s cubic-bezier(.22,1,.36,1) 80ms forwards abs-trace}.abs-sim-body{animation:.68s cubic-bezier(.16,1,.3,1) .18s both abs-fill}.abs-letter-a{animation:.56s cubic-bezier(.16,1,.3,1) .34s both abs-rise}.abs-signal-bar{transform-box:fill-box;transform-origin:0;animation:.46s cubic-bezier(.16,1,.3,1) .54s both abs-sweep}.abs-wave-1{transform-box:fill-box;transform-origin:0 100%;animation:.76s cubic-bezier(.16,1,.3,1) .68s both abs-wave}.abs-wave-2{transform-box:fill-box;transform-origin:0 100%;animation:.82s cubic-bezier(.16,1,.3,1) .82s both abs-wave}.abs-wordmark-box{will-change:transform, opacity;margin-top:28px;animation:.62s cubic-bezier(.16,1,.3,1) .48s both abs-up}.abs-brand{letter-spacing:-.02em;color:#fff;margin:0;font-size:32px;font-weight:900;line-height:1}html.light-theme .abs-brand{color:#0b1933}.abs-brand-accent{color:#38bdf8}html.light-theme .abs-brand-accent{color:#0284c7}.abs-tagline{color:#cbd5e1;margin:10px 0 0;font-size:14px;font-weight:600}html.light-theme .abs-tagline{color:#475569}.abs-pillars{color:#94a3b8;justify-content:center;align-items:center;gap:8px;margin-top:8px;font-size:12px;font-weight:500;display:flex}html.light-theme .abs-pillars{color:#64748b}.abs-dot{color:#38bdf8}html.light-theme .abs-dot{color:#0284c7}.abs-loader{width:144px;margin-top:30px;animation:.52s cubic-bezier(.16,1,.3,1) .7s both abs-up}.abs-loader-track{background:#ffffff1f;border-radius:9999px;width:100%;height:2.5px;position:relative;overflow:hidden}html.light-theme .abs-loader-track{background:#94a3b861}.abs-loader-bar{will-change:transform;background:linear-gradient(90deg,#0000,#38bdf8,#22d3ee,#0000);border-radius:9999px;width:55%;animation:1.45s cubic-bezier(.4,0,.2,1) infinite abs-indeterminate;position:absolute;inset:0}html.light-theme .abs-loader-bar{background:linear-gradient(90deg,#0000,#0b1933,#0284c7,#0000)}@keyframes abs-emblem-in{0%{opacity:0;transform:translateY(14px)scale(.88)}to{opacity:1;transform:translateY(0)scale(1)}}@keyframes abs-trace{0%{stroke-dashoffset:960px;opacity:.95}70%{stroke-dashoffset:0;opacity:.9}to{stroke-dashoffset:0;opacity:0}}@keyframes abs-fill{0%{opacity:0}42%{opacity:.2}to{opacity:1}}@keyframes abs-rise{0%{opacity:0;transform:translateY(16px)}to{opacity:1;transform:translateY(0)}}@keyframes abs-sweep{0%{opacity:0;transform:translate(-26px)scaleX(.35)}to{opacity:1;transform:translate(0)scaleX(1)}}@keyframes abs-wave{0%{opacity:0;transform:translate(-10px,10px)scale(.84)}55%{opacity:1;transform:translate(0)scale(1)}78%{opacity:.65}to{opacity:1;transform:translate(0)scale(1)}}@keyframes abs-up{0%{opacity:0;transform:translateY(12px)}to{opacity:1;transform:translateY(0)}}@keyframes abs-spin{0%{transform:rotate(0)}to{transform:rotate(360deg)}}@keyframes abs-ripple{0%{opacity:.55;transform:scale(.68)}to{opacity:0;transform:scale(2.35)}}@keyframes abs-indeterminate{0%{transform:translate(-110%)}to{transform:translate(220%)}}@media (prefers-reduced-motion:reduce){#alisim-boot-splash *{animation:none!important}.abs-sim-trace{opacity:0!important}.abs-loader-bar{width:100%;transform:none!important}}</style>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -91,10 +100,91 @@
         }
       }
     </script>
-    <script type="module" crossorigin src="./assets/index-Dnnd4Y6a.js"></script>
+    <script type="module" crossorigin src="./assets/index-D_b4_o6L.js"></script>
     <link rel="stylesheet" crossorigin href="./assets/index-DMq3ET1m.css">
   </head>
-  <body class="bg-[#06080E] text-slate-100 antialiased selection:bg-indigo-500 selection:text-white">
+  <body class="bg-[#060C18] text-slate-100 antialiased selection:bg-indigo-500 selection:text-white">
+    <!-- Instant Millisecond-0 Motion-Graphics Boot Splash (Stays visible seamlessly until app loads) -->
+    <div id="alisim-boot-splash" role="status" aria-live="polite" aria-label="alisim">
+      <div class="abs-ambient" aria-hidden="true"></div>
+      <div class="abs-orbits" aria-hidden="true">
+        <svg viewBox="0 0 600 600" fill="none">
+          <circle cx="300" cy="300" r="232" stroke-width="1" stroke-dasharray="6 10" class="abs-ring-outer" />
+          <g class="abs-orbit-tilt">
+            <ellipse cx="300" cy="300" rx="196" ry="84" transform="rotate(-24 300 300)" stroke-width="1.2" class="abs-ellipse-a" />
+            <ellipse cx="300" cy="300" rx="196" ry="84" transform="rotate(24 300 300)" stroke-width="1" class="abs-ellipse-b" />
+          </g>
+          <circle cx="300" cy="300" r="92" stroke-width="1.4" class="abs-ripple-1" />
+          <circle cx="300" cy="300" r="92" stroke-width="1.2" class="abs-ripple-2" />
+        </svg>
+      </div>
+      <div class="abs-center">
+        <div class="abs-emblem-wrap">
+          <div class="abs-emblem-glow" aria-hidden="true"></div>
+          <div class="abs-emblem-card">
+            <svg width="104" height="104" viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="alisim">
+              <defs>
+                <radialGradient id="abs-tile" cx="50%" cy="46%" r="66%">
+                  <stop offset="0%" stop-color="#152E58" />
+                  <stop offset="65%" stop-color="#0B1933" />
+                  <stop offset="100%" stop-color="#071124" />
+                </radialGradient>
+                <linearGradient id="abs-cyan" x1="200" y1="306" x2="366" y2="336" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#38BDF8" />
+                  <stop offset="100%" stop-color="#22D3EE" />
+                </linearGradient>
+                <linearGradient id="abs-rim" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="rgba(186, 230, 253, 0.34)" />
+                  <stop offset="50%" stop-color="rgba(56, 189, 248, 0.14)" />
+                  <stop offset="100%" stop-color="rgba(148, 163, 184, 0.18)" />
+                </linearGradient>
+              </defs>
+              <rect x="10" y="10" width="492" height="492" rx="116" fill="url(#abs-tile)" stroke="url(#abs-rim)" stroke-width="6" />
+              <g transform="translate(8, 12)">
+                <path d="M142 128 H274 C281 128 288 131 293 136 L348 191 C353 196 356 203 356 210 V298 H326 V214 L270 158 H148 C142 158 138 162 138 168 V366 C138 372 142 376 148 376 H316 C322 376 326 372 326 366 V348 H356 V372 C356 391 341 406 322 406 H142 C123 406 108 391 108 372 V162 C108 143 123 128 142 128 Z" fill="#F8FAFC" class="abs-sim-body" />
+                <path d="M142 143 H272 L341 212 V372 C341 383 332 391 322 391 H142 C131 391 123 383 123 372 V162 C123 151 131 143 142 143 Z" fill="none" stroke="#38BDF8" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" class="abs-sim-trace" />
+                <path d="M214 198 H252 L292 294 H256 L233 234 L172 384 H134 L214 198 Z" fill="#F8FAFC" class="abs-letter-a" />
+                <path d="M276 346 H312 L332 392 H295 L276 346 Z" fill="#F8FAFC" class="abs-letter-a" />
+                <polygon points="212,306 356,306 356,336 200,336" fill="url(#abs-cyan)" class="abs-signal-bar" />
+                <path d="M324 128 A64 64 0 0 1 388 192" stroke="#38BDF8" stroke-width="22" stroke-linecap="butt" fill="none" class="abs-wave-1" />
+                <path d="M324 84 A108 108 0 0 1 432 192" stroke="#38BDF8" stroke-width="22" stroke-linecap="butt" fill="none" class="abs-wave-2" />
+              </g>
+            </svg>
+          </div>
+        </div>
+        <div class="abs-wordmark-box">
+          <h1 id="alisim-boot-brand" class="abs-brand" dir="ltr"><span>ali</span><span class="abs-brand-accent">SIM</span></h1>
+          <p id="alisim-boot-tagline" class="abs-tagline">اتصال رقمي عالمي بلا حدود</p>
+          <div class="abs-pillars">
+            <span id="alisim-boot-p1">أرقام تفعيل SMS فورية</span>
+            <span class="abs-dot" aria-hidden="true">·</span>
+            <span id="alisim-boot-p2">شرائح eSIM عالمية</span>
+          </div>
+        </div>
+        <div class="abs-loader">
+          <div class="abs-loader-track"><div class="abs-loader-bar"></div></div>
+        </div>
+      </div>
+    </div>
+    <script>
+      (function () {
+        try {
+          var l = document.documentElement.lang;
+          var t = document.getElementById('alisim-boot-tagline');
+          var p1 = document.getElementById('alisim-boot-p1');
+          var p2 = document.getElementById('alisim-boot-p2');
+          if (l === 'en' && t && p1 && p2) {
+            t.textContent = 'Borderless Digital Connectivity';
+            p1.textContent = 'Instant SMS Verification';
+            p2.textContent = 'Global eSIM Plans';
+          } else if (l === 'tr' && t && p1 && p2) {
+            t.textContent = 'Sınırsız Dijital Bağlantı';
+            p1.textContent = 'Anlık SMS Onayı';
+            p2.textContent = 'Global eSIM Paketleri';
+          }
+        } catch (e) {}
+      })();
+    </script>
     <div id="root"></div>
   </body>
 </html>
