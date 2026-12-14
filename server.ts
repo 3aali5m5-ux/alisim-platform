@@ -351,6 +351,7 @@ interface ServerNotificationItem {
   category: 'otp' | 'wallet' | 'support' | 'order' | 'announcement' | 'system';
   titleAr: string;
   bodyAr: string;
+  imageUrl?: string;
   createdAt: number;
   isRead: boolean;
 }
@@ -438,6 +439,7 @@ interface BroadcastNotificationItem {
   id: string;
   titleAr: string;
   bodyAr: string;
+  imageUrl?: string;
   category: 'announcement' | 'system' | 'wallet' | 'order';
   audience: 'ALL' | 'USERS' | 'RESELLERS' | 'STAFF';
   recipientsCount: number;
@@ -534,6 +536,7 @@ async function loadUserNotifications(userId: string, userRole?: string): Promise
       category: b.category,
       titleAr: b.titleAr,
       bodyAr: b.bodyAr,
+      imageUrl: b.imageUrl || undefined,
       createdAt: b.createdAt,
       isRead: readSet.has(b.id),
     }));
@@ -1825,6 +1828,68 @@ app.get('/api/brand-icon.png', async (req, res) => {
     return res.sendFile(candidatePath);
   }
   return res.status(404).end();
+});
+
+// Hosted compressed Big-Picture images for Web Push notifications (keeps Web Push JSON payload well under 4KB)
+async function storePushNotificationImageServer(
+  rawDataUrl: string
+): Promise<{ id: string; mime: string; sizeBytes: number } | null> {
+  const match = /^data:(image\/(?:webp|jpeg|jpg|png));base64,([A-Za-z0-9+/=\s]+)$/i.exec(
+    rawDataUrl.trim()
+  );
+  if (!match) return null;
+  const mime = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+  const base64Clean = match[2].replace(/\s+/g, '');
+  const buf = Buffer.from(base64Clean, 'base64');
+  if (buf.length === 0 || buf.length > 380 * 1024) return null;
+
+  const id = `pm_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+  await setKvValue(`push_media::${id}`, {
+    mime,
+    base64: base64Clean,
+    createdAt: Date.now(),
+  });
+  const index = await getKvValue<string[]>('push_media_index', []);
+  const nextIndex = [id, ...(Array.isArray(index) ? index.filter((x) => x !== id) : [])];
+  if (nextIndex.length > 25) {
+    const staleIds = nextIndex.slice(25);
+    await Promise.all(staleIds.map((oldId) => setKvValue(`push_media::${oldId}`, null).catch(() => {})));
+  }
+  await setKvValue('push_media_index', nextIndex.slice(0, 25));
+  return { id, mime, sizeBytes: buf.length };
+}
+
+app.get('/api/push/image/:id', async (req, res) => {
+  const rawId = String(req.params.id || '').trim();
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+
+  if (!/^[a-z0-9_-]{8,48}$/.test(rawId)) {
+    return res.status(400).end();
+  }
+  const media = await getKvValue<{ mime?: string; base64?: string } | null>(
+    `push_media::${rawId}`,
+    null
+  );
+  if (!media || !media.base64 || !media.mime) {
+    return res.status(404).end();
+  }
+  const allowedMimes = new Set(['image/webp', 'image/jpeg', 'image/png']);
+  if (!allowedMimes.has(media.mime)) {
+    return res.status(404).end();
+  }
+  try {
+    const buf = Buffer.from(media.base64, 'base64');
+    if (buf.length === 0 || buf.length > 420 * 1024) {
+      return res.status(404).end();
+    }
+    res.setHeader('Content-Type', media.mime);
+    res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+    return res.status(200).send(buf);
+  } catch {
+    return res.status(404).end();
+  }
 });
 
 // Dynamic PWA Web App Manifest synced live with Admin CMS logo & platform name
@@ -5240,6 +5305,24 @@ app.post('/api/admin/notifications/broadcast', requireAdmin, async (req, res) =>
     return res.status(400).json({ error: 'يرجى إدخال عنوان ونص واضحين للإشعار الدفعي.' });
   }
 
+  let resolvedImageUrl: string | undefined;
+  const rawImageDataUrl = typeof req.body?.imageDataUrl === 'string' ? req.body.imageDataUrl.trim() : '';
+  const rawImageUrl = typeof req.body?.imageUrl === 'string' ? req.body.imageUrl.trim() : '';
+  if (rawImageDataUrl) {
+    const stored = await storePushNotificationImageServer(rawImageDataUrl);
+    if (!stored) {
+      return res.status(400).json({ error: 'صورة الإشعار غير صالحة أو تتجاوز الحد المسموح بعد الضغط (380KB).' });
+    }
+    const envOrigin = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+    const protoHeader = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+    const hostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    const reqOrigin = hostHeader ? `${protoHeader}://${hostHeader}` : '';
+    const publicBase = envOrigin || reqOrigin;
+    resolvedImageUrl = publicBase ? `${publicBase}/api/push/image/${stored.id}` : `/api/push/image/${stored.id}`;
+  } else if (rawImageUrl && rawImageUrl.startsWith('https://') && isSafeExternalHttpsUrl(rawImageUrl)) {
+    resolvedImageUrl = rawImageUrl;
+  }
+
   const [existing, dbUsers, dbWallets] = await Promise.all([
     loadGlobalBroadcasts(),
     supabaseSelect<any>('auth_users', '?select=id,role'),
@@ -5263,6 +5346,7 @@ app.post('/api/admin/notifications/broadcast', requireAdmin, async (req, res) =>
     id: `bcast-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
     titleAr,
     bodyAr,
+    imageUrl: resolvedImageUrl,
     category,
     audience,
     recipientsCount,
@@ -5282,6 +5366,7 @@ app.post('/api/admin/notifications/broadcast', requireAdmin, async (req, res) =>
   void sendWebPushToUserIds(targetUserIds, {
     title: titleAr,
     body: bodyAr,
+    image: resolvedImageUrl,
     tag: `alisim-bcast-${record.id}`,
     url: './',
   }).catch(() => {});
@@ -6749,7 +6834,7 @@ async function loadAllWebPushSubscriptions(): Promise<Record<string, StoredWebPu
 
 async function sendWebPushToUser(
   userId: string,
-  payload: { title: string; body: string; tag?: string; otpCode?: string; url?: string; icon?: string }
+  payload: { title: string; body: string; tag?: string; otpCode?: string; url?: string; icon?: string; image?: string }
 ): Promise<number> {
   if (!userId || userId === 'guest') return 0;
   const keys = await ensureVapidKeys();
@@ -6764,7 +6849,8 @@ async function sendWebPushToUser(
     tag: payload.tag || `alisim-push-${Date.now()}`,
     otpCode: payload.otpCode ? String(payload.otpCode).trim().slice(0, 32) : undefined,
     url: payload.url || './',
-    icon: payload.icon || './pwa-192x192.png',
+    icon: payload.icon || './pwa-192x192.png?v=8',
+    image: payload.image ? String(payload.image).trim().slice(0, 2048) : undefined,
   });
 
   const staleEndpoints = new Set<string>();
@@ -6809,7 +6895,7 @@ async function sendWebPushToUser(
 
 async function sendWebPushToUserIds(
   userIds: string[],
-  payload: { title: string; body: string; tag?: string; otpCode?: string; url?: string }
+  payload: { title: string; body: string; tag?: string; otpCode?: string; url?: string; image?: string }
 ): Promise<number> {
   const unique = Array.from(new Set(userIds.filter(Boolean)));
   let total = 0;

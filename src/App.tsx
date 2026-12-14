@@ -1397,6 +1397,7 @@ export default function App() {
             dispatchSystemPushNotification({
               title: n.titleAr,
               body: n.bodyAr,
+              image: n.imageUrl,
               tag: extractedCode ? `alisim-otp-code-${extractedCode}` : `alisim-srv-${n.id}`,
               otpCode: extractedCode,
             });

@@ -1,6 +1,11 @@
 import React, { useState, useRef, useMemo, useEffect, useCallback } from 'react';
 import { WaitingSignalOrb, IndeterminateScanBar } from './LoadingVisuals';
 import {
+  compressPushNotificationImage,
+  formatBytesReadable,
+  CompressedPushImageResult,
+} from '../utils/pushImageCompressor';
+import {
   Save,
   CheckCircle2,
   AlertTriangle,
@@ -625,6 +630,9 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [broadcastBody, setBroadcastBody] = useState('');
   const [broadcastCategory, setBroadcastCategory] = useState<'announcement' | 'system' | 'wallet' | 'order'>('announcement');
   const [broadcastAudience, setBroadcastAudience] = useState<'ALL' | 'USERS' | 'RESELLERS' | 'STAFF'>('ALL');
+  const [broadcastImageMeta, setBroadcastImageMeta] = useState<CompressedPushImageResult | null>(null);
+  const [compressingBroadcastImage, setCompressingBroadcastImage] = useState(false);
+  const [broadcastImageError, setBroadcastImageError] = useState<string | null>(null);
 
   // CMS & eSIM inventory state
   const [newPlanCountryAr, setNewPlanCountryAr] = useState('تركيا (Turkey Fast)');
@@ -1269,6 +1277,20 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     }
   };
 
+  const handleBroadcastImageFile = async (file?: File | null) => {
+    if (!file) return;
+    setBroadcastImageError(null);
+    setCompressingBroadcastImage(true);
+    try {
+      const compressed = await compressPushNotificationImage(file);
+      setBroadcastImageMeta(compressed);
+    } catch (err: any) {
+      setBroadcastImageError(err?.message || 'تعذر ضغط الصورة المختارة.');
+    } finally {
+      setCompressingBroadcastImage(false);
+    }
+  };
+
   const handleSendBroadcastNotification = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isSuperAdmin || !authToken) return;
@@ -1291,6 +1313,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
           bodyAr,
           category: broadcastCategory,
           audience: broadcastAudience,
+          imageDataUrl: broadcastImageMeta?.dataUrl || undefined,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -1300,6 +1323,8 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       }
       setBroadcastTitle('');
       setBroadcastBody('');
+      setBroadcastImageMeta(null);
+      setBroadcastImageError(null);
       if (data.broadcast) {
         setBroadcastHistory((prev) => [data.broadcast, ...prev]);
       }
@@ -3623,25 +3648,25 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
           {/* 6. PAYMENTS, RECEIPT REVIEW & ADVANCED GATEWAY BUILDER */}
           {activeSection === 'payments' && (
-            <div className="space-y-4">
+            <div className="space-y-4 min-w-0">
               {/* Top-Up Queue (Accessible to BOTH Admin & Moderators) */}
-              <div className="cyber-glass rounded-2xl p-4 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2.5">
-                  <h3 className="text-sm font-black text-white flex items-center gap-2">
-                    <CreditCard className="w-4 h-4 text-cyan-400" />
-                    <span>
+              <div className="cyber-glass rounded-2xl p-3 sm:p-4 space-y-3.5 sm:space-y-4 min-w-0 overflow-hidden">
+                <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2.5 min-w-0">
+                  <h3 className="text-xs sm:text-sm font-black text-white flex items-center gap-2 min-w-0">
+                    <CreditCard className="w-4 h-4 text-cyan-400 shrink-0" />
+                    <span className="leading-snug break-words">
                       طلبات شحن الرصيد وإشعارات الدفع الواردة ({topUpRequests.length})
                     </span>
                   </h3>
 
-                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                    <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-bold">
+                  <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 text-[11px] w-full sm:w-auto">
+                    <span className="px-2.5 py-1.5 sm:py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-bold text-center truncate">
                       المقبول:{' '}
                       <span className="font-mono font-black" dir="ltr">
                         ${topupQueueSummary.approvedUsd.toFixed(2)}
                       </span>
                     </span>
-                    <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 font-bold">
+                    <span className="px-2.5 py-1.5 sm:py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 font-bold text-center truncate">
                       قيد الانتظار:{' '}
                       <span className="font-mono font-black" dir="ltr">
                         ${topupQueueSummary.pendingUsd.toFixed(2)}
@@ -3651,7 +3676,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                 </div>
 
                 {/* Status Segmentation Tabs */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 min-w-0">
                   {[
                     {
                       id: 'ALL' as const,
@@ -3689,17 +3714,17 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                         key={tab.id}
                         type="button"
                         onClick={() => setTopupStatusFilter(tab.id)}
-                        className={`p-2.5 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 transition-all cursor-pointer ${
+                        className={`min-w-0 px-2.5 py-2 sm:p-2.5 rounded-xl border text-[11px] sm:text-xs font-bold flex items-center justify-between gap-1.5 transition-all cursor-pointer ${
                           isSelected
                             ? tab.activeCls
                             : 'bg-[#070A12] border-white/10 text-slate-400 hover:text-white'
                         }`}
                       >
-                        <span className="flex items-center gap-1.5 truncate">
+                        <span className="flex items-center gap-1.5 min-w-0 truncate">
                           <Icon className="w-3.5 h-3.5 shrink-0" />
                           <span className="truncate">{tab.label}</span>
                         </span>
-                        <span className="px-2 py-0.5 rounded-md bg-black/30 font-mono text-[11px] shrink-0">
+                        <span className="px-1.5 sm:px-2 py-0.5 rounded-md bg-black/30 font-mono text-[10px] sm:text-[11px] shrink-0">
                           {tab.count}
                         </span>
                       </button>
@@ -3708,24 +3733,24 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                 </div>
 
                 {/* Search + Gateway + Period Filter Bar */}
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 p-2.5 rounded-xl bg-[#070A12] border border-white/10">
-                  <div className="relative sm:col-span-5">
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 p-2.5 rounded-xl bg-[#070A12] border border-white/10 min-w-0">
+                  <div className="relative sm:col-span-5 min-w-0">
                     <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       type="text"
                       value={topupSearchQuery}
                       onChange={(e) => setTopupSearchQuery(e.target.value)}
                       placeholder="ابحث باسم العميل، رقم الإشعار، أو المبلغ..."
-                      className="w-full pr-8 pl-3 py-1.5 rounded-lg bg-[#0B0F1A] border border-white/15 text-xs text-white focus:outline-none focus:border-cyan-400"
+                      className="w-full min-w-0 pr-8 pl-3 py-2 sm:py-1.5 rounded-lg bg-[#0B0F1A] border border-white/15 text-xs text-white focus:outline-none focus:border-cyan-400"
                     />
                   </div>
 
-                  <div className="sm:col-span-4 flex items-center gap-1.5">
+                  <div className="sm:col-span-4 flex items-center gap-1.5 min-w-0">
                     <Filter className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
                     <select
                       value={topupGatewayFilter}
                       onChange={(e) => setTopupGatewayFilter(e.target.value)}
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-[#0B0F1A] border border-white/15 text-xs text-white focus:outline-none focus:border-cyan-400 cursor-pointer"
+                      className="w-full min-w-0 px-2.5 py-2 sm:py-1.5 rounded-lg bg-[#0B0F1A] border border-white/15 text-xs text-white focus:outline-none focus:border-cyan-400 cursor-pointer"
                     >
                       <option value="ALL">كل طرق الدفع</option>
                       {topupGatewayOptions.map((gw) => (
@@ -3736,13 +3761,13 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     </select>
                   </div>
 
-                  <div className="sm:col-span-3 flex items-center gap-1.5">
+                  <div className="sm:col-span-3 flex items-center gap-1.5 min-w-0">
                     <select
                       value={topupDateFilter}
                       onChange={(e) =>
                         setTopupDateFilter(e.target.value as 'all' | 'today' | '7d' | '30d')
                       }
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-[#0B0F1A] border border-white/15 text-xs text-white focus:outline-none focus:border-cyan-400 cursor-pointer"
+                      className="w-full min-w-0 px-2.5 py-2 sm:py-1.5 rounded-lg bg-[#0B0F1A] border border-white/15 text-xs text-white focus:outline-none focus:border-cyan-400 cursor-pointer"
                     >
                       <option value="all">كل الأوقات</option>
                       <option value="today">اليوم</option>
@@ -3763,7 +3788,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                           setTopupSearchQuery('');
                         }}
                         title="إعادة ضبط الفلاتر"
-                        className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-cyan-300 shrink-0 cursor-pointer"
+                        className="p-2 sm:p-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-cyan-300 shrink-0 cursor-pointer"
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
                       </button>
@@ -3784,7 +3809,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                       return (
                     <div
                       key={req.id}
-                      className={`p-3.5 rounded-xl bg-[#070A12] border space-y-2.5 ${
+                      className={`p-3 sm:p-3.5 rounded-xl bg-[#070A12] border space-y-2.5 min-w-0 overflow-hidden ${
                         req.status === 'PENDING'
                           ? 'border-amber-500/30'
                           : req.status === 'REJECTED'
@@ -3792,9 +3817,9 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                           : 'border-white/10'
                       }`}
                     >
-                      <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div className="flex items-start gap-3 min-w-0">
-                          <span className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 text-[10px] font-mono font-bold text-slate-400 flex items-center justify-center shrink-0 mt-0.5">
+                      <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5 min-w-0">
+                        <div className="flex items-start gap-2.5 sm:gap-3 min-w-0 flex-1">
+                          <span className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-white/5 border border-white/10 text-[10px] font-mono font-bold text-slate-400 flex items-center justify-center shrink-0 mt-0.5">
                             {rowNumber}
                           </span>
                           {req.receiptImageUrl && (
@@ -3806,7 +3831,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                                   title: `إشعار دفع ${req.userNameAr} — #${req.referenceId}`,
                                 })
                               }
-                              className="group relative w-16 h-16 rounded-xl overflow-hidden border border-cyan-400/50 shrink-0 cursor-pointer bg-black"
+                              className="group relative w-14 h-14 sm:w-16 sm:h-16 rounded-xl overflow-hidden border border-cyan-400/50 shrink-0 cursor-pointer bg-black"
                               title="اضغط لتكبير صورة إشعار الدفع"
                             >
                               <img
@@ -3820,19 +3845,25 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                             </button>
                           )}
 
-                          <div className="min-w-0 space-y-1">
-                            <div className="text-xs font-extrabold text-white">
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="text-xs font-extrabold text-white break-words leading-snug">
                               {req.userNameAr} — {req.gatewayNameAr}
                             </div>
-                            <div className="text-[11px] font-mono text-slate-400">
-                              رقم الإشعار: <span className="text-cyan-300">{req.referenceId}</span> ·
-                              المبلغ:{' '}
-                              <span className="text-emerald-400 font-bold">
-                                {req.amountOriginal.toLocaleString('en-US')} {req.currencyOriginal} (≈ $
-                                {req.equivalentUsd.toFixed(2)})
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono text-slate-400">
+                              <span className="break-all">
+                                رقم الإشعار: <span className="text-cyan-300">{req.referenceId}</span>
+                              </span>
+                              <span>
+                                المبلغ:{' '}
+                                <span className="text-emerald-400 font-bold" dir="ltr">
+                                  {req.amountOriginal.toLocaleString('en-US')} {req.currencyOriginal} (≈ $
+                                  {req.equivalentUsd.toFixed(2)})
+                                </span>
                               </span>
                               {req.createdAt > 0 && (
-                                <> · {new Date(req.createdAt).toLocaleString('ar-SY')}</>
+                                <span className="text-slate-500">
+                                  {new Date(req.createdAt).toLocaleString('ar-SY')}
+                                </span>
                               )}
                             </div>
 
@@ -3842,7 +3873,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                                   {Object.entries(req.customFieldValues).map(([k, v]) => (
                                     <span
                                       key={k}
-                                      className="px-2 py-0.5 rounded-md bg-indigo-500/15 border border-indigo-400/30 text-[10px] text-slate-200"
+                                      className="px-2 py-0.5 rounded-md bg-indigo-500/15 border border-indigo-400/30 text-[10px] text-slate-200 max-w-full break-words"
                                     >
                                       <strong className="text-cyan-300">{k}:</strong> {v}
                                     </span>
@@ -3851,8 +3882,8 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                               )}
 
                             {req.receiptDuplicateWarning && (
-                              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-500/20 border border-rose-500/45 text-rose-300 text-[10px] font-black mt-1">
-                                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                              <div className="flex items-start gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-500/20 border border-rose-500/45 text-rose-300 text-[10px] font-black mt-1 leading-relaxed">
+                                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                                 <span>تحذير أمني: صورة إشعار مطابقة تماماً لصورة رُفعت مسبقاً (احتمال تكرار)!</span>
                               </div>
                             )}
@@ -3860,7 +3891,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                             <div className="flex flex-wrap items-center gap-2 pt-0.5">
                               {req.receiptArchiveId && (
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/30 text-[10px] font-mono text-emerald-300">
-                                  <Archive className="w-3 h-3" />
+                                  <Archive className="w-3 h-3 shrink-0" />
                                   <span>
                                     أرشيف محمي
                                     {req.receiptSizeBytes
@@ -3871,7 +3902,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                               )}
 
                               {req.reviewedBy && (
-                                <span className="text-[10px] text-slate-400">
+                                <span className="text-[10px] text-slate-400 break-words">
                                   المراجع: <strong className="text-slate-200">{req.reviewedBy}</strong>
                                 </span>
                               )}
@@ -3881,9 +3912,9 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleOpenArchivedReceipt(req)}
-                                className="text-[11px] text-cyan-400 hover:underline font-bold flex items-center gap-1 cursor-pointer"
+                                className="text-[11px] text-cyan-400 hover:underline font-bold flex items-center gap-1 cursor-pointer text-start"
                               >
-                                <ZoomIn className="w-3.5 h-3.5" />
+                                <ZoomIn className="w-3.5 h-3.5 shrink-0" />
                                 <span>عرض صورة إشعار الدفع بالحجم الكامل</span>
                               </button>
                             )}
@@ -3891,7 +3922,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                         </div>
 
                         <span
-                          className={`px-2.5 py-0.5 rounded-md text-[11px] font-bold shrink-0 ${
+                          className={`self-start max-w-full sm:max-w-[220px] px-2.5 py-1 sm:py-0.5 rounded-md text-[11px] font-bold shrink-0 whitespace-normal break-words leading-snug ${
                             req.status === 'APPROVED'
                               ? 'bg-emerald-500/20 text-emerald-300'
                               : req.status === 'REJECTED'
@@ -3908,44 +3939,46 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                       </div>
 
                       {req.status === 'PENDING' && (
-                        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/10">
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-2 pt-2.5 border-t border-white/10">
                           <button
                             type="button"
                             onClick={() => {
                               onProcessTopUpRequest(req.id, 'APPROVE');
                               showSavedFeedback('تم اعتماد طلب الشحن وإضافة الرصيد للمحفظة.');
                             }}
-                            className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1 cursor-pointer btn-solid-white"
+                            className="w-full sm:w-auto px-4 py-2 sm:py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer btn-solid-white shrink-0"
                           >
-                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                             <span>قبول وشحن الرصيد</span>
                           </button>
 
-                          <input
-                            type="text"
-                            value={rejectReasonById[req.id] || ''}
-                            onChange={(e) =>
-                              setRejectReasonById((p) => ({ ...p, [req.id]: e.target.value }))
-                            }
-                            placeholder="سبب الرفض (اختياري)"
-                            className="flex-1 min-w-[160px] px-3 py-1.5 text-xs rounded-lg bg-[#0B0F1A] border border-white/10 text-white"
-                          />
+                          <div className="flex items-center gap-2 flex-1 min-w-0">
+                            <input
+                              type="text"
+                              value={rejectReasonById[req.id] || ''}
+                              onChange={(e) =>
+                                setRejectReasonById((p) => ({ ...p, [req.id]: e.target.value }))
+                              }
+                              placeholder="سبب الرفض (اختياري)"
+                              className="flex-1 min-w-0 px-3 py-2 sm:py-1.5 text-xs rounded-lg bg-[#0B0F1A] border border-white/10 text-white"
+                            />
 
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onProcessTopUpRequest(
-                                req.id,
-                                'REJECT',
-                                rejectReasonById[req.id] || 'رقم الإشعار أو الصورة غير مطابقة'
-                              );
-                              showSavedFeedback('تم رفض طلب الشحن.');
-                            }}
-                            className="px-3 py-1.5 rounded-lg bg-rose-600/20 border border-rose-500/40 text-rose-300 text-xs font-bold flex items-center gap-1 cursor-pointer"
-                          >
-                            <XCircle className="w-3.5 h-3.5" />
-                            <span>رفض</span>
-                          </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onProcessTopUpRequest(
+                                  req.id,
+                                  'REJECT',
+                                  rejectReasonById[req.id] || 'رقم الإشعار أو الصورة غير مطابقة'
+                                );
+                                showSavedFeedback('تم رفض طلب الشحن.');
+                              }}
+                              className="px-3.5 py-2 sm:py-1.5 rounded-lg bg-rose-600/20 border border-rose-500/40 text-rose-300 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer shrink-0"
+                            >
+                              <XCircle className="w-3.5 h-3.5 shrink-0" />
+                              <span>رفض</span>
+                            </button>
+                          </div>
                         </div>
                       )}
                     </div>
@@ -3969,18 +4002,18 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
               {/* Advanced Payment Gateway Builder (Strictly ADMIN ONLY) */}
               {isSuperAdmin && (
-                <div className="cyber-glass rounded-2xl p-4 space-y-4 border border-cyan-500/25">
-                  <div>
-                    <h3 className="text-sm font-black text-white">
+                <div className="cyber-glass rounded-2xl p-3 sm:p-4 space-y-4 border border-cyan-500/25 min-w-0 overflow-hidden">
+                  <div className="min-w-0">
+                    <h3 className="text-xs sm:text-sm font-black text-white leading-snug">
                       باني طرق الشحن المتقدم (أيقونة + صورة QR + تعليمات + خانات مخصصة + رفع الإشعار)
                     </h3>
-                    <p className="text-[11px] text-slate-400 mt-0.5">
+                    <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
                       أضف أو عدّل أي طريقة شحن، ارفع أيقونتها وصورة الـ QR الخاصة بها، وحدد الخانات المطلوبة من العميل.
                     </p>
                   </div>
 
                   {/* New Gateway Creator Form */}
-                  <div className="p-3.5 rounded-xl bg-[#070A12] border border-white/10 space-y-3">
+                  <div className="p-3 sm:p-3.5 rounded-xl bg-[#070A12] border border-white/10 space-y-3 min-w-0">
                     <div className="text-xs font-extrabold text-cyan-300">+ إضافة طريقة شحن جديدة</div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5">
@@ -4120,7 +4153,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     />
 
                     {/* Receipt Upload & Badge Toggles */}
-                    <div className="flex flex-wrap items-center gap-4 text-xs font-bold text-slate-300">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:flex lg:flex-wrap items-center gap-2.5 sm:gap-3 text-xs font-bold text-slate-300">
                       <label className="flex items-center gap-1.5 cursor-pointer">
                         <input
                           type="checkbox"
@@ -4244,9 +4277,9 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                       return (
                         <div
                           key={gw.id}
-                          className="p-3.5 rounded-xl bg-[#070A12] border border-white/10 space-y-2.5"
+                          className="p-3 sm:p-3.5 rounded-xl bg-[#070A12] border border-white/10 space-y-2.5 min-w-0 overflow-hidden"
                         >
-                          <div className="flex flex-wrap items-center justify-between gap-2.5">
+                          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 min-w-0">
                             <div className="flex items-center gap-2.5 min-w-0 flex-1">
                               {gw.iconUrl ? (
                                 <img
@@ -4259,11 +4292,11 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                                   <CreditCard className="w-4 h-4" />
                                 </div>
                               )}
-                              <div className="min-w-0">
+                              <div className="min-w-0 flex-1">
                                 <div className="text-xs font-extrabold text-white truncate">
                                   {gw.nameAr}
                                 </div>
-                                <div className="text-[10px] font-mono text-slate-400 break-words">
+                                <div className="text-[10px] font-mono text-slate-400 break-words leading-relaxed">
                                   {gw.currency} · أقل شحن: {Number(gw.minTopUpAmount || 1).toLocaleString('en-US')}
                                   {gw.accountHolder?.trim() ? ` · المستفيد: ${gw.accountHolder.trim()}` : ''} ·{' '}
                                   {gwFields.length} خانات مخصصة ·{' '}
@@ -4272,7 +4305,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                               </div>
                             </div>
 
-                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto">
                               {(() => {
                                 const hasInstant =
                                   gw.showInstantBadge ??
@@ -4498,12 +4531,12 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                               </div>
 
                               {/* Upload / Clear Icon & QR Image */}
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                                <div className="p-2 rounded-lg bg-[#0B0F1A] border border-white/10 flex items-center justify-between gap-2">
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 min-w-0">
+                                <div className="p-2.5 rounded-lg bg-[#0B0F1A] border border-white/10 flex flex-wrap items-center justify-between gap-2 min-w-0">
                                   <span className="text-[11px] font-bold text-slate-300">
                                     أيقونة الطريقة:
                                   </span>
-                                  <div className="flex items-center gap-1.5">
+                                  <div className="flex items-center gap-1.5 shrink-0">
                                     <label className="px-2.5 py-1 rounded-md bg-indigo-600/30 text-cyan-300 text-[10px] font-bold cursor-pointer">
                                       رفع أيقونة
                                       <input
@@ -4543,11 +4576,11 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                                   </div>
                                 </div>
 
-                                <div className="p-2 rounded-lg bg-[#0B0F1A] border border-white/10 flex items-center justify-between gap-2">
+                                <div className="p-2.5 rounded-lg bg-[#0B0F1A] border border-white/10 flex flex-wrap items-center justify-between gap-2 min-w-0">
                                   <span className="text-[11px] font-bold text-slate-300">
                                     صورة QR مخصصة:
                                   </span>
-                                  <div className="flex items-center gap-1.5">
+                                  <div className="flex items-center gap-1.5 shrink-0">
                                     {gw.qrImageUrl && (
                                       <img
                                         src={gw.qrImageUrl}
@@ -4669,7 +4702,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                                   ))}
                                 </div>
 
-                                <div className="flex flex-wrap items-center gap-1.5">
+                                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                                   <input
                                     type="text"
                                     value={editingGwFieldLabel[gw.id] || ''}
@@ -4680,48 +4713,50 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                                       }))
                                     }
                                     placeholder="أضف خانة جديدة للعميل (مثلاً: رقم الهاتف)"
-                                    className="flex-1 min-w-[160px] px-2.5 py-1.5 text-xs rounded-lg bg-[#0B0F1A] border border-white/10 text-white"
+                                    className="w-full sm:flex-1 min-w-0 px-2.5 py-2 sm:py-1.5 text-xs rounded-lg bg-[#0B0F1A] border border-white/10 text-white"
                                   />
-                                  <label className="flex items-center gap-1 text-[11px] text-slate-300 cursor-pointer">
-                                    <input
-                                      type="checkbox"
-                                      checked={editingGwFieldRequired[gw.id] ?? true}
-                                      onChange={(e) =>
-                                        setEditingGwFieldRequired((p) => ({
-                                          ...p,
-                                          [gw.id]: e.target.checked,
-                                        }))
-                                      }
-                                    />
-                                    <span>مطلوبة</span>
-                                  </label>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const lbl = (editingGwFieldLabel[gw.id] || '').trim();
-                                      if (!lbl) return;
-                                      const newF: PaymentGatewayCustomField = {
-                                        id: `cf-${Date.now()}`,
-                                        labelAr: lbl,
-                                        type: 'text',
-                                        required: editingGwFieldRequired[gw.id] ?? true,
-                                      };
-                                      onUpdatePaymentGateways(
-                                        paymentGateways.map((g) =>
-                                          g.id === gw.id
-                                            ? {
-                                                ...g,
-                                                customFields: [...(g.customFields || []), newF],
-                                              }
-                                            : g
-                                        )
-                                      );
-                                      setEditingGwFieldLabel((p) => ({ ...p, [gw.id]: '' }));
-                                    }}
-                                    className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-bold cursor-pointer btn-solid-white"
-                                  >
-                                    + إضافة
-                                  </button>
+                                  <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
+                                    <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
+                                      <input
+                                        type="checkbox"
+                                        checked={editingGwFieldRequired[gw.id] ?? true}
+                                        onChange={(e) =>
+                                          setEditingGwFieldRequired((p) => ({
+                                            ...p,
+                                            [gw.id]: e.target.checked,
+                                          }))
+                                        }
+                                      />
+                                      <span>مطلوبة</span>
+                                    </label>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const lbl = (editingGwFieldLabel[gw.id] || '').trim();
+                                        if (!lbl) return;
+                                        const newF: PaymentGatewayCustomField = {
+                                          id: `cf-${Date.now()}`,
+                                          labelAr: lbl,
+                                          type: 'text',
+                                          required: editingGwFieldRequired[gw.id] ?? true,
+                                        };
+                                        onUpdatePaymentGateways(
+                                          paymentGateways.map((g) =>
+                                            g.id === gw.id
+                                              ? {
+                                                  ...g,
+                                                  customFields: [...(g.customFields || []), newF],
+                                                }
+                                              : g
+                                          )
+                                        );
+                                        setEditingGwFieldLabel((p) => ({ ...p, [gw.id]: '' }));
+                                      }}
+                                      className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-bold cursor-pointer btn-solid-white"
+                                    >
+                                      + إضافة
+                                    </button>
+                                  </div>
                                 </div>
                               </div>
                             </div>
@@ -4731,15 +4766,15 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     })}
                   </div>
 
-                  <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[11px] text-slate-400">
+                  <div className="pt-2.5 border-t border-white/10 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                    <span className="text-[11px] text-slate-400 leading-relaxed">
                       بعد تعديل أي عنوان محفظة أو تعليمات أعلاه، اضغط الزر لحفظ التغييرات نهائياً في قاعدة البيانات:
                     </span>
                     <button
                       type="button"
                       onClick={handleSaveGatewaysToDatabase}
                       disabled={savingGatewaysDb}
-                      className="px-4 py-2 rounded-xl bg-gradient-to-l from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-slate-950 text-xs font-black cursor-pointer disabled:opacity-50"
+                      className="w-full sm:w-auto px-4 py-2.5 sm:py-2 rounded-xl bg-gradient-to-l from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-slate-950 text-xs font-black text-center cursor-pointer disabled:opacity-50 shrink-0"
                     >
                       {savingGatewaysDb ? 'جاري الحفظ...' : 'حفظ ومزامنة بوابات الدفع في قاعدة البيانات'}
                     </button>
@@ -4749,18 +4784,18 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
               {/* ShamCash MacroDroid Automation Panel (Super Admin Only) */}
               {isSuperAdmin && (
-                <div className="cyber-glass rounded-2xl p-4 space-y-3 border border-emerald-500/30">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <h3 className="text-sm font-black text-white flex items-center gap-2">
-                        <BadgeCheck className="w-4 h-4 text-emerald-400" />
-                        <span>أتمتة شام كاش التلقائية (Webhook إشعارات MacroDroid)</span>
+                <div className="cyber-glass rounded-2xl p-3 sm:p-4 space-y-3 border border-emerald-500/30 min-w-0 overflow-hidden">
+                  <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2.5 min-w-0">
+                    <div className="min-w-0">
+                      <h3 className="text-xs sm:text-sm font-black text-white flex items-center gap-2">
+                        <BadgeCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                        <span className="leading-snug">أتمتة شام كاش التلقائية (Webhook إشعارات MacroDroid)</span>
                       </h3>
-                      <p className="text-[11px] text-slate-400 mt-0.5">
+                      <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
                         يستقبل إشعارات الحوالات الواردة من تطبيق شام كاش عبر MacroDroid (بصيغة JSON أو نص عادي)، ويطابق رقم الحوالة والمبلغ تلقائياً ويشحن الرصيد فوراً.
                       </p>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
                       <span
                         className={`px-2.5 py-1 rounded-lg text-[10px] font-black ${
                           shamCashEnvConfigured || shamCashKvConfigured
@@ -4788,9 +4823,9 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-[11px]">
-                    <div className="p-2.5 rounded-xl bg-[#070A12] border border-white/10 space-y-1">
-                      <div className="flex items-center justify-between gap-2">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-[11px] min-w-0">
+                    <div className="p-2.5 rounded-xl bg-[#070A12] border border-white/10 space-y-1.5 min-w-0 overflow-hidden">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-slate-400 font-bold">رابط Webhook السحابي (الموصى به):</span>
                         <button
                           type="button"
@@ -4800,17 +4835,17 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                               'https://kfraikkxjixyybvlzuce.supabase.co/functions/v1/shamcash-webhook'
                             )
                           }
-                          className="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 text-[10px] font-bold cursor-pointer"
+                          className="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 text-[10px] font-bold cursor-pointer shrink-0"
                         >
                           {copiedWebhookField === 'primary-url' ? 'تم النسخ ✓' : 'نسخ'}
                         </button>
                       </div>
-                      <code className="block font-mono text-cyan-300 break-all" dir="ltr">
+                      <code className="block font-mono text-[10px] sm:text-[11px] text-cyan-300 break-all" dir="ltr">
                         https://kfraikkxjixyybvlzuce.supabase.co/functions/v1/shamcash-webhook
                       </code>
                     </div>
-                    <div className="p-2.5 rounded-xl bg-[#070A12] border border-white/10 space-y-1">
-                      <div className="flex items-center justify-between gap-2">
+                    <div className="p-2.5 rounded-xl bg-[#070A12] border border-white/10 space-y-1.5 min-w-0 overflow-hidden">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-slate-400 font-bold">رابط Webhook البديل (API السحابي):</span>
                         <button
                           type="button"
@@ -4820,20 +4855,20 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                               'https://kfraikkxjixyybvlzuce.supabase.co/functions/v1/api/webhooks/shamcash'
                             )
                           }
-                          className="px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-[10px] font-bold cursor-pointer"
+                          className="px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-[10px] font-bold cursor-pointer shrink-0"
                         >
                           {copiedWebhookField === 'backup-url' ? 'تم النسخ ✓' : 'نسخ'}
                         </button>
                       </div>
-                      <code className="block font-mono text-emerald-300 break-all" dir="ltr">
+                      <code className="block font-mono text-[10px] sm:text-[11px] text-emerald-300 break-all" dir="ltr">
                         https://kfraikkxjixyybvlzuce.supabase.co/functions/v1/api/webhooks/shamcash
                       </code>
                     </div>
                   </div>
 
                   {/* Always allow Super Admin to set/update x-webhook-secret so it matches MacroDroid */}
-                  <div className="p-2.5 rounded-xl bg-[#070A12] border border-white/10 space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="p-2.5 rounded-xl bg-[#070A12] border border-white/10 space-y-2 min-w-0">
+                    <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-1 text-[11px]">
                       <span className="text-slate-300 font-bold">
                         تعيين أو تحديث مفتاح الحماية <code className="font-mono text-cyan-300">x-webhook-secret</code>:
                       </span>
@@ -4841,20 +4876,20 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                         ضع نفس المفتاح بالضبط في MacroDroid (هيدر x-webhook-secret أو ?secret=المفتاح)
                       </span>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                       <input
                         type="text"
                         value={shamCashSecretInput}
                         onChange={(e) => setShamCashSecretInput(e.target.value)}
                         placeholder="أدخل مفتاح أمان قوي (12 محرفاً على الأقل) لمطابقته مع MacroDroid"
                         dir="ltr"
-                        className="flex-1 min-w-[200px] px-3 py-1.5 text-xs font-mono rounded-lg bg-[#0B0F1A] border border-white/10 text-white"
+                        className="w-full sm:flex-1 min-w-0 px-3 py-2 sm:py-1.5 text-xs font-mono rounded-lg bg-[#0B0F1A] border border-white/10 text-white"
                       />
                       <button
                         type="button"
                         onClick={handleSaveShamCashSecret}
                         disabled={savingShamCashSecret}
-                        className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                        className="w-full sm:w-auto px-4 py-2 sm:py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 shrink-0"
                       >
                         {savingShamCashSecret ? 'جاري الحفظ...' : 'حفظ / تحديث المفتاح'}
                       </button>
@@ -4862,23 +4897,23 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   </div>
 
                   {/* Quick MacroDroid Body Template */}
-                  <div className="p-2.5 rounded-xl bg-[#070A12] border border-cyan-500/20 space-y-1.5 text-[11px]">
+                  <div className="p-2.5 rounded-xl bg-[#070A12] border border-cyan-500/20 space-y-1.5 text-[11px] min-w-0">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-bold text-cyan-300">
+                      <span className="font-bold text-cyan-300 leading-snug">
                         إعداد HTTP Request الصحيح في MacroDroid (POST — text/plain أو application/json):
                       </span>
                       <button
                         type="button"
                         onClick={() => copyWebhookText('macro-body', '[not_title]\n[notification]')}
-                        className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/15 text-white text-[10px] font-bold cursor-pointer"
+                        className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/15 text-white text-[10px] font-bold cursor-pointer shrink-0"
                       >
                         {copiedWebhookField === 'macro-body' ? 'تم النسخ ✓' : 'نسخ نص Body'}
                       </button>
                     </div>
-                    <div className="text-[10px] text-slate-400 leading-relaxed">
-                      • <strong className="text-slate-200">Method:</strong> POST &nbsp;|&nbsp;{' '}
+                    <div className="text-[10px] text-slate-400 leading-relaxed break-words">
+                      • <strong className="text-slate-200">Method:</strong> POST ·{' '}
                       <strong className="text-slate-200">Header:</strong>{' '}
-                      <code className="font-mono text-amber-300" dir="ltr">x-webhook-secret</code> = مفتاحك أعلاه &nbsp;|&nbsp;{' '}
+                      <code className="font-mono text-amber-300" dir="ltr">x-webhook-secret</code> = مفتاحك أعلاه ·{' '}
                       <strong className="text-slate-200">Content Body (Text):</strong> اضغط زر{' '}
                       <code className="font-mono text-cyan-300">...</code> (Magic Text) في MacroDroid واختر{' '}
                       <code className="font-mono text-emerald-300" dir="ltr">Notification Title</code> ثم{' '}
@@ -4889,30 +4924,30 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   </div>
 
                   {/* Live Parser Dry-Run Tester */}
-                  <div className="p-2.5 rounded-xl bg-[#070A12] border border-white/10 space-y-2">
+                  <div className="p-2.5 rounded-xl bg-[#070A12] border border-white/10 space-y-2 min-w-0">
                     <div className="text-[11px] font-bold text-slate-300">
                       اختبار قراءة نص إشعار شام كاش (تجربة فورية دون تعديل الرصيد):
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                       <input
                         type="text"
                         value={shamCashTestText}
                         onChange={(e) => setShamCashTestText(e.target.value)}
                         placeholder="ألصق نص الإشعار الحقيقي الذي وصلك من شام كاش هنا لاختبار استخراج المبلغ ورقم الحوالة..."
-                        className="flex-1 min-w-[220px] px-3 py-1.5 text-xs rounded-lg bg-[#0B0F1A] border border-white/10 text-white"
+                        className="w-full sm:flex-1 min-w-0 px-3 py-2 sm:py-1.5 text-xs rounded-lg bg-[#0B0F1A] border border-white/10 text-white"
                       />
                       <button
                         type="button"
                         onClick={handleTestShamCashParser}
                         disabled={testingShamCashParser}
-                        className="px-3.5 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                        className="w-full sm:w-auto px-3.5 py-2 sm:py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 shrink-0"
                       >
                         {testingShamCashParser ? 'جاري الفحص...' : 'اختبار الاستخراج'}
                       </button>
                     </div>
                     {shamCashTestResult && (
                       <div
-                        className={`px-3 py-2 rounded-lg text-[11px] font-bold ${
+                        className={`px-3 py-2 rounded-lg text-[11px] font-bold break-words ${
                           shamCashTestResult.ok
                             ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
                             : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
@@ -4924,12 +4959,12 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   </div>
 
                   {/* Live Diagnostic Log of MacroDroid HTTP Requests */}
-                  <div className="space-y-1.5">
+                  <div className="space-y-1.5 min-w-0">
                     <div className="text-xs font-bold text-cyan-300">
                       سجل اتصالات MacroDroid الأخيرة ({shamCashDebugLogs.length}) — يكشف أي خطأ فوراً:
                     </div>
                     {shamCashDebugLogs.length === 0 ? (
-                      <div className="py-3.5 px-3 text-center text-[11px] text-amber-300/90 bg-amber-500/10 rounded-xl border border-amber-500/20">
+                      <div className="py-3.5 px-3 text-center text-[11px] text-amber-300/90 bg-amber-500/10 rounded-xl border border-amber-500/20 leading-relaxed">
                         لم يصل أي اتصال HTTP من MacroDroid إلى الخادم بعد. إذا وصلك إشعار شام كاش ولم يظهر هنا، فهذا يعني أن MacroDroid لم يُطلق الـ Macro أو أرسل إلى رابط خاطئ (تحقق من صلاحية Notification Access واستثناء البطارية في هاتفك).
                       </div>
                     ) : (
@@ -4937,12 +4972,12 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                         {shamCashDebugLogs.slice(0, 15).map((lg) => (
                           <div
                             key={lg.id}
-                            className="p-2 rounded-xl bg-[#070A12] border border-white/10 text-[11px] space-y-1"
+                            className="p-2.5 rounded-xl bg-[#070A12] border border-white/10 text-[11px] space-y-1 min-w-0 overflow-hidden"
                           >
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex items-center gap-1.5 flex-wrap">
+                            <div className="flex flex-wrap items-center justify-between gap-1.5">
+                              <div className="flex items-center gap-1.5 flex-wrap min-w-0">
                                 <span
-                                  className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-black ${
+                                  className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-black shrink-0 ${
                                     lg.status >= 200 && lg.status < 300
                                       ? 'bg-emerald-500/20 text-emerald-300'
                                       : lg.status === 401
@@ -4952,9 +4987,9 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                                 >
                                   HTTP {lg.status}
                                 </span>
-                                <span className="font-mono text-slate-200 font-bold">{lg.outcome}</span>
+                                <span className="font-mono text-slate-200 font-bold break-all">{lg.outcome}</span>
                                 {lg.parsedTxId && (
-                                  <span className="font-mono text-cyan-300" dir="ltr">
+                                  <span className="font-mono text-cyan-300 break-all" dir="ltr">
                                     #{lg.parsedTxId}
                                   </span>
                                 )}
@@ -4964,11 +4999,11 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                                   </span>
                                 )}
                               </div>
-                              <span className="text-[10px] text-slate-500 font-mono" dir="ltr">
+                              <span className="text-[10px] text-slate-500 font-mono shrink-0" dir="ltr">
                                 {new Date(lg.at).toLocaleString('ar-SY')}
                               </span>
                             </div>
-                            {lg.detail && <div className="text-[10px] text-slate-300">{lg.detail}</div>}
+                            {lg.detail && <div className="text-[10px] text-slate-300 break-words">{lg.detail}</div>}
                             {lg.rawPreview && (
                               <div className="text-[10px] text-slate-500 truncate" title={lg.rawPreview}>
                                 النص المستلم: {lg.rawPreview}
@@ -7731,31 +7766,124 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     />
                   </div>
 
-                  {/* Live Push Preview */}
-                  {(broadcastTitle.trim() || broadcastBody.trim()) && (
-                    <div className="p-3 rounded-xl bg-[#070A12] border border-cyan-500/30 flex items-start gap-3">
-                      <img
-                        src={cmsConfig.siteLogoUrl || './pwa-192x192.png'}
-                        alt={cmsConfig.platformName}
-                        className="w-10 h-10 rounded-xl object-contain bg-white/5 p-1 border border-white/10 shrink-0"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="text-[10px] font-bold text-cyan-400">
-                          معاينة الإشعار الدفعي ({cmsConfig.platformName}) · الآن
+                  {/* Smart Compressed Big-Picture Image Attachment */}
+                  <div className="p-3.5 rounded-xl bg-[#070A12] border border-white/10 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-black text-white flex items-center gap-1.5">
+                          <ImageIcon className="w-4 h-4 text-cyan-400 shrink-0" />
+                          <span>صورة بانر داخل الإشعار الدفعي (اختياري — ضغط ذكي تلقائي)</span>
                         </div>
-                        <div className="text-xs font-black text-white mt-0.5 truncate">
-                          {broadcastTitle.trim() || 'عنوان الإشعار'}
-                        </div>
-                        <div className="text-[11px] text-slate-300 mt-0.5 leading-relaxed">
-                          {broadcastBody.trim() || 'نص الإشعار سيظهر هنا...'}
+                        <p className="text-[10px] text-slate-400 mt-0.5 leading-relaxed">
+                          يقوم المحرك الذكي بتحويل الصورة تلقائياً إلى WebP عالي الدقة (حتى 1024×512) بأصغر حجم ممكن لتظهر كاملة داخل إشعار الهاتف والمتصفح بسرعة فائقة دون التأثير على جودتها.
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <label className="px-3 py-1.5 rounded-lg bg-indigo-600/30 hover:bg-indigo-600/45 border border-indigo-400/35 text-cyan-200 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition-colors">
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>{broadcastImageMeta ? 'تغيير الصورة' : 'اختر صورة'}</span>
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp,image/gif"
+                            className="hidden"
+                            disabled={compressingBroadcastImage}
+                            onChange={(e) => {
+                              void handleBroadcastImageFile(e.target.files?.[0]);
+                              e.target.value = '';
+                            }}
+                          />
+                        </label>
+                        {broadcastImageMeta && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setBroadcastImageMeta(null);
+                              setBroadcastImageError(null);
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>إزالة</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {compressingBroadcastImage && (
+                      <div className="px-3 py-2 rounded-lg bg-cyan-500/10 border border-cyan-500/25 text-[11px] font-bold text-cyan-300 flex items-center gap-2">
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                        <span>جاري التحليل والضغط الذكي للصورة بأعلى دقة وأقل حجم...</span>
+                      </div>
+                    )}
+
+                    {broadcastImageError && (
+                      <div className="px-3 py-2 rounded-lg bg-rose-500/15 border border-rose-500/30 text-[11px] font-bold text-rose-300">
+                        {broadcastImageError}
+                      </div>
+                    )}
+
+                    {broadcastImageMeta && (
+                      <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono">
+                        <span className="px-2 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-bold">
+                          ضغط ذكي ✓{' '}
+                          <span dir="ltr">
+                            {formatBytesReadable(broadcastImageMeta.originalBytes)} →{' '}
+                            {formatBytesReadable(broadcastImageMeta.compressedBytes)}
+                          </span>
+                        </span>
+                        <span className="px-2 py-1 rounded-md bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 font-bold">
+                          توفير {broadcastImageMeta.savedPercent}%
+                        </span>
+                        <span className="px-2 py-1 rounded-md bg-white/5 border border-white/10 text-slate-300" dir="ltr">
+                          {broadcastImageMeta.width}×{broadcastImageMeta.height} ·{' '}
+                          {broadcastImageMeta.mimeType === 'image/webp' ? 'WebP' : 'JPEG'}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Live Rich Push Notification Preview */}
+                  {(broadcastTitle.trim() || broadcastBody.trim() || broadcastImageMeta) && (
+                    <div className="p-3.5 rounded-2xl bg-[#070A12] border border-cyan-500/35 space-y-2.5 shadow-lg">
+                      <div className="flex items-start gap-3">
+                        <img
+                          src={cmsConfig.siteLogoUrl || './pwa-192x192.png?v=8'}
+                          alt={cmsConfig.platformName}
+                          className="w-10 h-10 rounded-xl object-contain bg-white/5 p-1 border border-white/10 shrink-0"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[10px] font-bold text-cyan-400">
+                            معاينة الإشعار الدفعي ({cmsConfig.platformName}) · الآن
+                          </div>
+                          <div className="text-xs font-black text-white mt-0.5 truncate">
+                            {broadcastTitle.trim() || 'عنوان الإشعار'}
+                          </div>
+                          <div className="text-[11px] text-slate-300 mt-0.5 leading-relaxed break-words">
+                            {broadcastBody.trim() || 'نص الإشعار سيظهر هنا...'}
+                          </div>
                         </div>
                       </div>
+                      {broadcastImageMeta && (
+                        <div className="rounded-xl overflow-hidden border border-white/15 bg-black/40">
+                          <img
+                            src={broadcastImageMeta.dataUrl}
+                            alt="معاينة صورة الإشعار"
+                            className="w-full max-h-52 object-cover"
+                          />
+                        </div>
+                      )}
                     </div>
                   )}
 
                   <button
                     type="submit"
-                    disabled={sendingBroadcast || !broadcastTitle.trim() || !broadcastBody.trim()}
+                    disabled={
+                      sendingBroadcast ||
+                      compressingBroadcastImage ||
+                      !broadcastTitle.trim() ||
+                      !broadcastBody.trim()
+                    }
                     className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-gradient-to-l from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white text-xs sm:text-sm font-black flex items-center justify-center gap-2 shadow-lg cursor-pointer disabled:opacity-50 btn-solid-white"
                   >
                     <Send className="w-4 h-4" />
@@ -7783,25 +7911,57 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     {broadcastHistory.map((item) => (
                       <div
                         key={item.id}
-                        className="p-3 rounded-xl bg-[#070A12] border border-white/10 flex flex-wrap items-start justify-between gap-2"
+                        className="p-3 rounded-xl bg-[#070A12] border border-white/10 flex flex-wrap items-start justify-between gap-2.5"
                       >
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-xs font-black text-white">{item.titleAr}</span>
-                            <span className="px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 text-[10px] font-bold">
-                              {item.audience === 'ALL'
-                                ? 'جميع المشتركين'
-                                : item.audience === 'USERS'
-                                ? 'الأعضاء'
-                                : item.audience === 'RESELLERS'
-                                ? 'البائعون'
-                                : 'الإدارة'}
-                            </span>
-                            <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-mono font-bold">
-                              {item.recipientsCount} مستلم
-                            </span>
+                        <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                          {item.imageUrl && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setReceiptLightbox({
+                                  src: item.imageUrl!,
+                                  title: item.titleAr,
+                                })
+                              }
+                              className="w-16 h-12 rounded-lg overflow-hidden border border-cyan-500/35 shrink-0 bg-black cursor-pointer group relative"
+                              title="تكبير صورة الإشعار"
+                            >
+                              <img
+                                src={item.imageUrl}
+                                alt={item.titleAr}
+                                loading="lazy"
+                                className="w-full h-full object-cover"
+                              />
+                              <span className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
+                                <ZoomIn className="w-3.5 h-3.5" />
+                              </span>
+                            </button>
+                          )}
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-xs font-black text-white">{item.titleAr}</span>
+                              {item.imageUrl && (
+                                <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 text-[10px] font-bold">
+                                  بصورة 🖼️
+                                </span>
+                              )}
+                              <span className="px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 text-[10px] font-bold">
+                                {item.audience === 'ALL'
+                                  ? 'جميع المشتركين'
+                                  : item.audience === 'USERS'
+                                  ? 'الأعضاء'
+                                  : item.audience === 'RESELLERS'
+                                  ? 'البائعون'
+                                  : 'الإدارة'}
+                              </span>
+                              <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-mono font-bold">
+                                {item.recipientsCount} مستلم
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-300 leading-relaxed break-words">
+                              {item.bodyAr}
+                            </p>
                           </div>
-                          <p className="text-[11px] text-slate-300 leading-relaxed">{item.bodyAr}</p>
                         </div>
                         <div className="text-[10px] font-mono text-slate-500 shrink-0 text-end">
                           <div>{new Date(item.createdAt).toLocaleTimeString('ar-SY')}</div>

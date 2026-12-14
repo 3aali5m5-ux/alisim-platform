@@ -242,6 +242,7 @@ export async function dispatchSystemPushNotification(options: {
   title: string;
   body: string;
   icon?: string;
+  image?: string;
   tag?: string;
   url?: string;
   otpCode?: string;
@@ -249,8 +250,18 @@ export async function dispatchSystemPushNotification(options: {
   if (typeof window === 'undefined' || !isWebPushEnabledLocally()) return;
 
   const otpCode = sanitizeOtpCode(options.otpCode);
-  const icon = options.icon || currentPlatformIconUrl || './pwa-192x192.png';
-  const badge = './notification-badge.png?v=3';
+  const icon = options.icon || currentPlatformIconUrl || './pwa-192x192.png?v=8';
+  const badge = './notification-badge.png?v=8';
+  const rawImage = typeof options.image === 'string' ? options.image.trim() : '';
+  const image =
+    rawImage &&
+    rawImage.length <= 2048 &&
+    (rawImage.startsWith('https://') ||
+      rawImage.startsWith('http://') ||
+      rawImage.startsWith('./') ||
+      rawImage.startsWith('/'))
+      ? rawImage
+      : undefined;
   const tag = options.tag || (otpCode ? `alisim-otp-${otpCode}` : `alisim-${Date.now()}`);
 
   // Strict client-side tag deduplication (3 minutes) so duplicate pushes never fire
@@ -271,6 +282,7 @@ export async function dispatchSystemPushNotification(options: {
         const notifOpts: NotificationOptions & {
           actions?: Array<{ action: string; title: string }>;
           renotify?: boolean;
+          image?: string;
         } = {
           body: options.body,
           icon,
@@ -278,8 +290,11 @@ export async function dispatchSystemPushNotification(options: {
           tag,
           renotify: false,
           requireInteraction: Boolean(otpCode),
-          data: { url: options.url || './', otpCode },
+          data: { url: options.url || './', otpCode, image },
         };
+        if (image) {
+          notifOpts.image = image;
+        }
         if (otpCode) {
           notifOpts.actions = [
             {
@@ -293,8 +308,14 @@ export async function dispatchSystemPushNotification(options: {
           return;
         } catch {
           delete notifOpts.actions;
-          await reg.showNotification(options.title, notifOpts);
-          return;
+          try {
+            await reg.showNotification(options.title, notifOpts);
+            return;
+          } catch {
+            delete notifOpts.image;
+            await reg.showNotification(options.title, notifOpts);
+            return;
+          }
         }
       }
       if (navigator.serviceWorker.controller) {
@@ -304,6 +325,7 @@ export async function dispatchSystemPushNotification(options: {
           body: options.body,
           icon,
           badge,
+          image,
           tag,
           url: options.url || './',
           otpCode,

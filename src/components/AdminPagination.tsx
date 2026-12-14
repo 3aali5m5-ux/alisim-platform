@@ -79,9 +79,9 @@ export const AdminPagination: React.FC<AdminPaginationProps> = ({
   const pages = buildPages();
 
   return (
-    <div className="pt-3 mt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2.5 text-[11px]">
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="text-slate-400 font-mono tabular-nums">
+    <div className="pt-3 mt-2 border-t border-white/10 flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2.5 text-[11px] min-w-0">
+      <div className="flex flex-wrap items-center justify-between sm:justify-start gap-2 sm:gap-3 min-w-0">
+        <div className="text-slate-400 font-mono tabular-nums break-words">
           {labels.showing} <strong className="text-white">{startIdx}</strong>–
           <strong className="text-white">{endIdx}</strong> {labels.of}{' '}
           <strong className="text-cyan-300">{totalItems}</strong> {itemLabel} ({labels.page}{' '}
@@ -89,7 +89,7 @@ export const AdminPagination: React.FC<AdminPaginationProps> = ({
         </div>
 
         {pageSizeOptions && pageSizeOptions.length > 0 && onPageSizeChange && (
-          <div className="flex items-center gap-1.5 text-slate-400">
+          <div className="flex items-center gap-1.5 text-slate-400 shrink-0">
             <span>{labels.perPage}</span>
             <select
               value={pageSize}
@@ -106,12 +106,12 @@ export const AdminPagination: React.FC<AdminPaginationProps> = ({
         )}
       </div>
 
-      <div className="flex items-center gap-1 flex-wrap">
+      <div className="flex items-center justify-center sm:justify-end gap-1 flex-wrap min-w-0">
         <button
           type="button"
           disabled={safePage <= 1}
           onClick={() => onPageChange(safePage - 1)}
-          className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 font-bold flex items-center gap-1 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+          className="px-2 sm:px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 font-bold flex items-center gap-1 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed shrink-0"
         >
           {isRtl ? <ChevronRight className="w-3.5 h-3.5" /> : <ChevronLeft className="w-3.5 h-3.5" />}
           <span>{labels.prev}</span>
@@ -119,7 +119,7 @@ export const AdminPagination: React.FC<AdminPaginationProps> = ({
 
         {pages.map((item) =>
           typeof item === 'string' ? (
-            <span key={item} className="px-1.5 text-slate-500 font-mono">
+            <span key={item} className="px-1 text-slate-500 font-mono">
               ...
             </span>
           ) : (
@@ -127,7 +127,7 @@ export const AdminPagination: React.FC<AdminPaginationProps> = ({
               key={item}
               type="button"
               onClick={() => onPageChange(item)}
-              className={`min-w-[30px] h-[30px] px-2 rounded-lg font-mono font-extrabold transition-colors cursor-pointer ${
+              className={`min-w-[28px] sm:min-w-[30px] h-[28px] sm:h-[30px] px-1.5 sm:px-2 rounded-lg font-mono font-extrabold transition-colors cursor-pointer shrink-0 ${
                 item === safePage
                   ? 'bg-gradient-to-l from-indigo-600 to-cyan-600 text-white shadow-sm'
                   : 'bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300'
@@ -142,7 +142,7 @@ export const AdminPagination: React.FC<AdminPaginationProps> = ({
           type="button"
           disabled={safePage >= totalPages}
           onClick={() => onPageChange(safePage + 1)}
-          className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 font-bold flex items-center gap-1 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+          className="px-2 sm:px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 font-bold flex items-center gap-1 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed shrink-0"
         >
           <span>{labels.next}</span>
           {isRtl ? <ChevronLeft className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}

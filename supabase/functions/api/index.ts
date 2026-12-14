@@ -974,6 +974,7 @@ async function loadUserNotifications(supabase: any, userId: string, userRole?: s
       category: String(b.category || "announcement"),
       titleAr: String(b.titleAr || ""),
       bodyAr: String(b.bodyAr || ""),
+      imageUrl: typeof b.imageUrl === "string" && b.imageUrl.trim() ? b.imageUrl.trim() : undefined,
       createdAt: Number(b.createdAt || Date.now()),
       isRead: readSet.has(String(b.id)),
     }));
@@ -1062,7 +1063,7 @@ async function ensureEdgeVapidKeys(supabase: any): Promise<{ publicKey: string; 
 async function sendEdgeWebPushToUser(
   supabase: any,
   userId: string,
-  payload: { title: string; body: string; tag?: string; otpCode?: string; url?: string }
+  payload: { title: string; body: string; tag?: string; otpCode?: string; url?: string; image?: string }
 ): Promise<number> {
   if (!userId || userId === "guest") return 0;
   const keys = await ensureEdgeVapidKeys(supabase);
@@ -1081,7 +1082,8 @@ async function sendEdgeWebPushToUser(
     tag: payload.tag || `alisim-push-${Date.now()}`,
     otpCode: payload.otpCode ? String(payload.otpCode).trim().slice(0, 32) : undefined,
     url: payload.url || "./",
-    icon: "./pwa-192x192.png",
+    icon: "./pwa-192x192.png?v=8",
+    image: payload.image ? String(payload.image).trim().slice(0, 2048) : undefined,
   });
 
   const stale = new Set<string>();
@@ -1119,7 +1121,7 @@ async function sendEdgeWebPushToUser(
 async function sendEdgeWebPushToUserIds(
   supabase: any,
   userIds: string[],
-  payload: { title: string; body: string; tag?: string; otpCode?: string; url?: string }
+  payload: { title: string; body: string; tag?: string; otpCode?: string; url?: string; image?: string }
 ): Promise<number> {
   const unique = Array.from(new Set(userIds.filter(Boolean)));
   let total = 0;
@@ -1726,6 +1728,42 @@ Deno.serve(async (req: Request) => {
         });
       }
       return new Response("Not Found", { status: 404, headers: publicAssetCorsHeaders });
+    }
+
+    // Hosted compressed Big-Picture images for Web Push notifications
+    if (method === "GET" && path.startsWith("/api/push/image/")) {
+      const rawId = path.slice("/api/push/image/".length).trim();
+      if (!/^[a-z0-9_-]{8,48}$/.test(rawId)) {
+        return new Response("Bad Request", { status: 400, headers: publicAssetCorsHeaders });
+      }
+      const media = await getKvValue<{ mime?: string; base64?: string } | null>(
+        supabase,
+        `push_media::${rawId}`,
+        null
+      );
+      const allowedMimes = new Set(["image/webp", "image/jpeg", "image/png"]);
+      if (!media || !media.base64 || !media.mime || !allowedMimes.has(media.mime)) {
+        return new Response("Not Found", { status: 404, headers: publicAssetCorsHeaders });
+      }
+      try {
+        const binaryStr = atob(media.base64.replace(/\s+/g, ""));
+        const bytes = new Uint8Array(binaryStr.length);
+        for (let i = 0; i < binaryStr.length; i += 1) bytes[i] = binaryStr.charCodeAt(i);
+        if (bytes.length === 0 || bytes.length > 420 * 1024) {
+          return new Response("Not Found", { status: 404, headers: publicAssetCorsHeaders });
+        }
+        return new Response(bytes, {
+          status: 200,
+          headers: {
+            ...publicAssetCorsHeaders,
+            "Content-Type": media.mime,
+            "Cache-Control": "public, max-age=604800, immutable",
+            "X-Content-Type-Options": "nosniff",
+          },
+        });
+      } catch {
+        return new Response("Not Found", { status: 404, headers: publicAssetCorsHeaders });
+      }
     }
 
     if (method === "GET" && path === "/api/brand-icon.png") {
@@ -4510,6 +4548,39 @@ Deno.serve(async (req: Request) => {
       if (titleAr.length < 2 || bodyAr.length < 2) {
         return jsonResponse({ error: "يرجى إدخال عنوان ونص واضحين للإشعار الدفعي." }, 400);
       }
+      let resolvedImageUrl: string | undefined;
+      const rawImageDataUrl = typeof body?.imageDataUrl === "string" ? body.imageDataUrl.trim() : "";
+      const rawImageUrl = typeof body?.imageUrl === "string" ? body.imageUrl.trim() : "";
+      if (rawImageDataUrl) {
+        const imgMatch = /^data:(image\/(?:webp|jpeg|jpg|png));base64,([A-Za-z0-9+/=\s]+)$/i.exec(rawImageDataUrl);
+        if (!imgMatch) {
+          return jsonResponse({ error: "صيغة صورة الإشعار غير مدعومة (يرجى استخدام WebP أو JPG أو PNG)." }, 400);
+        }
+        const mime = imgMatch[1].toLowerCase() === "image/jpg" ? "image/jpeg" : imgMatch[1].toLowerCase();
+        const base64Clean = imgMatch[2].replace(/\s+/g, "");
+        const estimatedBytes = Math.floor((base64Clean.length * 3) / 4);
+        if (estimatedBytes <= 0 || estimatedBytes > 380 * 1024) {
+          return jsonResponse({ error: "حجم الصورة بعد الضغط يتجاوز الحد المسموح (380KB)." }, 400);
+        }
+        const mediaId = `pm_${Date.now().toString(36)}_${randomHex(4)}`;
+        await setKvValue(supabase, `push_media::${mediaId}`, {
+          mime,
+          base64: base64Clean,
+          createdAt: Date.now(),
+        });
+        const idx = await getKvValue<string[]>(supabase, "push_media_index", []);
+        const nextIdx = [mediaId, ...(Array.isArray(idx) ? idx.filter((x) => x !== mediaId) : [])];
+        if (nextIdx.length > 25) {
+          const staleIds = nextIdx.slice(25);
+          await Promise.all(staleIds.map((oldId) => setKvValue(supabase, `push_media::${oldId}`, null).catch(() => {})));
+        }
+        await setKvValue(supabase, "push_media_index", nextIdx.slice(0, 25));
+        const supabaseBase = (Deno.env.get("SUPABASE_URL") || "https://kfraikkxjixyybvlzuce.supabase.co").replace(/\/+$/, "");
+        resolvedImageUrl = `${supabaseBase}/functions/v1/api/push/image/${mediaId}`;
+      } else if (rawImageUrl && rawImageUrl.startsWith("https://") && isSafeExternalHttpsUrlEdge(rawImageUrl)) {
+        resolvedImageUrl = rawImageUrl;
+      }
+
       const [existing, usersRes, walletsRes] = await Promise.all([
         loadGlobalBroadcasts(supabase),
         supabase.from("auth_users").select("id,role"),
@@ -4533,6 +4604,7 @@ Deno.serve(async (req: Request) => {
         id: `bcast-${Date.now().toString(36)}-${randomHex(3)}`,
         titleAr,
         bodyAr,
+        imageUrl: resolvedImageUrl,
         category,
         audience,
         recipientsCount,
@@ -4544,6 +4616,7 @@ Deno.serve(async (req: Request) => {
         await sendEdgeWebPushToUserIds(supabase, targetUserIds, {
           title: titleAr,
           body: bodyAr,
+          image: resolvedImageUrl,
           tag: `alisim-bcast-${record.id}`,
           url: "./",
         });

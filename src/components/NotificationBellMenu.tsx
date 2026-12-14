@@ -383,6 +383,20 @@ export const NotificationBellMenu: React.FC<NotificationBellMenuProps> = ({
                     <p className="text-[11px] text-slate-300 leading-relaxed mt-0.5 break-words">
                       {translateNotif(notif.bodyAr)}
                     </p>
+                    {notif.imageUrl &&
+                      (notif.imageUrl.startsWith('https://') ||
+                        notif.imageUrl.startsWith('http://') ||
+                        notif.imageUrl.startsWith('/api/push/image/') ||
+                        notif.imageUrl.startsWith('data:image/')) && (
+                        <div className="mt-2 rounded-xl overflow-hidden border border-white/10 bg-black/30">
+                          <img
+                            src={notif.imageUrl}
+                            alt={translateNotif(notif.titleAr)}
+                            loading="lazy"
+                            className="w-full max-h-36 object-cover"
+                          />
+                        </div>
+                      )}
                     <div className="text-[10px] font-mono text-slate-500 mt-1">
                       {new Date(notif.createdAt).toLocaleTimeString(locale, {
                         hour: '2-digit',

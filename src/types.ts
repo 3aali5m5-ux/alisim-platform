@@ -250,6 +250,7 @@ export interface BroadcastNotificationRecord {
   id: string;
   titleAr: string;
   bodyAr: string;
+  imageUrl?: string;
   category: 'announcement' | 'system' | 'wallet' | 'order';
   audience: 'ALL' | 'USERS' | 'RESELLERS' | 'STAFF';
   recipientsCount: number;
@@ -441,6 +442,7 @@ export interface PlatformNotification {
   category: 'otp' | 'wallet' | 'support' | 'order' | 'announcement' | 'system';
   titleAr: string;
   bodyAr: string;
+  imageUrl?: string;
   createdAt: number;
   isRead: boolean;
 }

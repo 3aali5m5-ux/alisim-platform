@@ -1,4 +1,4 @@
-const CACHE_NAME = 'alisms-pwa-v13';
+const CACHE_NAME = 'alisms-pwa-v14';
 const DYNAMIC_BRAND_CACHE = 'alisms-dynamic-brand-v3';
 const ASSETS_TO_CACHE = [
   './',
@@ -91,7 +91,7 @@ self.addEventListener('fetch', (event) => {
   );
 });
 
-let customPlatformIcon = './pwa-192x192.png?v=6';
+let customPlatformIcon = './pwa-192x192.png?v=8';
 const recentShownTags = new Map();
 
 function shouldSkipDuplicateTag(tag) {
@@ -115,10 +115,20 @@ function sanitizeOtpCode(raw) {
   return clean;
 }
 
+function sanitizeNotificationImageUrl(raw) {
+  const clean = String(raw || '').trim();
+  if (!clean || clean.length > 2048) return '';
+  if (clean.startsWith('https://') || clean.startsWith('http://') || clean.startsWith('./') || clean.startsWith('/')) {
+    return clean;
+  }
+  return '';
+}
+
 function buildNotificationOptions(payload) {
   const otpCode = sanitizeOtpCode(payload.otpCode);
-  const icon = payload.icon || customPlatformIcon || './pwa-192x192.png';
-  const badge = payload.badge || './notification-badge.png?v=3';
+  const icon = payload.icon || customPlatformIcon || './pwa-192x192.png?v=8';
+  const badge = payload.badge || './notification-badge.png?v=8';
+  const image = sanitizeNotificationImageUrl(payload.image || payload.imageUrl);
   const tag = String(payload.tag || (otpCode ? `alisim-otp-${otpCode}` : `alisim-${Date.now()}`));
   const opts = {
     body: String(payload.body || ''),
@@ -131,8 +141,12 @@ function buildNotificationOptions(payload) {
     data: {
       url: String(payload.url || './'),
       otpCode: otpCode || undefined,
+      image: image || undefined,
     },
   };
+  if (image) {
+    opts.image = image;
+  }
   if (otpCode) {
     opts.actions = [
       {
@@ -155,7 +169,13 @@ async function showDeduplicatedNotification(title, payload) {
     // Fallback without actions on browsers that reject actions property
     const fallbackOpts = { ...opts };
     delete fallbackOpts.actions;
-    await self.registration.showNotification(title, fallbackOpts);
+    try {
+      await self.registration.showNotification(title, fallbackOpts);
+    } catch {
+      // Secondary fallback without image on legacy browsers
+      delete fallbackOpts.image;
+      await self.registration.showNotification(title, fallbackOpts);
+    }
   }
 }
 
@@ -165,7 +185,8 @@ self.addEventListener('push', (event) => {
     title: 'alisim',
     body: 'لديك إشعار جديد',
     icon: customPlatformIcon,
-    badge: './notification-badge.png?v=3',
+    badge: './notification-badge.png?v=8',
+    image: '',
     tag: '',
     url: './',
     otpCode: '',
@@ -257,6 +278,7 @@ self.addEventListener('message', (event) => {
         body: data.body,
         icon: data.icon,
         badge: data.badge,
+        image: data.image || data.imageUrl,
         tag: data.tag,
         url: data.url,
         otpCode: data.otpCode,
