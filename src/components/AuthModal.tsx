@@ -562,9 +562,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         <div className="px-5 py-4 bg-[#070A12] border-b border-white/10 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <img
-              src={platformLogoUrl || './pwa-192x192.png'}
+              src={platformLogoUrl || './pwa-192x192.png?v=8'}
               alt={platformName || 'alisim'}
-              className="w-10 h-10 object-contain drop-shadow-[0_3px_8px_rgba(34,211,238,0.3)] shrink-0"
+              className="w-10 h-10 rounded-[24%] object-cover border border-white/15 shadow-[0_6px_16px_-6px_rgba(7,17,36,0.65)] shrink-0"
             />
             <div>
               <h2 className="text-sm sm:text-base font-black text-white">

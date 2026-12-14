@@ -5412,7 +5412,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            onUpdateCmsConfig({ ...cmsConfig, siteLogoUrl: './pwa-192x192.png' });
+                            onUpdateCmsConfig({ ...cmsConfig, siteLogoUrl: './pwa-192x192.png?v=8' });
                             showSavedFeedback('تم استعادة شعار alisim ثلاثي الأبعاد الافتراضي.');
                           }}
                           className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer"

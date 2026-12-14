@@ -71,6 +71,7 @@ import { HeroSlider } from './components/HeroSlider';
 import { SiteFooter } from './components/SiteFooter';
 import { NotificationBellMenu } from './components/NotificationBellMenu';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { AppSplashScreen } from './components/AppSplashScreen';
 import { getAllCodesForOrder, syncServerClockFromTimestamp } from './components/LiveOtpPanel';
 
 function mergeSmsOrderWithHistory(
@@ -202,6 +203,7 @@ export default function App() {
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [authUser, setAuthUser] = useState<ManagedUserAccount | null>(null);
   const [authBootChecked, setAuthBootChecked] = useState<boolean>(false);
+  const [showLaunchSplash, setShowLaunchSplash] = useState<boolean>(true);
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
   const [authModalMode, setAuthModalMode] = useState<'login' | 'register' | 'forgot'>('login');
 
@@ -376,7 +378,7 @@ export default function App() {
   // Sync Admin-controlled Site Name, App Name & Favicon (keep static ./manifest.webmanifest intact for native PWA installability)
   useEffect(() => {
     const siteName = (cmsConfig.platformName || 'alisim').trim();
-    const rawConfiguredLogo = (cmsConfig.siteLogoUrl || './pwa-192x192.png').trim() || './pwa-192x192.png';
+    const rawConfiguredLogo = (cmsConfig.siteLogoUrl || './pwa-192x192.png?v=8').trim() || './pwa-192x192.png?v=8';
     const rawLogo = rawConfiguredLogo.startsWith('/pwa-')
       ? `.${rawConfiguredLogo}`
       : rawConfiguredLogo;
@@ -385,17 +387,23 @@ export default function App() {
 
     // Sync browser favicons, Apple touch icons, and notification service icons dynamically
     setPlatformNotificationIcon(rawLogo);
-    document
-      .querySelectorAll<HTMLLinkElement>('link[rel="icon"], link[rel="shortcut icon"]')
-      .forEach((linkEl) => {
-        linkEl.href = rawLogo;
-      });
-    if (!rawLogo.startsWith('data:')) {
+    const isDefaultBuiltInLogo =
+      !rawLogo.startsWith('data:image/') &&
+      !rawLogo.startsWith('https://') &&
+      !rawLogo.startsWith('http://');
+    if (!isDefaultBuiltInLogo) {
       document
-        .querySelectorAll<HTMLLinkElement>('link[rel="apple-touch-icon"]')
+        .querySelectorAll<HTMLLinkElement>('link[rel="icon"], link[rel="shortcut icon"]')
         .forEach((linkEl) => {
           linkEl.href = rawLogo;
         });
+      if (!rawLogo.startsWith('data:')) {
+        document
+          .querySelectorAll<HTMLLinkElement>('link[rel="apple-touch-icon"]')
+          .forEach((linkEl) => {
+            linkEl.href = rawLogo;
+          });
+      }
     }
 
     const setMetaTag = (attr: 'name' | 'property', key: string, value: string) => {
@@ -492,15 +500,15 @@ export default function App() {
         if (!isCustomLogo && siteName === 'alisim' && shortName === 'alisim') {
           const ch = new MessageChannel();
           worker.postMessage({ type: 'CLEAR_BRAND_MANIFEST' }, [ch.port2]);
-          if (manifestEl) manifestEl.href = './manifest.webmanifest?v=6';
+          if (manifestEl) manifestEl.href = './manifest.webmanifest?v=8';
           appleIcons.forEach((el) => {
-            el.href = './apple-touch-icon.png?v=6';
+            el.href = './apple-touch-icon.png?v=8';
           });
           return;
         }
 
         // Compute deterministic short version hash for cache busting
-        const sig = `${siteName}|${shortName}|#0A2458|${rawLogo.length}|${rawLogo.slice(0, 96)}|${rawLogo.slice(-48)}`;
+        const sig = `${siteName}|${shortName}|#09172E|${rawLogo.length}|${rawLogo.slice(0, 96)}|${rawLogo.slice(-48)}`;
         let h = 2166136261;
         for (let i = 0; i < sig.length; i += 1) {
           h ^= sig.charCodeAt(i);
@@ -527,11 +535,11 @@ export default function App() {
           if (!loadedImg || cancelled) return;
           [icon192Buffer, iconMaskable192Buffer, icon512Buffer, iconMaskableBuffer, iconAppleBuffer] =
             await Promise.all([
-              renderExactPngBuffer(loadedImg, 192, 0, '#0A2458'),
-              renderExactPngBuffer(loadedImg, 192, 0.1, '#0A2458'),
-              renderExactPngBuffer(loadedImg, 512, 0, '#0A2458'),
-              renderExactPngBuffer(loadedImg, 512, 0.1, '#0A2458'),
-              renderExactPngBuffer(loadedImg, 180, 0.05, '#0A2458'),
+              renderExactPngBuffer(loadedImg, 192, 0, '#09172E'),
+              renderExactPngBuffer(loadedImg, 192, 0.1, '#09172E'),
+              renderExactPngBuffer(loadedImg, 512, 0, '#09172E'),
+              renderExactPngBuffer(loadedImg, 512, 0.1, '#09172E'),
+              renderExactPngBuffer(loadedImg, 180, 0.05, '#09172E'),
             ]);
           if (!icon192Buffer || !icon512Buffer || cancelled) return;
         }
@@ -544,8 +552,8 @@ export default function App() {
           name: `${siteName} — منصة الأرقام الافتراضية وشرائح eSIM`,
           short_name: shortName || 'alisim',
           description: `منصة ${siteName} الاحترافية لشرائح البيانات الإلكترونية eSIM وأرقام التفعيل الفورية SMS مع شحن سريع عبر شام كاش وباينانس وسيرياتيل كاش.`,
-          theme_color: '#0A2458',
-          background_color: '#0A2458',
+          theme_color: '#09172E',
+          background_color: '#071225',
           display: 'standalone',
           orientation: 'portrait',
           dir: 'rtl',
@@ -637,6 +645,12 @@ export default function App() {
       document.documentElement.classList.add('light-theme');
     } else {
       document.documentElement.classList.remove('light-theme');
+    }
+    const themeColorMeta = document.querySelector<HTMLMetaElement>(
+      'meta[name="theme-color"]:not([media])'
+    );
+    if (themeColorMeta) {
+      themeColorMeta.content = themeMode === 'light' ? '#F4F7FB' : '#09172E';
     }
   }, [themeMode]);
 
@@ -2666,12 +2680,22 @@ export default function App() {
   const hasWhatsappLink = Boolean(cmsConfig.supportWhatsapp && cmsConfig.supportWhatsapp.trim());
   const translatedAnnouncement = useAutoTranslate(cmsConfig.announcementText, lang);
   const translatedMaintenanceMessage = useAutoTranslate(cmsConfig.maintenanceMessage, lang);
-  const rawResolvedLogo = (cmsConfig.siteLogoUrl || './pwa-192x192.png').trim() || './pwa-192x192.png';
+  const rawResolvedLogo = (cmsConfig.siteLogoUrl || './pwa-192x192.png?v=8').trim() || './pwa-192x192.png?v=8';
   const resolvedLogoUrl = rawResolvedLogo.startsWith('/pwa-') ? `.${rawResolvedLogo}` : rawResolvedLogo;
   const resolvedAppShortName = (cmsConfig.appShortName || cmsConfig.platformName || 'alisim').trim();
 
   return (
     <div className="app-shell-bg min-h-screen flex flex-col bg-[#06080E] text-slate-100 pb-20 lg:pb-10">
+      {/* Motion-Graphics Brand Launch Splash Screen */}
+      {showLaunchSplash && (
+        <AppSplashScreen
+          lang={lang}
+          themeMode={themeMode}
+          brandName={cmsConfig.platformName || 'alisim'}
+          isAppReady={authBootChecked || countries.length > 0}
+          onFinish={() => setShowLaunchSplash(false)}
+        />
+      )}
       {/* Directional Announcement Bar (AR: left→right, TR/EN: right→left) */}
       {cmsConfig.announcementEnabled && cmsConfig.announcementText && (
         <div
