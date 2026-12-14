@@ -39,6 +39,9 @@ export const AppSplashScreen: React.FC<AppSplashScreenProps> = ({
   isAppReady = true,
   onFinish,
 }) => {
+  const [hasNativeBootSplash] = useState<boolean>(
+    () => typeof document !== 'undefined' && Boolean(document.getElementById('alisim-boot-splash'))
+  );
   const [phase, setPhase] = useState<'active' | 'exiting' | 'done'>('active');
   const [minElapsed, setMinElapsed] = useState(false);
   const [maxElapsed, setMaxElapsed] = useState(false);
@@ -52,14 +55,42 @@ export const AppSplashScreen: React.FC<AppSplashScreenProps> = ({
     setPhase((prev) => (prev === 'active' ? 'exiting' : prev));
   }, []);
 
-  // Respect prefers-reduced-motion with a crisp, brief reveal
+  // Sync live CMS brand name & language into the existing pre-React boot splash if present
+  useEffect(() => {
+    if (!hasNativeBootSplash) return;
+    const brandEl = document.getElementById('alisim-boot-brand');
+    const tagEl = document.getElementById('alisim-boot-tagline');
+    const p1El = document.getElementById('alisim-boot-p1');
+    const p2El = document.getElementById('alisim-boot-p2');
+    if (brandEl && !isDefaultAlisim) {
+      brandEl.textContent = cleanName;
+    }
+    if (tagEl) tagEl.textContent = copy.tagline;
+    if (p1El) p1El.textContent = copy.pillars[0];
+    if (p2El) p2El.textContent = copy.pillars[1];
+  }, [hasNativeBootSplash, cleanName, isDefaultAlisim, copy]);
+
+  // Measure timing smoothly from page boot start (so animation never stalls or restarts)
   useEffect(() => {
     const reduced =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
-    const minTimer = window.setTimeout(() => setMinElapsed(true), reduced ? 650 : 1850);
-    const maxTimer = window.setTimeout(() => setMaxElapsed(true), reduced ? 900 : 2650);
+    const bootStart =
+      typeof window !== 'undefined' &&
+      typeof (window as unknown as { __ALISIM_BOOT_START?: number }).__ALISIM_BOOT_START === 'number'
+        ? (window as unknown as { __ALISIM_BOOT_START: number }).__ALISIM_BOOT_START
+        : Date.now();
+    const alreadyElapsed = Math.max(0, Date.now() - bootStart);
+
+    const minTargetMs = reduced ? 550 : 1650;
+    const maxTargetMs = reduced ? 1200 : 6500;
+
+    const remainingMin = Math.max(0, minTargetMs - alreadyElapsed);
+    const remainingMax = Math.max(400, maxTargetMs - alreadyElapsed);
+
+    const minTimer = window.setTimeout(() => setMinElapsed(true), remainingMin);
+    const maxTimer = window.setTimeout(() => setMaxElapsed(true), remainingMax);
 
     return () => {
       window.clearTimeout(minTimer);
@@ -67,7 +98,7 @@ export const AppSplashScreen: React.FC<AppSplashScreenProps> = ({
     };
   }, []);
 
-  // Begin exit smoothly once minimum choreography completes AND app data is ready (or max cap reached)
+  // Begin exit smoothly ONLY once minimum choreography completes AND app data is loaded (or max cap reached)
   useEffect(() => {
     if (phase !== 'active') return;
     if ((minElapsed && isAppReady) || maxElapsed) {
@@ -75,29 +106,52 @@ export const AppSplashScreen: React.FC<AppSplashScreenProps> = ({
     }
   }, [phase, minElapsed, isAppReady, maxElapsed, triggerExit]);
 
-  // Complete unmount after exit transition settles
+  // Animate & remove native boot splash (or React fallback) on exit
   useEffect(() => {
     if (phase !== 'exiting') return;
+    const nativeEl = hasNativeBootSplash ? document.getElementById('alisim-boot-splash') : null;
+    if (nativeEl) {
+      nativeEl.classList.add('alisim-boot-splash--exiting');
+    }
     const doneTimer = window.setTimeout(() => {
+      if (nativeEl && nativeEl.parentNode) {
+        nativeEl.parentNode.removeChild(nativeEl);
+      }
+      const bootCss = document.getElementById('alisim-boot-splash-css');
+      if (bootCss && bootCss.parentNode) {
+        bootCss.parentNode.removeChild(bootCss);
+      }
       setPhase('done');
       onFinish?.();
-    }, 460);
+    }, 480);
     return () => window.clearTimeout(doneTimer);
-  }, [phase, onFinish]);
+  }, [phase, hasNativeBootSplash, onFinish]);
 
-  // Allow instant skip via Escape key
+  // Allow user to dismiss once app is ready via tap or Escape
   useEffect(() => {
-    if (phase !== 'active') return;
+    if (phase !== 'active' || !isAppReady) return;
+    const nativeEl = hasNativeBootSplash ? document.getElementById('alisim-boot-splash') : null;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ') {
         triggerExit();
       }
     };
+    const onNativeClick = () => triggerExit();
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [phase, triggerExit]);
+    if (nativeEl) {
+      nativeEl.style.cursor = 'pointer';
+      nativeEl.addEventListener('click', onNativeClick);
+    }
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      if (nativeEl) {
+        nativeEl.removeEventListener('click', onNativeClick);
+      }
+    };
+  }, [phase, isAppReady, hasNativeBootSplash, triggerExit]);
 
-  if (phase === 'done') return null;
+  // When the millisecond-0 HTML boot splash is already active on screen, let it handle visuals seamlessly
+  if (hasNativeBootSplash || phase === 'done') return null;
 
   return (
     <div

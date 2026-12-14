@@ -2692,7 +2692,11 @@ export default function App() {
           lang={lang}
           themeMode={themeMode}
           brandName={cmsConfig.platformName || 'alisim'}
-          isAppReady={authBootChecked || countries.length > 0}
+          isAppReady={
+            authBootChecked &&
+            !loadingBootstrap &&
+            (!loadingSmsCatalog || smsServices.length > 0 || countries.length > 0)
+          }
           onFinish={() => setShowLaunchSplash(false)}
         />
       )}
