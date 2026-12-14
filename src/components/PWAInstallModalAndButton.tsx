@@ -113,12 +113,12 @@ export const PWAInstallModalAndButton: React.FC<PWAInstallModalAndButtonProps> =
     <>
       <button
         onClick={handleInstallClick}
-        className="flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-l from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white w-9 h-9 md:w-auto md:px-3 text-xs font-extrabold transition-all whitespace-nowrap shrink-0 cursor-pointer shadow-sm btn-solid-white"
+        className="flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-l from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white w-9 h-9 md:w-auto md:px-3 lg:w-9 lg:px-0 2xl:w-auto 2xl:px-3 text-xs font-extrabold transition-all whitespace-nowrap shrink-0 cursor-pointer shadow-sm btn-solid-white"
         title={c.btnTitle}
         aria-label={c.btnLabel}
       >
         <Download className="w-4 h-4 shrink-0" />
-        <span className="hidden md:inline">{c.btnLabel}</span>
+        <span className="hidden md:inline lg:hidden 2xl:inline">{c.btnLabel}</span>
       </button>
 
       {showGuideModal && (

@@ -2316,9 +2316,9 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       )}
 
       <div className="cyber-glass rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 min-w-0">
           <div
-            className={`w-10 h-10 rounded-xl text-white flex items-center justify-center ${
+            className={`w-10 h-10 rounded-xl text-white flex items-center justify-center shrink-0 ${
               isSuperAdmin
                 ? 'bg-gradient-to-br from-indigo-600 to-cyan-500'
                 : 'bg-gradient-to-br from-emerald-600 to-teal-500'
@@ -2326,13 +2326,13 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
           >
             {isSuperAdmin ? <Shield className="w-5 h-5" /> : <ShieldCheck className="w-5 h-5" />}
           </div>
-          <div>
+          <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <h2 className="text-sm sm:text-base font-black text-white">
                 {isSuperAdmin ? 'مركز الإدارة والتحكم الشامل' : 'لوحة المشرف (صلاحيات محدودة)'}
               </h2>
               <span
-                className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold ${
+                className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold shrink-0 ${
                   isSuperAdmin
                     ? 'bg-amber-500/20 text-amber-300 border border-amber-400/30'
                     : 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30'
@@ -2350,22 +2350,22 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
         </div>
 
         {isSuperAdmin && (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => setShowSqlHubModal(true)}
-              className="px-3 py-2 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-cyan-400/40 text-cyan-300 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+              className="px-3 py-2 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-cyan-400/40 text-cyan-300 text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Database className="w-3.5 h-3.5" />
+              <Database className="w-3.5 h-3.5 shrink-0" />
               <span>مركز SQL Migration</span>
             </button>
 
             <button
               type="button"
               onClick={() => setIsPinLocked(true)}
-              className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Lock className="w-3.5 h-3.5 text-amber-400" />
+              <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
               <span>قفل</span>
             </button>
           </div>
@@ -2407,7 +2407,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        <aside className="lg:col-span-3 cyber-glass rounded-2xl p-2 flex lg:flex-col gap-1.5 overflow-x-auto lg:sticky lg:top-20">
+        <aside className="lg:col-span-3 min-w-0 cyber-glass rounded-2xl p-2 flex lg:flex-col gap-1.5 overflow-x-auto lg:overflow-x-hidden lg:max-h-[calc(100vh-5.5rem)] lg:overflow-y-auto lg:sticky lg:top-20 z-10">
           {navSections.map((sec) => {
             const Icon = sec.icon;
             const isActive = activeSection === sec.id;
@@ -2416,19 +2416,19 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                 key={sec.id}
                 type="button"
                 onClick={() => setActiveSection(sec.id)}
-                className={`flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-xs font-extrabold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-xs font-extrabold transition-all whitespace-nowrap shrink-0 lg:w-full cursor-pointer ${
                   isActive
-                    ? 'bg-gradient-to-l from-indigo-600 to-cyan-600 text-white'
+                    ? 'bg-gradient-to-l from-indigo-600 to-cyan-600 text-white btn-solid-white'
                     : 'text-slate-400 hover:text-white hover:bg-white/5'
                 }`}
               >
-                <span className="flex items-center gap-2">
+                <span className="flex items-center gap-2 min-w-0">
                   <Icon className="w-4 h-4 shrink-0" />
-                  <span>{sec.label}</span>
+                  <span className="truncate">{sec.label}</span>
                 </span>
                 {sec.badge !== undefined && (
                   <span
-                    className={`px-1.5 py-0.5 rounded-md font-mono text-[10px] ${
+                    className={`px-1.5 py-0.5 rounded-md font-mono text-[10px] shrink-0 ${
                       isActive ? 'bg-black/25 text-white' : 'bg-white/10 text-cyan-300'
                     }`}
                   >
@@ -2440,11 +2440,11 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
           })}
         </aside>
 
-        <div className="lg:col-span-9 space-y-4">
+        <div className="lg:col-span-9 min-w-0 space-y-4">
           {/* 1. ANALYTICS */}
           {activeSection === 'analytics' && (
             <div className="space-y-4">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
                 <div className="cyber-glass rounded-2xl p-4">
                   <div className="text-[11px] text-slate-400">رصيد مزود الأرقام (API)</div>
                   <div className="text-xl font-black font-mono text-cyan-300 mt-1">
@@ -2611,7 +2611,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
               {/* Conversations Inbox + Live Reply Panel */}
               <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
-                <div className="md:col-span-4 cyber-glass rounded-2xl p-3 space-y-2 max-h-[480px] overflow-y-auto">
+                <div className="md:col-span-4 min-w-0 cyber-glass rounded-2xl p-3 space-y-2 max-h-[480px] overflow-y-auto">
                   <div className="text-xs font-black text-white px-1 pb-1 border-b border-white/10">
                     محادثات الزبائن ({supportThreads.length})
                   </div>
@@ -2660,15 +2660,15 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   )}
                 </div>
 
-                <div className="md:col-span-8 cyber-glass rounded-2xl overflow-hidden flex flex-col h-[480px]">
+                <div className="md:col-span-8 min-w-0 cyber-glass rounded-2xl overflow-hidden flex flex-col h-[480px]">
                   {!selectedThread ? (
                     <div className="flex-1 flex items-center justify-center text-xs text-slate-400 p-6 text-center">
                       اختر محادثة من القائمة للرد على العميل بالصوت أو الصور أو النص مباشرة.
                     </div>
                   ) : (
                     <>
-                      <div className="px-4 py-3 bg-[#070A12] border-b border-white/10 flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="px-4 py-3 bg-[#070A12] border-b border-white/10 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
                           <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white font-black text-xs flex items-center justify-center shrink-0">
                             {selectedThread.userName.charAt(0)}
                           </div>
@@ -2682,11 +2682,11 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 shrink-0">
                           <button
                             type="button"
                             onClick={() => handleToggleThreadStatus(selectedThread)}
-                            className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-bold text-cyan-300 cursor-pointer"
+                            className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-bold text-cyan-300 whitespace-nowrap cursor-pointer"
                           >
                             {selectedThread.status === 'OPEN' ? 'إغلاق التذكرة' : 'إعادة فتح'}
                           </button>
@@ -2694,7 +2694,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                             <button
                               type="button"
                               onClick={() => handleDeleteThread(selectedThread.id)}
-                              className="p-1.5 rounded-lg bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 cursor-pointer"
+                              className="p-1.5 rounded-lg bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 shrink-0 cursor-pointer"
                               title="حذف المحادثة"
                             >
                               <Trash2 className="w-4 h-4" />
@@ -2770,19 +2770,19 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                           e.preventDefault();
                           if (replyText.trim()) sendAdminReply({ type: 'text', text: replyText.trim() });
                         }}
-                        className="p-2.5 bg-[#070A12] border-t border-white/10 flex items-center gap-1.5"
+                        className="p-2.5 bg-[#070A12] border-t border-white/10 flex items-center gap-1.5 min-w-0"
                       >
                         <button
                           type="button"
                           onClick={() => setShowAdminEmoji((v) => !v)}
-                          className="w-8 h-8 rounded-lg bg-white/5 text-amber-400 flex items-center justify-center cursor-pointer"
+                          className="w-8 h-8 rounded-lg bg-white/5 text-amber-400 flex items-center justify-center shrink-0 cursor-pointer"
                         >
                           <Smile className="w-4 h-4" />
                         </button>
                         <button
                           type="button"
                           onClick={() => adminImageInputRef.current?.click()}
-                          className="w-8 h-8 rounded-lg bg-white/5 text-cyan-400 flex items-center justify-center cursor-pointer"
+                          className="w-8 h-8 rounded-lg bg-white/5 text-cyan-400 flex items-center justify-center shrink-0 cursor-pointer"
                         >
                           <ImageIcon className="w-4 h-4" />
                         </button>
@@ -2796,7 +2796,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                         <button
                           type="button"
                           onClick={adminRecording ? stopAdminRecording : startAdminRecording}
-                          className={`w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer ${
+                          className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 cursor-pointer ${
                             adminRecording ? 'bg-rose-600 text-white' : 'bg-white/5 text-emerald-400'
                           }`}
                         >
@@ -2804,7 +2804,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                         </button>
 
                         {adminRecording ? (
-                          <div className="flex-1 px-3 py-1.5 rounded-lg bg-rose-500/15 text-rose-300 text-xs font-mono font-bold">
+                          <div className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-rose-500/15 text-rose-300 text-xs font-mono font-bold truncate">
                             تسجيل رد صوتي... 00:{String(adminRecordSec).padStart(2, '0')}
                           </div>
                         ) : (
@@ -2813,16 +2813,16 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                             value={replyText}
                             onChange={(e) => setReplyText(e.target.value)}
                             placeholder="اكتب رد الإدارة للعميل..."
-                            className="flex-1 px-3 py-1.5 text-xs rounded-xl bg-[#0B0F1A] border border-white/10 text-white"
+                            className="flex-1 min-w-0 px-3 py-1.5 text-xs rounded-xl bg-[#0B0F1A] border border-white/10 text-white"
                           />
                         )}
 
                         <button
                           type="submit"
                           disabled={sendingReply || adminRecording || !replyText.trim()}
-                          className="px-3.5 h-9 rounded-xl bg-gradient-to-l from-indigo-600 to-cyan-600 text-white text-xs font-extrabold flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                          className="px-3.5 h-9 rounded-xl bg-gradient-to-l from-indigo-600 to-cyan-600 text-white text-xs font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 btn-solid-white"
                         >
-                          <Send className="w-3.5 h-3.5" />
+                          <Send className="w-3.5 h-3.5 shrink-0" />
                           <span>إرسال</span>
                         </button>
                       </form>
@@ -2837,32 +2837,32 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
           {activeSection === 'users' && isSuperAdmin && (
             <div className="space-y-4">
               <div className="cyber-glass rounded-2xl p-4 space-y-3 border border-emerald-500/25">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-sm font-black text-white flex items-center gap-2">
-                    <UserPlus className="w-4 h-4 text-emerald-400" />
+                    <UserPlus className="w-4 h-4 text-emerald-400 shrink-0" />
                     <span>إضافة مشرف جديد (Moderator) أو مستخدم</span>
                   </h3>
-                  <span className="text-[10px] text-emerald-300 bg-emerald-500/15 px-2 py-0.5 rounded-md font-bold">
+                  <span className="text-[10px] text-emerald-300 bg-emerald-500/15 px-2 py-0.5 rounded-md font-bold shrink-0">
                     يمكنك إضافة عدد غير محدود من المشرفين
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-400">
                   المشرف يملك صلاحية الرد على الدعم الفني، متابعة الطلبات، ومراجعة إشعارات الشحن اليدوي فقط — دون الوصول لمفاتيح API أو التسعير أو إعدادات الموقع.
                 </p>
-                <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-2.5">
                   <input
                     type="text"
                     value={newUserName}
                     onChange={(e) => setNewUserName(e.target.value)}
                     placeholder="الاسم الكامل"
-                    className="px-3 py-2 text-xs rounded-xl bg-[#070A12] border border-white/10 text-white"
+                    className="w-full min-w-0 px-3 py-2 text-xs rounded-xl bg-[#070A12] border border-white/10 text-white"
                   />
                   <input
                     type="email"
                     value={newUserContact}
                     onChange={(e) => setNewUserContact(e.target.value)}
                     placeholder="البريد الإلكتروني للدخول"
-                    className="px-3 py-2 text-xs font-mono rounded-xl bg-[#070A12] border border-white/10 text-white"
+                    className="w-full min-w-0 px-3 py-2 text-xs font-mono rounded-xl bg-[#070A12] border border-white/10 text-white"
                     dir="ltr"
                   />
                   <input
@@ -2870,13 +2870,13 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     value={newUserPassword}
                     onChange={(e) => setNewUserPassword(e.target.value)}
                     placeholder="كلمة المرور (6+ محارف)"
-                    className="px-3 py-2 text-xs rounded-xl bg-[#070A12] border border-white/10 text-white"
+                    className="w-full min-w-0 px-3 py-2 text-xs rounded-xl bg-[#070A12] border border-white/10 text-white"
                     dir="ltr"
                   />
                   <select
                     value={newUserRole}
                     onChange={(e) => setNewUserRole(e.target.value as UserRole)}
-                    className="px-3 py-2 text-xs rounded-xl bg-[#070A12] border border-white/10 text-white"
+                    className="w-full min-w-0 px-3 py-2 text-xs rounded-xl bg-[#070A12] border border-white/10 text-white"
                   >
                     <option value="MODERATOR">مشرف (MODERATOR)</option>
                     <option value="RESELLER">بائع معتمد (RESELLER)</option>
@@ -2886,9 +2886,9 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     type="button"
                     disabled={creatingStaff}
                     onClick={handleAddUser}
-                    className="px-4 py-2 rounded-xl bg-gradient-to-l from-emerald-600 to-cyan-600 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 btn-solid-white"
+                    className="sm:col-span-2 xl:col-span-1 px-4 py-2 rounded-xl bg-gradient-to-l from-emerald-600 to-cyan-600 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50 btn-solid-white"
                   >
-                    <Plus className="w-4 h-4" />
+                    <Plus className="w-4 h-4 shrink-0" />
                     <span>{creatingStaff ? 'جاري الإنشاء...' : 'إضافة الحساب'}</span>
                   </button>
                 </div>
@@ -3049,17 +3049,17 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                             </div>
                           </div>
 
-                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 pt-2 border-t border-white/10">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-12 gap-2 pt-2 border-t border-white/10">
                             {isLockedSuperAdmin ? (
-                              <div className="sm:col-span-3 px-2.5 py-2 text-[11px] font-bold rounded-lg bg-amber-500/10 border border-amber-400/30 text-amber-300 flex items-center gap-1.5">
+                              <div className="xl:col-span-3 min-w-0 px-2.5 py-2 text-[11px] font-bold rounded-lg bg-amber-500/10 border border-amber-400/30 text-amber-300 flex items-center gap-1.5">
                                 <Lock className="w-3.5 h-3.5 shrink-0" />
-                                <span>مدير عام (غير قابل للتغيير)</span>
+                                <span className="truncate">مدير عام (غير قابل للتغيير)</span>
                               </div>
                             ) : (
                               <select
                                 value={u.role}
                                 onChange={(e) => handleUpdateUserRole(u, e.target.value as UserRole)}
-                                className="sm:col-span-3 px-2.5 py-2 text-xs rounded-lg bg-[#0B0F1A] border border-white/10 text-white"
+                                className="xl:col-span-3 min-w-0 w-full px-2.5 py-2 text-xs rounded-lg bg-[#0B0F1A] border border-white/10 text-white"
                               >
                                 <option value="USER">عضو (USER)</option>
                                 <option value="RESELLER">بائع معتمد (RESELLER)</option>
@@ -3074,7 +3074,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                                 setWalletAdjAmount((prev) => ({ ...prev, [u.id]: e.target.value }))
                               }
                               placeholder="المبلغ ($)"
-                              className="sm:col-span-3 px-2.5 py-2 text-xs font-mono rounded-lg bg-[#0B0F1A] border border-white/10 text-white"
+                              className="xl:col-span-3 min-w-0 w-full px-2.5 py-2 text-xs font-mono rounded-lg bg-[#0B0F1A] border border-white/10 text-white"
                             />
 
                             <input
@@ -3084,10 +3084,10 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                                 setWalletAdjReason((prev) => ({ ...prev, [u.id]: e.target.value }))
                               }
                               placeholder="السبب (تعويض / تسوية)"
-                              className="sm:col-span-3 px-2.5 py-2 text-xs rounded-lg bg-[#0B0F1A] border border-white/10 text-white"
+                              className="xl:col-span-3 min-w-0 w-full px-2.5 py-2 text-xs rounded-lg bg-[#0B0F1A] border border-white/10 text-white"
                             />
 
-                            <div className="sm:col-span-3 grid grid-cols-2 gap-1.5">
+                            <div className="xl:col-span-3 grid grid-cols-2 gap-1.5">
                               <button
                                 type="button"
                                 onClick={() => {
@@ -3102,7 +3102,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                                     showSavedFeedback(`تمت إضافة $${amt.toFixed(2)} إلى ${u.nameAr}`);
                                   }
                                 }}
-                                className="py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                                className="py-2 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold whitespace-nowrap cursor-pointer btn-solid-white"
                               >
                                 + إضافة
                               </button>
@@ -3120,7 +3120,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                                     showSavedFeedback(`تم خصم $${amt.toFixed(2)} من ${u.nameAr}`);
                                   }
                                 }}
-                                className="py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
+                                className="py-2 px-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold whitespace-nowrap cursor-pointer btn-solid-white"
                               >
                                 - خصم
                               </button>
@@ -3145,16 +3145,16 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
           {/* 4. COMPREHENSIVE ORDERS CONTROL (Max 10 + Show More) */}
           {activeSection === 'orders' && (
             <div className="cyber-glass rounded-2xl p-4 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div className="flex items-center gap-2 p-1 rounded-xl bg-[#070A12] border border-white/10">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-[#070A12] border border-white/10">
                   <button
                     type="button"
                     onClick={() => {
                       setAdminOrderType('SMS');
                       setOrdersPage(1);
                     }}
-                    className={`px-4 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer ${
-                      adminOrderType === 'SMS' ? 'bg-indigo-600 text-white' : 'text-slate-400'
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-extrabold whitespace-nowrap cursor-pointer ${
+                      adminOrderType === 'SMS' ? 'bg-indigo-600 text-white btn-solid-white' : 'text-slate-400'
                     }`}
                   >
                     طلبات أرقام SMS ({activeSmsOrders.length})
@@ -3165,8 +3165,8 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                       setAdminOrderType('ESIM');
                       setOrdersPage(1);
                     }}
-                    className={`px-4 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer ${
-                      adminOrderType === 'ESIM' ? 'bg-indigo-600 text-white' : 'text-slate-400'
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-extrabold whitespace-nowrap cursor-pointer ${
+                      adminOrderType === 'ESIM' ? 'bg-indigo-600 text-white btn-solid-white' : 'text-slate-400'
                     }`}
                   >
                     طلبات شرائح eSIM ({activeESimOrders.length})
@@ -3430,7 +3430,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
               <div className="cyber-glass rounded-2xl p-4 space-y-3">
                 <h3 className="text-sm font-black text-white">تخصيص سعر أو إخفاء تطبيق / دولة</h3>
-                <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-2.5">
                   <select
                     value={ovrTargetType}
                     onChange={(e) => {
@@ -3438,7 +3438,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                       setOvrTargetType(t);
                       setOvrTargetCode(t === 'service' ? 'wa' : '16');
                     }}
-                    className="px-3 py-2 text-xs rounded-xl bg-[#070A12] border border-white/10 text-white"
+                    className="w-full min-w-0 px-3 py-2 text-xs rounded-xl bg-[#070A12] border border-white/10 text-white"
                   >
                     <option value="service">تطبيق / خدمة</option>
                     <option value="country">دولة</option>
@@ -3447,7 +3447,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   <select
                     value={ovrTargetCode}
                     onChange={(e) => setOvrTargetCode(e.target.value)}
-                    className="px-3 py-2 text-xs rounded-xl bg-[#070A12] border border-white/10 text-white"
+                    className="w-full min-w-0 px-3 py-2 text-xs rounded-xl bg-[#070A12] border border-white/10 text-white"
                   >
                     {ovrTargetType === 'service'
                       ? services.map((s) => (
@@ -3467,7 +3467,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     value={ovrCustomMarkup}
                     onChange={(e) => setOvrCustomMarkup(e.target.value)}
                     placeholder="نسبة ربح % (اختياري)"
-                    className="px-3 py-2 text-xs font-mono rounded-xl bg-[#070A12] border border-white/10 text-white"
+                    className="w-full min-w-0 px-3 py-2 text-xs font-mono rounded-xl bg-[#070A12] border border-white/10 text-white"
                   />
                   <input
                     type="number"
@@ -3475,12 +3475,12 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     value={ovrFixedUsd}
                     onChange={(e) => setOvrFixedUsd(e.target.value)}
                     placeholder="سعر ثابت $ (اختياري)"
-                    className="px-3 py-2 text-xs font-mono rounded-xl bg-[#070A12] border border-white/10 text-white"
+                    className="w-full min-w-0 px-3 py-2 text-xs font-mono rounded-xl bg-[#070A12] border border-white/10 text-white"
                   />
                   <button
                     type="button"
                     onClick={handleAddPricingOverride}
-                    className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-extrabold cursor-pointer"
+                    className="sm:col-span-2 xl:col-span-1 px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-extrabold whitespace-nowrap cursor-pointer btn-solid-white"
                   >
                     + حفظ التخصيص
                   </button>
@@ -3747,20 +3747,20 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   <div className="p-3.5 rounded-xl bg-[#070A12] border border-white/10 space-y-3">
                     <div className="text-xs font-extrabold text-cyan-300">+ إضافة طريقة شحن جديدة</div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5">
                       <input
                         type="text"
                         value={newGwName}
                         onChange={(e) => setNewGwName(e.target.value)}
                         placeholder="اسم طريقة الشحن *"
-                        className="px-3 py-2 text-xs rounded-xl bg-[#0B0F1A] border border-white/10 text-white"
+                        className="w-full min-w-0 px-3 py-2 text-xs rounded-xl bg-[#0B0F1A] border border-white/10 text-white"
                       />
                       <input
                         type="text"
                         value={newGwAddress}
                         onChange={(e) => setNewGwAddress(e.target.value)}
                         placeholder="عنوان المحفظة / IBAN / الرقم *"
-                        className="px-3 py-2 text-xs font-mono rounded-xl bg-[#0B0F1A] border border-white/10 text-white"
+                        className="w-full min-w-0 px-3 py-2 text-xs font-mono rounded-xl bg-[#0B0F1A] border border-white/10 text-white"
                         dir="ltr"
                       />
                       <input
@@ -3768,13 +3768,13 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                         value={newGwHolder}
                         onChange={(e) => setNewGwHolder(e.target.value)}
                         placeholder="اسم المستفيد"
-                        className="px-3 py-2 text-xs rounded-xl bg-[#0B0F1A] border border-white/10 text-white"
+                        className="w-full min-w-0 px-3 py-2 text-xs rounded-xl bg-[#0B0F1A] border border-white/10 text-white"
                       />
-                      <div className="grid grid-cols-2 gap-1.5">
+                      <div className="grid grid-cols-2 gap-1.5 min-w-0">
                         <select
                           value={newGwCurrency}
                           onChange={(e) => setNewGwCurrency(e.target.value as SupportedCurrency)}
-                          className="px-2 py-2 text-xs rounded-xl bg-[#0B0F1A] border border-white/10 text-white"
+                          className="w-full min-w-0 px-2 py-2 text-xs rounded-xl bg-[#0B0F1A] border border-white/10 text-white"
                         >
                           <option value="USD">USD</option>
                           <option value="USDT">USDT</option>
@@ -3786,20 +3786,20 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                           value={newGwMin}
                           onChange={(e) => setNewGwMin(e.target.value)}
                           placeholder="الحد الأدنى"
-                          className="px-2 py-2 text-xs font-mono rounded-xl bg-[#0B0F1A] border border-white/10 text-white"
+                          className="w-full min-w-0 px-2 py-2 text-xs font-mono rounded-xl bg-[#0B0F1A] border border-white/10 text-white"
                         />
                       </div>
                     </div>
 
                     {/* Icon Upload + QR Image Upload */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <div className="p-2.5 rounded-xl bg-[#0B0F1A] border border-white/10 space-y-2">
-                        <div className="flex items-center justify-between">
+                      <div className="p-2.5 rounded-xl bg-[#0B0F1A] border border-white/10 space-y-2 min-w-0">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="text-[11px] font-bold text-slate-300 flex items-center gap-1.5">
-                            <ImageIcon className="w-3.5 h-3.5 text-cyan-400" />
+                            <ImageIcon className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
                             <span>أيقونة طريقة الشحن (اختياري)</span>
                           </span>
-                          <label className="px-2.5 py-1 rounded-lg bg-indigo-600/30 hover:bg-indigo-600/50 text-cyan-300 text-[10px] font-bold cursor-pointer">
+                          <label className="px-2.5 py-1 rounded-lg bg-indigo-600/30 hover:bg-indigo-600/50 text-cyan-300 text-[10px] font-bold whitespace-nowrap shrink-0 cursor-pointer">
                             رفع أيقونة
                             <input
                               type="file"
@@ -3812,7 +3812,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                             />
                           </label>
                         </div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
                           {newGwIconUrl && (
                             <img
                               src={newGwIconUrl}
@@ -3825,19 +3825,19 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                             value={newGwIconUrl}
                             onChange={(e) => setNewGwIconUrl(e.target.value)}
                             placeholder="أو الصق رابط أيقونة https://..."
-                            className="flex-1 px-2.5 py-1.5 text-[11px] font-mono rounded-lg bg-[#070A12] border border-white/10 text-white"
+                            className="flex-1 min-w-0 px-2.5 py-1.5 text-[11px] font-mono rounded-lg bg-[#070A12] border border-white/10 text-white"
                             dir="ltr"
                           />
                         </div>
                       </div>
 
-                      <div className="p-2.5 rounded-xl bg-[#0B0F1A] border border-white/10 space-y-2">
-                        <div className="flex items-center justify-between">
+                      <div className="p-2.5 rounded-xl bg-[#0B0F1A] border border-white/10 space-y-2 min-w-0">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="text-[11px] font-bold text-slate-300 flex items-center gap-1.5">
-                            <QrCode className="w-3.5 h-3.5 text-emerald-400" />
+                            <QrCode className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                             <span>صورة رمز QR للدفع (تعرض للزبون)</span>
                           </span>
-                          <label className="px-2.5 py-1 rounded-lg bg-emerald-600/30 hover:bg-emerald-600/50 text-emerald-300 text-[10px] font-bold cursor-pointer">
+                          <label className="px-2.5 py-1 rounded-lg bg-emerald-600/30 hover:bg-emerald-600/50 text-emerald-300 text-[10px] font-bold whitespace-nowrap shrink-0 cursor-pointer">
                             رفع صورة QR
                             <input
                               type="file"
@@ -3854,7 +3854,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                             />
                           </label>
                         </div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
                           {newGwQrImageUrl && (
                             <img
                               src={newGwQrImageUrl}
@@ -3867,7 +3867,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                             value={newGwQrImageUrl}
                             onChange={(e) => setNewGwQrImageUrl(e.target.value)}
                             placeholder="أو الصق رابط صورة QR https://..."
-                            className="flex-1 px-2.5 py-1.5 text-[11px] font-mono rounded-lg bg-[#070A12] border border-white/10 text-white"
+                            className="flex-1 min-w-0 px-2.5 py-1.5 text-[11px] font-mono rounded-lg bg-[#070A12] border border-white/10 text-white"
                             dir="ltr"
                           />
                         </div>
@@ -3925,31 +3925,31 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                       <div className="text-[11px] font-extrabold text-cyan-300">
                         خانات مطلوبة من العميل (مثل: اسم المحوّل، رقم الهاتف، تاريخ التحويل)
                       </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-center">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-12 gap-2 items-center">
                         <input
                           type="text"
                           value={draftFieldLabel}
                           onChange={(e) => setDraftFieldLabel(e.target.value)}
                           placeholder="اسم الخانة (مثال: اسم المرسل)"
-                          className="sm:col-span-4 px-2.5 py-1.5 text-xs rounded-lg bg-[#070A12] border border-white/10 text-white"
+                          className="xl:col-span-3 w-full min-w-0 px-2.5 py-1.5 text-xs rounded-lg bg-[#070A12] border border-white/10 text-white"
                         />
                         <input
                           type="text"
                           value={draftFieldPlaceholder}
                           onChange={(e) => setDraftFieldPlaceholder(e.target.value)}
                           placeholder="نص توضيحي (اختياري)"
-                          className="sm:col-span-3 px-2.5 py-1.5 text-xs rounded-lg bg-[#070A12] border border-white/10 text-white"
+                          className="xl:col-span-3 w-full min-w-0 px-2.5 py-1.5 text-xs rounded-lg bg-[#070A12] border border-white/10 text-white"
                         />
                         <select
                           value={draftFieldType}
                           onChange={(e) => setDraftFieldType(e.target.value as 'text' | 'number' | 'tel')}
-                          className="sm:col-span-2 px-2 py-1.5 text-xs rounded-lg bg-[#070A12] border border-white/10 text-white"
+                          className="xl:col-span-2 w-full min-w-0 px-2 py-1.5 text-xs rounded-lg bg-[#070A12] border border-white/10 text-white"
                         >
                           <option value="text">نص</option>
                           <option value="tel">هاتف</option>
                           <option value="number">رقم</option>
                         </select>
-                        <label className="sm:col-span-1 flex items-center gap-1 text-[11px] text-slate-300 cursor-pointer">
+                        <label className="xl:col-span-2 flex items-center gap-1.5 px-1 text-[11px] text-slate-300 whitespace-nowrap cursor-pointer">
                           <input
                             type="checkbox"
                             checked={draftFieldRequired}
@@ -3960,7 +3960,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                         <button
                           type="button"
                           onClick={handleAddDraftField}
-                          className="sm:col-span-2 py-1.5 px-2.5 rounded-lg bg-indigo-600 text-white text-xs font-bold cursor-pointer btn-solid-white"
+                          className="sm:col-span-2 xl:col-span-2 py-1.5 px-2.5 rounded-lg bg-indigo-600 text-white text-xs font-bold whitespace-nowrap cursor-pointer btn-solid-white"
                         >
                           + إضافة خانة
                         </button>
@@ -4010,8 +4010,8 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                           key={gw.id}
                           className="p-3.5 rounded-xl bg-[#070A12] border border-white/10 space-y-2.5"
                         >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="flex flex-wrap items-center justify-between gap-2.5">
+                            <div className="flex items-center gap-2.5 min-w-0 flex-1">
                               {gw.iconUrl ? (
                                 <img
                                   src={gw.iconUrl}
@@ -4027,7 +4027,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                                 <div className="text-xs font-extrabold text-white truncate">
                                   {gw.nameAr}
                                 </div>
-                                <div className="text-[10px] font-mono text-slate-400">
+                                <div className="text-[10px] font-mono text-slate-400 break-words">
                                   {gw.currency} · أقل شحن: {Number(gw.minTopUpAmount || 1).toLocaleString('en-US')}
                                   {gw.accountHolder?.trim() ? ` · المستفيد: ${gw.accountHolder.trim()}` : ''} ·{' '}
                                   {gwFields.length} خانات مخصصة ·{' '}
@@ -4036,7 +4036,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                               </div>
                             </div>
 
-                            <div className="flex flex-wrap items-center gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                               {(() => {
                                 const hasInstant =
                                   gw.showInstantBadge ??
@@ -4058,14 +4058,14 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                                           )
                                         )
                                       }
-                                      className={`px-2 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1 cursor-pointer border transition-colors ${
+                                      className={`px-2 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1 whitespace-nowrap cursor-pointer border transition-colors ${
                                         hasInstant
                                           ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-300'
                                           : 'bg-white/5 border-white/10 text-slate-400 hover:text-white'
                                       }`}
                                       title="تفعيل أو إخفاء شارة تلقائي فوري"
                                     >
-                                      <Zap className="w-3 h-3" />
+                                      <Zap className="w-3 h-3 shrink-0" />
                                       <span>تلقائي فوري {hasInstant ? '✓' : ''}</span>
                                     </button>
                                     <button
@@ -4079,14 +4079,14 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                                           )
                                         )
                                       }
-                                      className={`px-2 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1 cursor-pointer border transition-colors ${
+                                      className={`px-2 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1 whitespace-nowrap cursor-pointer border transition-colors ${
                                         hasVerify
                                           ? 'bg-amber-500/20 border-amber-400/45 text-amber-300'
                                           : 'bg-white/5 border-white/10 text-slate-400 hover:text-white'
                                       }`}
                                       title="تفعيل أو إخفاء شارة يحتاج تحقق"
                                     >
-                                      <ShieldCheck className="w-3 h-3" />
+                                      <ShieldCheck className="w-3 h-3 shrink-0" />
                                       <span>يحتاج تحقق {hasVerify ? '✓' : ''}</span>
                                     </button>
                                   </>
@@ -4095,7 +4095,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setExpandedGwId(isExpanded ? null : gw.id)}
-                                className="px-2.5 py-1 rounded-lg bg-indigo-500/20 text-cyan-300 text-[11px] font-bold cursor-pointer"
+                                className="px-2.5 py-1 rounded-lg bg-indigo-500/20 text-cyan-300 text-[11px] font-bold whitespace-nowrap cursor-pointer"
                               >
                                 {isExpanded ? 'إخفاء التعديل' : 'تخصيص (أيقونة / QR / خانات)'}
                               </button>
@@ -4108,7 +4108,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                                     )
                                   )
                                 }
-                                className={`px-2.5 py-1 rounded-lg text-[10px] font-bold cursor-pointer ${
+                                className={`px-2.5 py-1 rounded-lg text-[10px] font-bold whitespace-nowrap cursor-pointer ${
                                   gw.isEnabled
                                     ? 'bg-emerald-500/20 text-emerald-300'
                                     : 'bg-rose-500/20 text-rose-300'
@@ -4123,7 +4123,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                                     paymentGateways.filter((g) => g.id !== gw.id)
                                   )
                                 }
-                                className="p-1.5 rounded-lg bg-rose-500/15 text-rose-400 cursor-pointer"
+                                className="p-1.5 rounded-lg bg-rose-500/15 text-rose-400 shrink-0 cursor-pointer"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
@@ -4131,7 +4131,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                           </div>
 
                           {/* Core Editable Gateway Fields: Name, Beneficiary Name, Min Top-Up Amount */}
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5">
                             <div>
                               <label className="text-[10px] text-slate-400 block mb-1">
                                 اسم طريقة الدفع
@@ -5352,8 +5352,8 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   </div>
 
                   {/* Site & App Logo Uploader / Preview */}
-                  <div className="p-3.5 rounded-xl bg-[#070A12] border border-white/10 flex flex-col sm:flex-row sm:items-center gap-4">
-                    <div className="flex items-center gap-3 shrink-0">
+                  <div className="p-3.5 rounded-xl bg-[#070A12] border border-white/10 flex flex-col xl:flex-row xl:items-center gap-4">
+                    <div className="flex items-center gap-3 min-w-0 xl:max-w-[42%]">
                       <img
                         src={
                           (cmsConfig.siteLogoUrl || './pwa-192x192.png').startsWith('/pwa-')
@@ -5361,18 +5361,18 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                             : cmsConfig.siteLogoUrl || './pwa-192x192.png'
                         }
                         alt={cmsConfig.platformName || 'Logo'}
-                        className="w-16 h-16 object-contain drop-shadow-[0_4px_12px_rgba(34,211,238,0.28)]"
+                        className="w-16 h-16 object-contain drop-shadow-[0_4px_12px_rgba(34,211,238,0.28)] shrink-0"
                       />
-                      <div className="space-y-1">
+                      <div className="space-y-1 min-w-0">
                         <div className="text-xs font-extrabold text-white">شعار الموقع والتطبيق والإشعارات</div>
-                        <div className="text-[10px] text-slate-400">
+                        <div className="text-[10px] text-slate-400 leading-relaxed">
                           يُحدَّث تلقائياً في ملف التطبيق الديناميكي (Manifest) وأيقونة الإشعارات والمتصفح معاً.
                           (ملاحظة: التطبيقات المثبّتة مسبقاً على الهاتف تُحدّث أيقونتها عند مزامنة النظام أو إعادة التثبيت)
                         </div>
                       </div>
                     </div>
 
-                    <div className="flex-1 space-y-2">
+                    <div className="flex-1 min-w-0 space-y-2">
                       <input
                         ref={logoFileInputRef}
                         type="file"
@@ -5435,7 +5435,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
                     <div>
                       <label className="text-[11px] text-slate-400 block mb-1">اسم الموقع (Platform Name)</label>
                       <input
@@ -5558,34 +5558,34 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     باقات eSIM المخصصة ({customESimPlans.length}) ومخزون LPA ({lpaInventory.length})
                   </span>
                 </h3>
-                <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2">
                   <input
                     type="text"
                     value={newPlanCountryAr}
                     onChange={(e) => setNewPlanCountryAr(e.target.value)}
                     placeholder="الدولة"
-                    className="px-2.5 py-2 text-xs rounded-lg bg-[#070A12] border border-white/10 text-white"
+                    className="w-full min-w-0 px-2.5 py-2 text-xs rounded-lg bg-[#070A12] border border-white/10 text-white"
                   />
                   <input
                     type="text"
                     value={newPlanIso2}
                     onChange={(e) => setNewPlanIso2(e.target.value)}
                     placeholder="ISO2"
-                    className="px-2.5 py-2 text-xs font-mono rounded-lg bg-[#070A12] border border-white/10 text-white"
+                    className="w-full min-w-0 px-2.5 py-2 text-xs font-mono rounded-lg bg-[#070A12] border border-white/10 text-white"
                   />
                   <input
                     type="number"
                     value={newPlanDataGb}
                     onChange={(e) => setNewPlanDataGb(e.target.value)}
                     placeholder="GB"
-                    className="px-2.5 py-2 text-xs font-mono rounded-lg bg-[#070A12] border border-white/10 text-white"
+                    className="w-full min-w-0 px-2.5 py-2 text-xs font-mono rounded-lg bg-[#070A12] border border-white/10 text-white"
                   />
                   <input
                     type="number"
                     value={newPlanValidity}
                     onChange={(e) => setNewPlanValidity(e.target.value)}
                     placeholder="الأيام"
-                    className="px-2.5 py-2 text-xs font-mono rounded-lg bg-[#070A12] border border-white/10 text-white"
+                    className="w-full min-w-0 px-2.5 py-2 text-xs font-mono rounded-lg bg-[#070A12] border border-white/10 text-white"
                   />
                   <input
                     type="number"
@@ -5593,57 +5593,57 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     value={newPlanBaseUsd}
                     onChange={(e) => setNewPlanBaseUsd(e.target.value)}
                     placeholder="التكلفة $"
-                    className="px-2.5 py-2 text-xs font-mono rounded-lg bg-[#070A12] border border-white/10 text-white"
+                    className="w-full min-w-0 px-2.5 py-2 text-xs font-mono rounded-lg bg-[#070A12] border border-white/10 text-white"
                   />
                   <button
                     type="button"
                     onClick={handleAddCustomPlan}
-                    className="px-3 py-2 rounded-lg bg-indigo-600 text-white text-xs font-extrabold cursor-pointer"
+                    className="px-3 py-2 rounded-lg bg-indigo-600 text-white text-xs font-extrabold whitespace-nowrap cursor-pointer btn-solid-white"
                   >
                     + نشر باقة
                   </button>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-6 gap-2 pt-2 border-t border-white/10">
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2 pt-2 border-t border-white/10">
                   <input
                     type="text"
                     value={newLpaCountryAr}
                     onChange={(e) => setNewLpaCountryAr(e.target.value)}
                     placeholder="دولة الـ LPA"
-                    className="px-2.5 py-2 text-xs rounded-lg bg-[#070A12] border border-white/10 text-white"
+                    className="w-full min-w-0 px-2.5 py-2 text-xs rounded-lg bg-[#070A12] border border-white/10 text-white"
                   />
                   <input
                     type="text"
                     value={newLpaIso2}
                     onChange={(e) => setNewLpaIso2(e.target.value)}
                     placeholder="ISO2"
-                    className="px-2.5 py-2 text-xs font-mono rounded-lg bg-[#070A12] border border-white/10 text-white"
+                    className="w-full min-w-0 px-2.5 py-2 text-xs font-mono rounded-lg bg-[#070A12] border border-white/10 text-white"
                   />
                   <input
                     type="text"
                     value={newLpaDataLabel}
                     onChange={(e) => setNewLpaDataLabel(e.target.value)}
                     placeholder="السعة (10GB)"
-                    className="px-2.5 py-2 text-xs rounded-lg bg-[#070A12] border border-white/10 text-white"
+                    className="w-full min-w-0 px-2.5 py-2 text-xs rounded-lg bg-[#070A12] border border-white/10 text-white"
                   />
                   <input
                     type="text"
                     value={newLpaSmdp}
                     onChange={(e) => setNewLpaSmdp(e.target.value)}
                     placeholder="SM-DP+"
-                    className="px-2.5 py-2 text-xs font-mono rounded-lg bg-[#070A12] border border-white/10 text-white"
+                    className="w-full min-w-0 px-2.5 py-2 text-xs font-mono rounded-lg bg-[#070A12] border border-white/10 text-white"
                   />
                   <input
                     type="text"
                     value={newLpaCode}
                     onChange={(e) => setNewLpaCode(e.target.value)}
                     placeholder="Activation Code"
-                    className="px-2.5 py-2 text-xs font-mono rounded-lg bg-[#070A12] border border-white/10 text-white"
+                    className="w-full min-w-0 px-2.5 py-2 text-xs font-mono rounded-lg bg-[#070A12] border border-white/10 text-white"
                   />
                   <button
                     type="button"
                     onClick={handleAddLpaItem}
-                    className="px-3 py-2 rounded-lg bg-cyan-600 text-white text-xs font-extrabold cursor-pointer"
+                    className="px-3 py-2 rounded-lg bg-cyan-600 text-white text-xs font-extrabold whitespace-nowrap cursor-pointer btn-solid-white"
                   >
                     + إضافة LPA
                   </button>
@@ -5655,14 +5655,14 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
           {/* 8. API KEYS & SUPABASE (Server-Side Secrets Only — Zero Client Exposure) */}
           {activeSection === 'api_cloud' && isSuperAdmin && (
             <div className="space-y-4">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="cyber-glass rounded-2xl p-4 space-y-3 border border-cyan-500/20">
-                  <div className="flex items-center justify-between gap-2">
+              <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+                <div className="cyber-glass rounded-2xl p-4 space-y-3 border border-cyan-500/20 min-w-0">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-sm font-black text-white flex items-center gap-2">
-                      <Lock className="w-4 h-4 text-cyan-400" />
+                      <Lock className="w-4 h-4 text-cyan-400 shrink-0" />
                       <span>حالة الربط البرمجي على الخادم (Server Secrets)</span>
                     </h3>
-                    <span className="px-2 py-0.5 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-[10px] font-bold text-emerald-300">
+                    <span className="px-2 py-0.5 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-[10px] font-bold text-emerald-300 whitespace-nowrap shrink-0">
                       مفاتيح محمية في الخادم فقط
                     </span>
                   </div>
@@ -5742,10 +5742,10 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   </button>
                 </div>
 
-                <div className="cyber-glass rounded-2xl p-4 space-y-3 border border-emerald-500/25">
-                  <div className="flex items-center justify-between gap-2">
+                <div className="cyber-glass rounded-2xl p-4 space-y-3 border border-emerald-500/25 min-w-0">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-sm font-black text-white flex items-center gap-2">
-                      <Database className="w-4 h-4 text-emerald-400" />
+                      <Database className="w-4 h-4 text-emerald-400 shrink-0" />
                       <span>قاعدة البيانات السحابية</span>
                     </h3>
                     <span
@@ -5921,7 +5921,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                 )}
 
                 {payTestResults && (
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5">
                     {(
                       [
                         ['usdt_trc20', 'USDT (TRC20 — TRON)'],
@@ -5961,7 +5961,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
                   <div>
                     <label className="text-[11px] font-bold text-slate-300 block mb-1">
                       Binance API Key {payCredStatus.hasBinanceKey ? `(${payCredStatus.maskedBinanceKey})` : ''}
@@ -6124,7 +6124,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
                   <div>
                     <label className="text-[11px] font-bold text-slate-300 block mb-1">مزود البريد</label>
                     <select
@@ -6180,20 +6180,20 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   >
                     {savingEmailCfg ? 'جاري الحفظ...' : 'حفظ إعدادات البريد'}
                   </button>
-                  <div className="flex items-center gap-1.5 flex-1 min-w-[220px]">
+                  <div className="flex flex-wrap items-center gap-1.5 flex-1 min-w-[220px]">
                     <input
                       type="email"
                       dir="ltr"
                       value={emailTestTarget}
                       onChange={(e) => setEmailTestTarget(e.target.value)}
                       placeholder="بريد لإرسال رسالة تجريبية (اختياري — بريد المدير افتراضياً)"
-                      className="flex-1 px-3 py-2 text-xs font-mono rounded-xl bg-[#070A12] border border-white/10 text-white"
+                      className="flex-1 min-w-[180px] px-3 py-2 text-xs font-mono rounded-xl bg-[#070A12] border border-white/10 text-white"
                     />
                     <button
                       type="button"
                       onClick={handleSendTestBrandedEmail}
                       disabled={testingEmailSend}
-                      className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black cursor-pointer disabled:opacity-50 shrink-0"
+                      className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black whitespace-nowrap cursor-pointer disabled:opacity-50 shrink-0 btn-solid-white"
                     >
                       {testingEmailSend ? 'جاري الإرسال...' : 'إرسال بريد تجريبي'}
                     </button>
@@ -6312,7 +6312,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   </button>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2.5 items-end">
                   <div>
                     <label className="text-[10px] text-slate-400 block mb-1">القيمة ($ USD) *</label>
                     <input
@@ -6584,7 +6584,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                 </div>
 
                 {staffDailySummary.length > 0 && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 pt-1">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5 pt-1">
                     {staffDailySummary.map((st) => (
                       <div
                         key={st.actorId}
@@ -6790,7 +6790,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   </button>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
                   <div>
                     <label className="text-[11px] text-slate-400 block mb-1">خصم الفئة الفضية (%)</label>
                     <input
@@ -6892,7 +6892,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     لا يوجد بائعون معتمدون حالياً. يمكنك قبول طلبات الانضمام أدناه أو ترقية أي حساب من تبويب المستخدمين.
                   </p>
                 ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5">
                     {activeResellers.map((r) => (
                       <div
                         key={r.id}
@@ -7209,14 +7209,14 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                       </span>
                     ))}
                   </div>
-                  <div className="flex items-center gap-2 pt-1">
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
                     <input
                       type="text"
                       value={newAllowedDomain}
                       onChange={(e) => setNewAllowedDomain(e.target.value)}
                       placeholder="أضف نطاقاً موثوقاً (مثال: zoho.com)"
                       dir="ltr"
-                      className="flex-1 px-3 py-2 text-xs font-mono rounded-xl bg-[#070A12] border border-white/10 text-white"
+                      className="flex-1 min-w-[200px] px-3 py-2 text-xs font-mono rounded-xl bg-[#070A12] border border-white/10 text-white"
                     />
                     <button
                       type="button"
@@ -7230,7 +7230,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                           setNewAllowedDomain('');
                         }
                       }}
-                      className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white cursor-pointer"
+                      className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       + إضافة نطاق
                     </button>
@@ -7238,9 +7238,9 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                       type="button"
                       disabled={savingSecurity}
                       onClick={() => handleSaveSecurityPolicy()}
-                      className="px-4 py-2 rounded-xl bg-gradient-to-l from-indigo-600 to-cyan-600 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 btn-solid-white"
+                      className="px-4 py-2 rounded-xl bg-gradient-to-l from-indigo-600 to-cyan-600 text-white text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 btn-solid-white"
                     >
-                      <Save className="w-3.5 h-3.5" />
+                      <Save className="w-3.5 h-3.5 shrink-0" />
                       <span>{savingSecurity ? 'جاري الحفظ...' : 'حفظ سياسة الأمان'}</span>
                     </button>
                   </div>
@@ -7418,7 +7418,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                 </div>
 
                 {/* Target Audience Cards */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div className="grid grid-cols-2 xl:grid-cols-4 gap-2">
                   {[
                     { id: 'ALL' as const, label: 'جميع المشتركين', count: broadcastCounts.ALL },
                     { id: 'USERS' as const, label: 'الأعضاء فقط', count: broadcastCounts.USERS },

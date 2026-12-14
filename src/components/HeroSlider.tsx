@@ -304,7 +304,7 @@ export const HeroSlider: React.FC<HeroSliderProps> = ({
               aria-label={lang === 'tr' ? 'Önceki slayt' : lang === 'en' ? 'Previous slide' : 'الشريحة السابقة'}
               className={`hero-slider-nav-btn absolute ${
                 isRtl ? 'right-2.5 sm:right-3.5' : 'left-2.5 sm:left-3.5'
-              } top-1/2 -translate-y-1/2 z-30 w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-black/45 hover:bg-black/70 border border-white/15 text-white flex items-center justify-center backdrop-blur-md transition-colors cursor-pointer`}
+              } top-1/2 -translate-y-1/2 z-20 w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-black/45 hover:bg-black/70 border border-white/15 text-white flex items-center justify-center backdrop-blur-md transition-colors cursor-pointer`}
             >
               {isRtl ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
             </button>
@@ -314,13 +314,13 @@ export const HeroSlider: React.FC<HeroSliderProps> = ({
               aria-label={lang === 'tr' ? 'Sonraki slayt' : lang === 'en' ? 'Next slide' : 'الشريحة التالية'}
               className={`hero-slider-nav-btn absolute ${
                 isRtl ? 'left-2.5 sm:left-3.5' : 'right-2.5 sm:right-3.5'
-              } top-1/2 -translate-y-1/2 z-30 w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-black/45 hover:bg-black/70 border border-white/15 text-white flex items-center justify-center backdrop-blur-md transition-colors cursor-pointer`}
+              } top-1/2 -translate-y-1/2 z-20 w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-black/45 hover:bg-black/70 border border-white/15 text-white flex items-center justify-center backdrop-blur-md transition-colors cursor-pointer`}
             >
               {isRtl ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
             </button>
 
             {/* Pagination Dots */}
-            <div className="absolute bottom-2.5 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-900/60 backdrop-blur-md border border-white/15">
+            <div className="absolute bottom-2.5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-900/60 backdrop-blur-md border border-white/15">
               {activeSlides.map((s, idx) => (
                 <button
                   key={s.id}

@@ -2697,7 +2697,8 @@ export default function App() {
       <OfflineIndicator lang={lang} />
 
       {/* Structured Top Header — Clean App Bar (No Brand Logo in Header) */}
-      <header className="app-header-bar android-app-bar sticky top-0 z-30 h-14 sm:h-16 bg-[#06080E]/95 backdrop-blur-xl border-b border-white/10 px-2.5 sm:px-6 flex items-center justify-between gap-2 sm:gap-4">
+      <header className="app-header-bar android-app-bar sticky top-0 z-40 h-14 sm:h-16 bg-[#06080E]/95 backdrop-blur-xl border-b border-white/10">
+        <div className="max-w-[1440px] w-full mx-auto h-full px-2.5 sm:px-6 flex items-center justify-between gap-2 xl:gap-4 min-w-0">
         {/* Zone 1: User Profile Menu (or Login) */}
         <div className="flex items-center gap-2 shrink-0">
           <div className="relative shrink-0" ref={profileMenuRef}>
@@ -2741,7 +2742,7 @@ export default function App() {
                   <span className="absolute -bottom-0.5 -left-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-[#06080E]" />
                 </div>
 
-                <div className="hidden sm:block text-start min-w-0 max-w-[160px]">
+                <div className="hidden sm:block lg:hidden xl:block text-start min-w-0 max-w-[125px] 2xl:max-w-[160px]">
                   <div className="text-xs font-extrabold text-white truncate leading-tight flex items-center gap-1">
                     <span className="truncate">{authUser.nameAr}</span>
                     {isReseller && <Award className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
@@ -2969,12 +2970,12 @@ export default function App() {
                   setAuthModalMode('login');
                   setAuthModalOpen(true);
                 }}
-                className="px-2.5 sm:px-3.5 py-2 rounded-xl bg-gradient-to-l from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white text-[11px] sm:text-xs font-extrabold flex items-center gap-1.5 cursor-pointer h-9 btn-solid-white active:scale-95"
+                className="px-2.5 sm:px-3.5 py-2 rounded-xl bg-gradient-to-l from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white text-[11px] sm:text-xs font-extrabold flex items-center gap-1.5 cursor-pointer h-9 whitespace-nowrap shrink-0 btn-solid-white active:scale-95"
               >
                 <LogIn className="w-3.5 h-3.5 shrink-0" />
                 <span>{t(lang, 'login')}</span>
                 {t(lang, 'login_account') && (
-                  <span className="hidden sm:inline">{t(lang, 'login_account')}</span>
+                  <span className="hidden sm:inline lg:hidden xl:inline">{t(lang, 'login_account')}</span>
                 )}
               </button>
 
@@ -2996,7 +2997,7 @@ export default function App() {
         </div>
 
         {/* Zone 2: Desktop Navigation (Admin / Moderator button for Staff; Profile button for Users) */}
-        <nav className="hidden lg:flex items-center gap-1 p-1 rounded-xl bg-[#0A0F1C] border border-white/10">
+        <nav className="hidden lg:flex items-center gap-0.5 xl:gap-1 p-1 rounded-xl bg-[#0A0F1C] border border-white/10 min-w-0">
           {[
             { id: 'sms', label: t(lang, 'nav_sms'), icon: MessageSquare },
             { id: 'esim', label: t(lang, 'nav_esim'), icon: Wifi },
@@ -3010,7 +3011,7 @@ export default function App() {
                 key={navItem.id}
                 type="button"
                 onClick={() => setActiveSection(navItem.id as ActiveSection)}
-                className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-extrabold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`flex items-center gap-1.5 xl:gap-2 px-2.5 xl:px-3.5 py-2 rounded-lg text-xs font-extrabold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                   isActive
                     ? 'bg-indigo-600 text-white btn-solid-white'
                     : 'text-slate-400 hover:text-white hover:bg-white/5'
@@ -3026,7 +3027,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveSection('admin')}
-              className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-extrabold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`flex items-center gap-1.5 xl:gap-2 px-2.5 xl:px-3.5 py-2 rounded-lg text-xs font-extrabold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                 activeSection === 'admin'
                   ? isAdmin
                     ? 'bg-amber-600 text-white btn-solid-white'
@@ -3047,7 +3048,7 @@ export default function App() {
             <button
               type="button"
               onClick={openEditProfileModal}
-              className="flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-extrabold text-slate-400 hover:text-white hover:bg-white/5 transition-all whitespace-nowrap shrink-0 cursor-pointer"
+              className="flex items-center gap-1.5 xl:gap-2 px-2.5 xl:px-3.5 py-2 rounded-lg text-xs font-extrabold text-slate-400 hover:text-white hover:bg-white/5 transition-all whitespace-nowrap shrink-0 cursor-pointer"
             >
               <User className="w-4 h-4 shrink-0" />
               <span>{t(lang, 'nav_profile_full')}</span>
@@ -3056,12 +3057,12 @@ export default function App() {
         </nav>
 
         {/* Zone 3: Language Switcher + Compact Wallet/Currency Capsule + Notification Bell + PWA Install */}
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 xl:gap-2 shrink-0">
           {/* Compact Trilingual Language Switcher (AR / TR / EN) */}
           <button
             type="button"
             onClick={handleCycleLanguage}
-            className="h-9 px-2 sm:px-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-[10px] sm:text-[11px] font-black text-cyan-300 flex items-center gap-1 cursor-pointer active:scale-95"
+            className="h-9 px-2 sm:px-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-[10px] sm:text-[11px] font-black text-cyan-300 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer active:scale-95"
             title={`${t(lang, 'language_label')}: ${LANGUAGE_META[lang].nativeLabel}`}
           >
             <Languages className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
@@ -3069,15 +3070,15 @@ export default function App() {
           </button>
 
           {/* Merged Wallet Balance + Currency Switcher Capsule */}
-          <div className="flex items-center h-9 rounded-xl bg-[#0A0F1C] border border-cyan-400/35 overflow-hidden shadow-xs">
+          <div className="flex items-center h-9 rounded-xl bg-[#0A0F1C] border border-cyan-400/35 overflow-hidden shadow-xs shrink-0">
             <button
               type="button"
               onClick={() => setActiveSection('wallet')}
-              className="h-full px-2 sm:px-2.5 flex items-center gap-1 hover:bg-indigo-500/20 text-[11px] sm:text-xs font-extrabold transition-colors cursor-pointer"
+              className="h-full px-2 sm:px-2.5 flex items-center gap-1 hover:bg-indigo-500/20 text-[11px] sm:text-xs font-extrabold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               title={t(lang, 'wallet_balance')}
             >
               <Wallet className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-              <span className="font-mono tabular-nums text-white whitespace-nowrap">
+              <span className="font-mono tabular-nums text-white whitespace-nowrap max-w-[110px] xl:max-w-[130px] truncate">
                 {formatCurrencyAmount(walletUsd, currency, exchangeRates)}
               </span>
             </button>
@@ -3087,12 +3088,12 @@ export default function App() {
             <button
               type="button"
               onClick={handleCycleCurrency}
-              className={`h-full px-1.5 sm:px-2 flex items-center gap-1 bg-indigo-500/15 hover:bg-cyan-500/25 text-[10px] sm:text-[11px] font-black text-cyan-300 transition-transform cursor-pointer ${
+              className={`h-full px-1.5 sm:px-2 flex items-center gap-1 bg-indigo-500/15 hover:bg-cyan-500/25 text-[10px] sm:text-[11px] font-black text-cyan-300 whitespace-nowrap shrink-0 transition-transform cursor-pointer ${
                 currencyAnimating ? 'scale-95' : ''
               }`}
               title="USD / USDT / SYP / TRY"
             >
-              <Coins className="w-3 h-3 text-cyan-400 hidden sm:block shrink-0" />
+              <Coins className="w-3 h-3 text-cyan-400 hidden xl:block shrink-0" />
               <span className="font-mono">{CURRENCY_BADGE[currency].label}</span>
             </button>
           </div>
@@ -3187,6 +3188,7 @@ export default function App() {
             platformName={resolvedAppShortName}
             platformLogoUrl={resolvedLogoUrl}
           />
+        </div>
         </div>
       </header>
 

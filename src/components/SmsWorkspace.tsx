@@ -307,7 +307,7 @@ export const SmsWorkspace: React.FC<SmsWorkspaceProps> = ({
         {/* 3-Column Equal-Height Desktop Layout (Countries 3 + Services 5 + Live OTP Panel 4) */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 lg:gap-4 lg:items-stretch">
           {/* COLUMN 1: Countries (3 cols on Desktop, fixed equal height with internal vertical scroll) */}
-          <div className="lg:col-span-3 lg:h-[680px] cyber-glass android-card rounded-2xl overflow-hidden flex flex-col">
+          <div className="lg:col-span-3 min-w-0 lg:h-[680px] cyber-glass android-card rounded-2xl overflow-hidden flex flex-col">
             {/* Mobile Compact Country Selector Bar */}
             <div className="lg:hidden p-3 flex items-center justify-between gap-2">
               <button
@@ -473,7 +473,7 @@ export const SmsWorkspace: React.FC<SmsWorkspaceProps> = ({
           </div>
 
           {/* COLUMN 2: Services Catalog (5 cols on Desktop, fixed equal height with internal vertical scroll) */}
-          <div className="lg:col-span-5 lg:h-[680px] cyber-glass android-card rounded-2xl overflow-hidden flex flex-col">
+          <div className="lg:col-span-5 min-w-0 lg:h-[680px] cyber-glass android-card rounded-2xl overflow-hidden flex flex-col">
             <div className="p-3.5 border-b border-white/10 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
@@ -821,7 +821,7 @@ export const SmsWorkspace: React.FC<SmsWorkspaceProps> = ({
           </div>
 
           {/* COLUMN 3: Desktop Live OTP Activation Panel (4 cols on Desktop — Equal Height) */}
-          <aside className="hidden lg:flex lg:col-span-4 lg:h-[680px] cyber-glass rounded-2xl overflow-hidden flex-col">
+          <aside className="hidden lg:flex lg:col-span-4 min-w-0 lg:h-[680px] cyber-glass rounded-2xl overflow-hidden flex-col">
             <LiveOtpPanel
               lang={lang}
               orders={activeSmsOrders}

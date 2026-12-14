@@ -515,7 +515,7 @@ export const ESimWorkspace: React.FC<ESimWorkspaceProps> = ({
     <>
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Main Storefront Column (8 cols) */}
-        <div className="lg:col-span-8 space-y-5">
+        <div className="lg:col-span-8 min-w-0 space-y-5">
           <section className="cyber-glass rounded-2xl p-5 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-white/10">
               <div>
@@ -845,7 +845,7 @@ export const ESimWorkspace: React.FC<ESimWorkspaceProps> = ({
         </div>
 
         {/* Active eSIM Column (4 cols) */}
-        <div className="lg:col-span-4 space-y-4 lg:sticky lg:top-20">
+        <div className="lg:col-span-4 min-w-0 space-y-4 lg:sticky lg:top-20 lg:max-h-[calc(100vh-5.5rem)] lg:overflow-y-auto">
           <section className="cyber-glass rounded-2xl p-5">
             <div className="flex items-center justify-between pb-4 border-b border-white/10">
               <div>
