@@ -279,8 +279,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setInfoMsg(null);
     setGoogleLoading(true);
     try {
-      const isGhPages = window.location.hostname.endsWith('.github.io');
-      const redirectUri = isGhPages
+      const host = window.location.hostname.toLowerCase();
+      const isExpressBackendHost =
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        host === '::1' ||
+        host === '[::1]' ||
+        host.endsWith('.run.app');
+      const redirectUri = !isExpressBackendHost
         ? 'https://kfraikkxjixyybvlzuce.supabase.co/functions/v1/api/auth/google/callback'
         : `${window.location.origin}/api/auth/google/callback`;
 

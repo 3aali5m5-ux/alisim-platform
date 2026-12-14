@@ -415,10 +415,16 @@ export const SupportChatWidget: React.FC<SupportChatWidgetProps> = ({
   // Real-Time WebSocket with auto-reconnect + ping/pong heartbeat + state re-sync
   useEffect(() => {
     if (!authToken || !user) return;
-    // On static hosts (e.g., github.io), WebSocket server is not hosted on the same origin -> use smart fallback polling
-    const isStaticHost =
-      typeof window !== 'undefined' &&
-      /\.github\.io$/i.test(window.location.hostname);
+    // On static hosts (e.g., custom domains like alisim.sbs or github.io), WebSocket server is not hosted on the same origin -> use smart fallback polling
+    const host =
+      typeof window !== 'undefined' ? window.location.hostname.toLowerCase() : '';
+    const isExpressBackendHost =
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host === '[::1]' ||
+      host.endsWith('.run.app');
+    const isStaticHost = Boolean(host) && !isExpressBackendHost;
     if (isStaticHost) {
       setWsConnected(false);
       return;

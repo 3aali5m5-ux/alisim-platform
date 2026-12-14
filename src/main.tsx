@@ -2,18 +2,21 @@ import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
 
-// When hosted on static domains (e.g., GitHub Pages *.github.io), transparently route
-// all relative /api/* requests to our live Supabase Edge Function gateway so both
-// local/Node server and GitHub Pages work identically with zero exposed secrets.
+// When hosted on static domains (e.g., custom domains like alisim.sbs, GitHub Pages,
+// Cloudflare Pages, Netlify, Vercel), transparently route all relative /api/* requests
+// to our live Supabase Edge Function gateway so both local/Node server and static
+// production hosts work identically with zero exposed secrets.
 const SUPABASE_EDGE_API_BASE = 'https://kfraikkxjixyybvlzuce.supabase.co/functions/v1/api';
 
 if (typeof window !== 'undefined') {
-  const host = window.location.hostname;
-  const isStaticPagesHost =
-    host.endsWith('.github.io') ||
-    host.endsWith('.pages.dev') ||
-    host.endsWith('.netlify.app') ||
-    host.endsWith('.vercel.app');
+  const host = window.location.hostname.toLowerCase();
+  const isExpressBackendHost =
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '::1' ||
+    host === '[::1]' ||
+    host.endsWith('.run.app');
+  const isStaticPagesHost = !isExpressBackendHost;
 
   const originalFetch = window.fetch.bind(window);
   let edgeSupportsCredentials = true;
