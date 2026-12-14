@@ -1,17 +1,17 @@
-const CACHE_NAME = 'alisms-pwa-v11';
-const DYNAMIC_BRAND_CACHE = 'alisms-dynamic-brand-v2';
+const CACHE_NAME = 'alisms-pwa-v12';
+const DYNAMIC_BRAND_CACHE = 'alisms-dynamic-brand-v3';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
-  './manifest.webmanifest?v=6',
-  './icon.svg',
-  './pwa-192x192.png?v=6',
-  './pwa-maskable-192x192.png?v=6',
-  './pwa-512x512.png?v=6',
-  './pwa-maskable-512x512.png?v=6',
-  './apple-touch-icon.png?v=6',
-  './favicon.png?v=6',
-  './notification-badge.png?v=3',
+  './manifest.webmanifest?v=8',
+  './icon.svg?v=8',
+  './pwa-192x192.png?v=8',
+  './pwa-maskable-192x192.png?v=8',
+  './pwa-512x512.png?v=8',
+  './pwa-maskable-512x512.png?v=8',
+  './apple-touch-icon.png?v=8',
+  './favicon.png?v=8',
+  './notification-badge.png?v=8',
 ];
 
 const DYNAMIC_BRAND_FILES = [
