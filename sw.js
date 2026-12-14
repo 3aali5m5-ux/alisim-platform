@@ -1,4 +1,4 @@
-const CACHE_NAME = 'alisms-pwa-v10';
+const CACHE_NAME = 'alisms-pwa-v11';
 const DYNAMIC_BRAND_CACHE = 'alisms-dynamic-brand-v2';
 const ASSETS_TO_CACHE = [
   './',
