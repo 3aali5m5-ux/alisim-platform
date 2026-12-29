@@ -7,6 +7,7 @@ import {
   BookOpen,
   ShieldAlert,
   ShieldCheck,
+  ShoppingBag,
 } from 'lucide-react';
 import { AppLanguage } from '../types';
 import { t } from '../i18n';
@@ -15,7 +16,7 @@ interface SiteFooterProps {
   platformName: string;
   platformLogoUrl?: string;
   lang?: AppLanguage;
-  onNavigate: (section: 'sms' | 'esim' | 'wallet' | 'history') => void;
+  onNavigate: (section: 'sms' | 'esim' | 'digital' | 'wallet' | 'history') => void;
   onOpenGuides: (tab: 'sms' | 'esim' | 'disclaimer') => void;
 }
 
@@ -112,6 +113,16 @@ export const SiteFooter: React.FC<SiteFooterProps> = ({
                 >
                   <Wifi className="w-3.5 h-3.5 text-cyan-400" />
                   <span>{t(lang, 'nav_esim')}</span>
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('digital')}
+                  className="hover:text-cyan-400 transition-colors flex items-center gap-2 cursor-pointer"
+                >
+                  <ShoppingBag className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>{t(lang, 'nav_digital')}</span>
                 </button>
               </li>
               <li>

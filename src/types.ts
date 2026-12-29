@@ -90,6 +90,7 @@ export interface ESimPlan {
   isLiveGrizzlyCatalog?: boolean;
   isCustomAdminPlan?: boolean;
   isAvailable?: boolean;
+  version?: string;
 }
 
 export interface ActiveSmsOrder {
@@ -145,6 +146,8 @@ export interface ActiveESimOrder {
   activationCode: string;
   lpaString: string;
   status: 'PENDING_PROVISIONING' | 'READY_TO_INSTALL' | 'ACTIVE' | 'EXPIRED' | 'CANCELLED';
+  upstreamOrderId?: string;
+  provisioningSource?: 'LPA_INVENTORY' | 'GRIZZLY_AUTO';
   baseCostUsd?: number;
   priceUsd: number;
   priceSyp: number;
@@ -199,6 +202,12 @@ export interface PlatformSettings {
   autoVerifyPayments: boolean;
   lowProviderBalanceThresholdUsd?: number;
   isProviderBalanceLow?: boolean;
+  hasGrizzlyEsimSession?: boolean;
+  grizzlyEsimSessionMode?: 'AUTO_REFRESH' | 'TOKEN_ONLY' | 'DISCONNECTED';
+  grizzlyEsimLastError?: string | null;
+  grizzlyEsimLastSyncAt?: number | null;
+  grizzlyEsimAccountLabel?: string | null;
+  grizzlyEsimBalanceUsd?: number | null;
 }
 
 // ============================================================================
@@ -493,6 +502,8 @@ export interface ActivityLogEntry {
     | 'ESIM_BUY'
     | 'ESIM_BUY_PENDING'
     | 'ESIM_CANCEL'
+    | 'DIGITAL_BUY'
+    | 'DIGITAL_CANCEL'
     | 'TOPUP_REQUEST'
     | 'TOPUP_APPROVE'
     | 'TOPUP_REJECT'
@@ -675,5 +686,170 @@ export interface PaymentInvoice {
   expiresAt: number;
   paidAt?: number;
 }
+
+export type DigitalProductCategory =
+  | 'ai'
+  | 'streaming'
+  | 'design'
+  | 'gaming'
+  | 'vpn'
+  | 'social'
+  | 'other';
+export type DigitalProductType = 'account' | 'slot' | 'upgrade_account' | 'manual';
+
+export interface DigitalCustomSection {
+  id: string;
+  nameAr: string;
+  nameEn?: string;
+  nameTr?: string;
+  descriptionAr?: string;
+  iconUrl?: string;
+  sortOrder: number;
+  isEnabled: boolean;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
+export interface DigitalManualProduct {
+  id: string;
+  sectionId: string;
+  nameAr: string;
+  nameEn?: string;
+  nameTr?: string;
+  descriptionAr: string;
+  descriptionEn?: string;
+  descriptionTr?: string;
+  iconUrl?: string;
+  priceUsd: number;
+  stockCount: number;
+  soldCount: number;
+  requireCustomerInput?: boolean;
+  customerInputLabelAr?: string;
+  deliveryEtaAr?: string;
+  isEnabled: boolean;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
+export interface DigitalBotProviderView {
+  id: string;
+  name: string;
+  baseUrl: string;
+  maskedApiKey: string;
+  hasApiKey?: boolean;
+  isEnabled: boolean;
+  priority: number;
+  markupPercent?: number;
+  cachedBalance: number | null;
+  cachedCurrency: string;
+  productsCount: number;
+  lastSyncAt: number | null;
+  lastError: string | null;
+}
+
+export interface DigitalProductRequirements {
+  customerEmail?: boolean;
+  customerAccounts?: boolean;
+  slotMonths?: boolean;
+  quantityFixed?: number;
+  allowedMonths?: number[];
+}
+
+export interface DigitalProductPromotion {
+  minQuantity: number;
+  bonusQuantity: number;
+  description?: string;
+}
+
+export interface DigitalCatalogOffer {
+  providerId: string;
+  providerName: string;
+  productId: string;
+  baseCostUsd: number;
+  finalPriceUsd: number;
+  available: number;
+  rawPriceAmount?: number;
+  rawPriceCurrency?: string;
+}
+
+export interface DigitalCatalogProduct {
+  key: string;
+  productId: string;
+  name: string;
+  description: string;
+  nameAr?: string;
+  nameEn?: string;
+  nameTr?: string;
+  descriptionAr?: string;
+  descriptionEn?: string;
+  descriptionTr?: string;
+  category: DigitalProductCategory | string;
+  productType: DigitalProductType;
+  deliveryMode?: 'auto_api' | 'manual';
+  customSectionId?: string;
+  customSectionName?: string;
+  iconUrl?: string;
+  manualDeliveryEta?: string;
+  customerInputLabel?: string;
+  baseCostUsd: number;
+  finalPriceUsd: number;
+  finalPriceSyp: number;
+  rawPriceAmount?: number;
+  rawPriceCurrency?: string;
+  available: number;
+  sold: number;
+  promotions?: DigitalProductPromotion[];
+  purchaseRequirements?: DigitalProductRequirements;
+  providerId: string;
+  offersCount?: number;
+  cheapestProviderName?: string;
+  allOffers?: DigitalCatalogOffer[];
+}
+
+export interface DigitalDeliveredAccount {
+  user?: string;
+  password?: string;
+  verifyEmail?: string | null;
+  expiryText?: string | null;
+  otherInfo?: string | null;
+}
+
+export interface DigitalOrderRecord {
+  id: string;
+  userId?: string;
+  providerId: string;
+  providerName?: string;
+  upstreamOrderCode: string;
+  productId: string;
+  productName: string;
+  productType: DigitalProductType;
+  deliveryMode?: 'auto_api' | 'manual';
+  manualDeliveryNote?: string;
+  customerInput?: string;
+  quantity: number;
+  bonusQuantity?: number;
+  finalQuantity: number;
+  slotMonths?: number;
+  customerEmail?: string;
+  customerAccounts?: string[];
+  baseCostUsd: number;
+  priceUsd: number;
+  priceSyp: number;
+  status: 'DELIVERED' | 'PENDING_DELIVERY' | 'CANCELLED' | 'FAILED';
+  upstreamStatus?: string;
+  fulfillmentStatus?: string;
+  accounts: DigitalDeliveredAccount[];
+  createdAt: number;
+  updatedAt?: number;
+  deliveredAt?: number;
+}
+
+export interface DigitalStoreConfig {
+  enabled: boolean;
+  smartCheapestRouting: boolean;
+  defaultMarkupPercent: number;
+  vndToUsdRate: number;
+}
+
 
 

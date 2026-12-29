@@ -306,6 +306,28 @@ async function supabasePatch(
   }
 }
 
+async function supabasePatchReturning<T = any>(
+  table: string,
+  filterQuery: string,
+  patch: Record<string, any>
+): Promise<T[]> {
+  const cfg = getSupabaseServerConfig();
+  if (!cfg) return [];
+  try {
+    const resp = await fetch(`${cfg.url}/rest/v1/${table}?${filterQuery}`, {
+      method: 'PATCH',
+      headers: buildSupabaseHeaders(cfg.key, { Prefer: 'return=representation' }),
+      body: JSON.stringify(patch),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!resp.ok) return [];
+    const data = await resp.json().catch(() => []);
+    return Array.isArray(data) ? (data as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 async function supabaseDelete(table: string, filterQuery: string): Promise<boolean> {
   const cfg = getSupabaseServerConfig();
   if (!cfg) return false;
@@ -401,6 +423,922 @@ async function setKvValue(key: string, value: unknown): Promise<void> {
       'key'
     );
   }
+}
+
+// ============================================================================
+// DIGITAL ACCOUNTS & SUBSCRIPTIONS (CANBOSO MULTI-BOT ENGINE)
+// ============================================================================
+
+interface StoredDigitalBotProvider {
+  id: string;
+  name: string;
+  baseUrl: string;
+  apiKey: string;
+  isEnabled: boolean;
+  priority: number;
+  markupPercent?: number;
+  cachedBalance: number | null;
+  cachedCurrency: string;
+  productsCount: number;
+  lastSyncAt: number | null;
+  lastError: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+interface StoredDigitalStoreConfig {
+  enabled: boolean;
+  smartCheapestRouting: boolean;
+  defaultMarkupPercent: number;
+  vndToUsdRate: number;
+}
+
+const DEFAULT_DIGITAL_STORE_CONFIG: StoredDigitalStoreConfig = {
+  enabled: true,
+  smartCheapestRouting: true,
+  defaultMarkupPercent: 20,
+  vndToUsdRate: 25500,
+};
+
+const cachedCanbosoProductsByProvider = new Map<
+  string,
+  { timestamp: number; walletCurrency: string; products: any[] }
+>();
+
+function maskDigitalApiKey(rawKey: string): string {
+  const k = String(rawKey || '').trim();
+  if (!k) return '';
+  if (k.length <= 10) return `${k.slice(0, 4)}••••`;
+  return `${k.slice(0, 8)}••••••••${k.slice(-4)}`;
+}
+
+function normalizeDigitalBaseUrl(rawUrl?: string): string {
+  const raw = String(rawUrl || '').trim() || 'https://canboso.com';
+  try {
+    const parsed = new URL(raw.startsWith('http') ? raw : `https://${raw}`);
+    return `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return 'https://canboso.com';
+  }
+}
+
+const CANONICAL_NOISE_WORDS_SERVER = new Set([
+  'vip',
+  'king',
+  'sale',
+  'hot',
+  'new',
+  'cdk',
+  'nxapi',
+  'vibi',
+  'vibipro',
+  'cover',
+  'limit',
+  'with',
+  'without',
+  'for',
+  'the',
+  'and',
+  'or',
+  'of',
+  'to',
+  'in',
+  'on',
+  'by',
+  'from',
+  'a',
+  'an',
+  'is',
+  'are',
+  'does',
+  'not',
+  'come',
+  'comes',
+  'get',
+  'random',
+  'receive',
+  'duration',
+  'available',
+]);
+
+function normalizeDigitalProductName(name: string): string {
+  const s = String(name || '')
+    .normalize('NFKD')
+    .replace(/\p{M}/gu, '')
+    .toLowerCase()
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ')
+    .replace(/\[(vip|king|sale|hot|new|promo|best|top)\s*\d*\]/gi, ' ')
+    .replace(/\bvibi\.?pro\b|\bnxapi\b/gi, ' ')
+    .replace(/[-–—_/\\()[\]{}|+,.:;!?"'`~*]+/g, ' ')
+    .replace(/\bvip\s*\d+\b/gi, ' ')
+    .replace(/(\d+(?:\.\d+)?)\s*billion\b/gi, '$1b')
+    .replace(/(\d+(?:\.\d+)?)\s*million\b/gi, '$1m')
+    .replace(/\b(?:1\s*months?|1\s*mo|30\s*days?|30\s*d)\b/gi, '30d')
+    .replace(/\b(\d+)\s*(?:months?|mos?)\b/gi, '$1mo')
+    .replace(/\b(\d+)\s*(?:days?|d)\b/gi, '$1d')
+    .replace(/\b(?:24\s*hours?|24\s*h|1\s*days?|1\s*d)\b/gi, '24h')
+    .replace(/\bbh\s*(\d+\s*[hd])\b/gi, '$1 warranty')
+    .replace(/\b(\d+)\s*(?:hours?|hrs?|h)\b/gi, '$1h')
+    .replace(/\b(\d+)\s*(?:years?|yrs?|y)\b/gi, '$1y')
+    .replace(/(\d+)\s*credits?\b/gi, '$1credit')
+    .replace(/\bcredits?\b/gi, 'credit')
+    .replace(/(\d+)\s*tokens?\b/gi, '$1token')
+    .replace(/\btokens?\b/gi, 'token')
+    .replace(/(\d+)\s*devices?\b/gi, '$1device')
+    .replace(/\bdevices?\b/gi, 'device')
+    .replace(/\bdoes\s+not\s+(?:come\s+with\s+(?:a\s+)?)?(?:warranty|guarantee)\b/gi, 'nowarranty')
+    .replace(/\b(?:no|without|not)\s+(?:a\s+)?(?:warranty|guarantee)\b/gi, 'nowarranty')
+    .replace(/\b(?:full\s*(?:duration\s*)?|all\s*time\s*)(?:warranty|guarantee)\b/gi, 'fullwarranty')
+    .replace(/\b(?:warranty|guarantee)\b/gi, 'warranty')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const tokens = Array.from(
+    new Set(
+      s
+        .split(' ')
+        .map((t) => t.trim())
+        .filter((t) => t.length > 0 && !CANONICAL_NOISE_WORDS_SERVER.has(t))
+    )
+  ).sort();
+
+  return tokens.join(' ');
+}
+
+function digitalWarrantyRankServer(name: string): number {
+  const s = name.toLowerCase();
+  if (/full\s*(?:duration\s*)?warrant|full\s*guarant/.test(s)) return 3;
+  if (/(no|without)\s*warrant/.test(s)) return 1;
+  if (/warrant|guarant/.test(s)) return 2;
+  return 2;
+}
+
+function categorizeDigitalProduct(name: string, productType: string): string {
+  const s = `${name} ${productType}`.toLowerCase();
+  if (/(chatgpt|gpt|openai|codex|claude|anthropic|gemini|veo3|\bveo\b|antigravity|perplexity|midjourney|cursor|copilot|grok|poe|elevenlabs|runway|suno|kling|higgsfield|deepseek|minimax|hailuo|muse|seedance|gamma|sora|lovable|windsurf|manus|\bai\b)/.test(s)) {
+    return 'ai';
+  }
+  if (/(canva|adobe|photoshop|figma|capcut|envato|freepik|illustrator|premiere|corel|lightroom|wink|meitu|autodesk|topaz)/.test(s)) {
+    return 'design';
+  }
+  if (/(netflix|spotify|youtube|disney|shahid|osn|hbo|prime video|amazon prime|apple tv|apple music|crunchyroll|iptv|hulu|tidal|deezer)/.test(s)) {
+    return 'streaming';
+  }
+  if (/(steam|xbox|playstation|psn|roblox|discord|nitro|epic|twitch|pubg|valorant|ea play|minecraft|fortnite)/.test(s)) {
+    return 'gaming';
+  }
+  if (/(vpn|nord|expressvpn|surfshark|proton|mullvad|cyberghost|windscribe|tunnelbear|hma|kaspersky|adguard|purevpn|ipvanish|norton|\bpia\b)/.test(s)) {
+    return 'vpn';
+  }
+  if (/(telegram|instagram|tiktok|facebook|twitter|snapchat|linkedin|whatsapp)/.test(s)) {
+    return 'social';
+  }
+  return 'other';
+}
+
+function toDigitalProviderView(p: StoredDigitalBotProvider) {
+  return {
+    id: p.id,
+    name: p.name,
+    baseUrl: p.baseUrl,
+    maskedApiKey: maskDigitalApiKey(p.apiKey),
+    hasApiKey: Boolean(p.apiKey && p.apiKey.trim().length >= 8),
+    isEnabled: p.isEnabled !== false,
+    priority: Number(p.priority || 1),
+    markupPercent: typeof p.markupPercent === 'number' ? p.markupPercent : undefined,
+    cachedBalance: typeof p.cachedBalance === 'number' ? p.cachedBalance : null,
+    cachedCurrency: String(p.cachedCurrency || 'USD'),
+    productsCount: Number(p.productsCount || 0),
+    lastSyncAt: typeof p.lastSyncAt === 'number' ? p.lastSyncAt : null,
+    lastError: p.lastError || null,
+  };
+}
+
+async function loadDigitalProviders(): Promise<StoredDigitalBotProvider[]> {
+  const list = await getKvValue<StoredDigitalBotProvider[]>('digital_bot_providers', []);
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((p) => p && typeof p === 'object' && p.id && p.name)
+    .map((p, idx) => ({
+      id: String(p.id),
+      name: String(p.name),
+      baseUrl: normalizeDigitalBaseUrl(p.baseUrl),
+      apiKey: String(p.apiKey || '').trim(),
+      isEnabled: p.isEnabled !== false,
+      priority: Number.isFinite(Number(p.priority)) ? Number(p.priority) : idx + 1,
+      markupPercent: typeof p.markupPercent === 'number' && Number.isFinite(p.markupPercent) ? p.markupPercent : undefined,
+      cachedBalance: typeof p.cachedBalance === 'number' && Number.isFinite(p.cachedBalance) ? p.cachedBalance : null,
+      cachedCurrency: String(p.cachedCurrency || 'USD'),
+      productsCount: Number(p.productsCount || 0),
+      lastSyncAt: typeof p.lastSyncAt === 'number' ? p.lastSyncAt : null,
+      lastError: p.lastError ? String(p.lastError) : null,
+      createdAt: Number(p.createdAt || Date.now()),
+      updatedAt: Number(p.updatedAt || Date.now()),
+    }));
+}
+
+async function saveDigitalProviders(list: StoredDigitalBotProvider[]) {
+  await setKvValue('digital_bot_providers', list);
+}
+
+async function loadDigitalStoreConfig(): Promise<StoredDigitalStoreConfig> {
+  const stored = await getKvValue<Partial<StoredDigitalStoreConfig> | null>('digital_store_config', null);
+  return {
+    enabled: stored?.enabled !== false,
+    smartCheapestRouting: stored?.smartCheapestRouting !== false,
+    defaultMarkupPercent:
+      typeof stored?.defaultMarkupPercent === 'number' && Number.isFinite(stored.defaultMarkupPercent)
+        ? Math.max(0, Math.min(200, stored.defaultMarkupPercent))
+        : DEFAULT_DIGITAL_STORE_CONFIG.defaultMarkupPercent,
+    vndToUsdRate:
+      typeof stored?.vndToUsdRate === 'number' && stored.vndToUsdRate >= 1000
+        ? stored.vndToUsdRate
+        : DEFAULT_DIGITAL_STORE_CONFIG.vndToUsdRate,
+  };
+}
+
+async function loadDigitalOrders(): Promise<any[]> {
+  const list = await getKvValue<any[]>('digital_orders_list', []);
+  return Array.isArray(list) ? list : [];
+}
+
+async function saveDigitalOrders(orders: any[]) {
+  await setKvValue('digital_orders_list', orders.slice(0, 600));
+}
+
+interface StoredDigitalCustomSectionServer {
+  id: string;
+  nameAr: string;
+  nameEn?: string;
+  nameTr?: string;
+  descriptionAr?: string;
+  iconUrl?: string;
+  sortOrder: number;
+  isEnabled: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+interface StoredDigitalManualProductServer {
+  id: string;
+  sectionId: string;
+  nameAr: string;
+  nameEn?: string;
+  nameTr?: string;
+  descriptionAr: string;
+  descriptionEn?: string;
+  descriptionTr?: string;
+  iconUrl?: string;
+  priceUsd: number;
+  stockCount: number;
+  soldCount: number;
+  requireCustomerInput?: boolean;
+  customerInputLabelAr?: string;
+  deliveryEtaAr?: string;
+  isEnabled: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+async function loadDigitalCustomSectionsServer(): Promise<StoredDigitalCustomSectionServer[]> {
+  const list = await getKvValue<StoredDigitalCustomSectionServer[]>('digital_custom_sections', []);
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((s) => s && typeof s === 'object' && s.id && s.nameAr)
+    .map((s, idx) => ({
+      id: String(s.id),
+      nameAr: String(s.nameAr).trim(),
+      nameEn: s.nameEn ? String(s.nameEn).trim() : undefined,
+      nameTr: s.nameTr ? String(s.nameTr).trim() : undefined,
+      descriptionAr: s.descriptionAr ? String(s.descriptionAr).trim() : undefined,
+      iconUrl: s.iconUrl ? String(s.iconUrl).trim() : undefined,
+      sortOrder: Number.isFinite(Number(s.sortOrder)) ? Number(s.sortOrder) : idx + 1,
+      isEnabled: s.isEnabled !== false,
+      createdAt: Number(s.createdAt || Date.now()),
+      updatedAt: Number(s.updatedAt || Date.now()),
+    }))
+    .sort((a, b) => a.sortOrder - b.sortOrder);
+}
+
+async function saveDigitalCustomSectionsServer(list: StoredDigitalCustomSectionServer[]) {
+  await setKvValue('digital_custom_sections', list);
+}
+
+async function loadDigitalManualProductsServer(): Promise<StoredDigitalManualProductServer[]> {
+  const list = await getKvValue<StoredDigitalManualProductServer[]>('digital_manual_products', []);
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((p) => p && typeof p === 'object' && p.id && p.nameAr && p.sectionId)
+    .map((p) => ({
+      id: String(p.id),
+      sectionId: String(p.sectionId),
+      nameAr: String(p.nameAr).trim(),
+      nameEn: p.nameEn ? String(p.nameEn).trim() : undefined,
+      nameTr: p.nameTr ? String(p.nameTr).trim() : undefined,
+      descriptionAr: String(p.descriptionAr || '').trim(),
+      descriptionEn: p.descriptionEn ? String(p.descriptionEn).trim() : undefined,
+      descriptionTr: p.descriptionTr ? String(p.descriptionTr).trim() : undefined,
+      iconUrl: p.iconUrl ? String(p.iconUrl).trim() : undefined,
+      priceUsd: Number(Math.max(0.01, Number(p.priceUsd || 0)).toFixed(2)),
+      stockCount: Math.max(0, Math.floor(Number(p.stockCount || 0))),
+      soldCount: Math.max(0, Math.floor(Number(p.soldCount || 0))),
+      requireCustomerInput: Boolean(p.requireCustomerInput),
+      customerInputLabelAr: p.customerInputLabelAr ? String(p.customerInputLabelAr).trim() : undefined,
+      deliveryEtaAr: p.deliveryEtaAr ? String(p.deliveryEtaAr).trim() : undefined,
+      isEnabled: p.isEnabled !== false,
+      createdAt: Number(p.createdAt || Date.now()),
+      updatedAt: Number(p.updatedAt || Date.now()),
+    }));
+}
+
+async function saveDigitalManualProductsServer(list: StoredDigitalManualProductServer[]) {
+  await setKvValue('digital_manual_products', list);
+}
+
+function buildManualCatalogItemsServer(
+  sections: StoredDigitalCustomSectionServer[],
+  manualProducts: StoredDigitalManualProductServer[],
+  resellerDiscountPct: number,
+  usdToSypRate: number
+) {
+  const sectionMap = new Map(sections.filter((s) => s.isEnabled !== false).map((s) => [s.id, s]));
+  const factor = resellerDiscountPct > 0 ? 1 - Math.min(40, resellerDiscountPct) / 100 : 1;
+  const out: any[] = [];
+  for (const prod of manualProducts) {
+    if (prod.isEnabled === false) continue;
+    const sec = sectionMap.get(prod.sectionId);
+    if (!sec) continue;
+    const finalPriceUsd = Number(Math.max(0.01, prod.priceUsd * factor).toFixed(2));
+    const finalPriceSyp = Math.ceil((finalPriceUsd * usdToSypRate) / 500) * 500;
+    out.push({
+      key: `manual::${prod.id}`,
+      productId: prod.id,
+      name: prod.nameAr,
+      description: prod.descriptionAr,
+      nameAr: prod.nameAr,
+      nameEn: prod.nameEn,
+      nameTr: prod.nameTr,
+      descriptionAr: prod.descriptionAr,
+      descriptionEn: prod.descriptionEn,
+      descriptionTr: prod.descriptionTr,
+      category: sec.id,
+      customSectionId: sec.id,
+      customSectionName: sec.nameAr,
+      productType: 'manual',
+      deliveryMode: 'manual',
+      iconUrl: prod.iconUrl || sec.iconUrl || undefined,
+      manualDeliveryEta: prod.deliveryEtaAr || 'تسليم يدوي عبر الإدارة',
+      customerInputLabel: prod.customerInputLabelAr || undefined,
+      baseCostUsd: prod.priceUsd,
+      finalPriceUsd,
+      finalPriceSyp,
+      available: prod.stockCount,
+      sold: prod.soldCount,
+      purchaseRequirements: prod.requireCustomerInput ? { customerEmail: true } : undefined,
+      providerId: 'manual_store',
+      offersCount: 1,
+    });
+  }
+  return out;
+}
+
+async function canbosoRequest(
+  provider: StoredDigitalBotProvider,
+  endpointPath: string,
+  options: { method?: string; headers?: Record<string, string>; body?: string; timeoutMs?: number } = {}
+): Promise<{ ok: boolean; status: number; data: any; error?: string }> {
+  const baseUrl = normalizeDigitalBaseUrl(provider.baseUrl);
+  const apiKey = String(provider.apiKey || '').trim();
+  if (!apiKey) {
+    return { ok: false, status: 400, data: null, error: 'MISSING_API_KEY' };
+  }
+  const targetUrl = new URL(`${baseUrl}${endpointPath.startsWith('/') ? endpointPath : `/${endpointPath}`}`);
+  targetUrl.searchParams.set('key', apiKey);
+
+  try {
+    const resp = await fetch(targetUrl.toString(), {
+      method: options.method || 'GET',
+      headers: {
+        Accept: 'application/json',
+        ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(options.headers || {}),
+      },
+      body: options.body,
+      signal: AbortSignal.timeout(options.timeoutMs || 9500),
+    });
+    const text = await resp.text();
+    let parsed: any = null;
+    try {
+      parsed = text ? JSON.parse(text) : null;
+    } catch {
+      parsed = { raw: text };
+    }
+    const apiOk = resp.ok && parsed?.success !== false;
+    return {
+      ok: apiOk,
+      status: resp.status,
+      data: parsed,
+      error: !apiOk ? String(parsed?.message || parsed?.error || `HTTP_${resp.status}`) : undefined,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      status: 0,
+      data: null,
+      error: err?.message || 'NETWORK_ERROR',
+    };
+  }
+}
+
+async function fetchCanbosoBalanceServer(provider: StoredDigitalBotProvider) {
+  const res = await canbosoRequest(provider, '/api/v2/telegram-buyer/balance', { timeoutMs: 7000 });
+  if (!res.ok) {
+    return { ok: false, balance: null as number | null, currency: provider.cachedCurrency || 'USD', error: res.error || 'BALANCE_ERROR' };
+  }
+  const bal = Number(res.data?.balance ?? NaN);
+  const currency = String(res.data?.currency || 'USD').toUpperCase();
+  return {
+    ok: true,
+    balance: Number.isFinite(bal) ? Number(bal.toFixed(currency === 'VND' ? 0 : 2)) : null,
+    currency,
+    error: null as string | null,
+  };
+}
+
+async function fetchCanbosoProductsServer(provider: StoredDigitalBotProvider, forceRefresh = false) {
+  const cached = cachedCanbosoProductsByProvider.get(provider.id);
+  if (!forceRefresh && cached && Date.now() - cached.timestamp < 60_000) {
+    return {
+      ok: true,
+      walletCurrency: cached.walletCurrency,
+      products: cached.products,
+      fromCache: true,
+      error: null as string | null,
+    };
+  }
+  const res = await canbosoRequest(provider, '/api/v2/telegram-buyer/products', { timeoutMs: 9500 });
+  if (!res.ok || !Array.isArray(res.data?.products)) {
+    if (cached && Array.isArray(cached.products)) {
+      return {
+        ok: true,
+        walletCurrency: cached.walletCurrency,
+        products: cached.products,
+        fromCache: true,
+        error: res.error || 'RATE_LIMITED_CACHED',
+      };
+    }
+    return {
+      ok: false,
+      walletCurrency: provider.cachedCurrency || 'USD',
+      products: [] as any[],
+      fromCache: false,
+      error: res.error || 'PRODUCTS_FETCH_FAILED',
+    };
+  }
+  const walletCurrency = String(res.data?.walletCurrency || provider.cachedCurrency || 'USD').toUpperCase();
+  const products = res.data.products;
+  cachedCanbosoProductsByProvider.set(provider.id, {
+    timestamp: Date.now(),
+    walletCurrency,
+    products,
+  });
+  return {
+    ok: true,
+    walletCurrency,
+    products,
+    fromCache: false,
+    error: null as string | null,
+  };
+}
+
+function computeDigitalPriceDetailsServer(
+  rawAmount: number,
+  rawCurrency: string,
+  vndToUsdRate: number,
+  markupPercent: number,
+  resellerDiscountPct: number,
+  usdToSypRate: number
+) {
+  const curr = String(rawCurrency || 'USD').toUpperCase();
+  const rawUsd =
+    curr === 'VND'
+      ? rawAmount / Math.max(1000, vndToUsdRate || 25500)
+      : rawAmount;
+  const baseCostUsd = Number(Math.max(0.01, rawUsd).toFixed(4));
+  const rawMarkedUsd = baseCostUsd * (1 + Math.max(0, markupPercent) / 100);
+  const afterResellerUsd =
+    resellerDiscountPct > 0
+      ? Math.max(baseCostUsd * 1.03, rawMarkedUsd * (1 - resellerDiscountPct / 100))
+      : rawMarkedUsd;
+  const finalPriceUsd = Number(Math.max(0.01, afterResellerUsd).toFixed(2));
+  const finalPriceSyp = Math.ceil((finalPriceUsd * usdToSypRate) / 500) * 500;
+  return {
+    baseCostUsd: Number(baseCostUsd.toFixed(baseCostUsd < 1 ? 3 : 2)),
+    finalPriceUsd,
+    finalPriceSyp,
+    rawAmount,
+    rawCurrency: curr,
+  };
+}
+
+function normalizeDigitalProductOfferServer(
+  provider: StoredDigitalBotProvider,
+  rawItem: any,
+  storeCfg: StoredDigitalStoreConfig,
+  resellerDiscountPct: number,
+  usdToSypRate: number
+) {
+  const productId = String(rawItem?.productId || rawItem?.id || '').trim();
+  const name = String(rawItem?.name || productId).trim();
+  const productTypeRaw = String(rawItem?.productType || 'account');
+  const productType: 'account' | 'slot' | 'upgrade_account' =
+    productTypeRaw === 'slot' || productTypeRaw === 'upgrade_account' ? productTypeRaw : 'account';
+  const rawAmount = Number(rawItem?.price?.amount ?? rawItem?.price ?? 0);
+  const rawCurrency = String(rawItem?.price?.currency || provider.cachedCurrency || 'USD').toUpperCase();
+  const markupPct =
+    typeof provider.markupPercent === 'number' && Number.isFinite(provider.markupPercent)
+      ? provider.markupPercent
+      : storeCfg.defaultMarkupPercent;
+  const pricing = computeDigitalPriceDetailsServer(
+    rawAmount,
+    rawCurrency,
+    storeCfg.vndToUsdRate,
+    markupPct,
+    resellerDiscountPct,
+    usdToSypRate
+  );
+  const available = Math.max(0, Number(rawItem?.availability?.available ?? 0));
+  const sold = Math.max(0, Number(rawItem?.availability?.sold ?? 0));
+  const reqRaw =
+    rawItem?.purchaseRequirements && typeof rawItem.purchaseRequirements === 'object'
+      ? rawItem.purchaseRequirements
+      : undefined;
+  const purchaseRequirements = reqRaw
+    ? {
+        customerEmail: Boolean(reqRaw.customerEmail),
+        customerAccounts: Boolean(reqRaw.customerAccounts),
+        slotMonths: Boolean(reqRaw.slotMonths),
+        quantityFixed: typeof reqRaw.quantityFixed === 'number' ? reqRaw.quantityFixed : undefined,
+        allowedMonths: Array.isArray(reqRaw.allowedMonths)
+          ? reqRaw.allowedMonths.map(Number).filter((n: number) => Number.isFinite(n) && n > 0)
+          : undefined,
+      }
+    : undefined;
+  const promotions = Array.isArray(rawItem?.promotions)
+    ? rawItem.promotions.map((pr: any) => ({
+        minQuantity: Number(pr?.minQuantity || 1),
+        bonusQuantity: Number(pr?.bonusQuantity || 0),
+        description: pr?.description ? String(pr.description) : undefined,
+      }))
+    : undefined;
+
+  return {
+    productId,
+    name,
+    description: String(rawItem?.description || '').trim(),
+    productType,
+    category: categorizeDigitalProduct(name, productType),
+    baseCostUsd: pricing.baseCostUsd,
+    finalPriceUsd: pricing.finalPriceUsd,
+    finalPriceSyp: pricing.finalPriceSyp,
+    rawPriceAmount: pricing.rawAmount,
+    rawPriceCurrency: pricing.rawCurrency,
+    available,
+    sold,
+    promotions: promotions && promotions.length > 0 ? promotions : undefined,
+    purchaseRequirements,
+    providerId: provider.id,
+    providerName: provider.name,
+    providerPriority: provider.priority,
+  };
+}
+
+async function buildMergedDigitalCatalogServer(
+  providers: StoredDigitalBotProvider[],
+  storeCfg: StoredDigitalStoreConfig,
+  usdToSypRate: number,
+  options: { isStaff?: boolean; resellerDiscountPct?: number; forceRefresh?: boolean; providerIdFilter?: string } = {}
+) {
+  const isStaff = Boolean(options.isStaff);
+  const resellerPct = Number(options.resellerDiscountPct || 0);
+  const forceRefresh = Boolean(options.forceRefresh);
+  const filterPid = String(options.providerIdFilter || '').trim();
+
+  const targetProviders = providers.filter((p) => {
+    if (!p.apiKey) return false;
+    if (filterPid && filterPid !== 'all') return p.id === filterPid;
+    return p.isEnabled !== false;
+  });
+
+  const fetchedResults = await Promise.all(
+    targetProviders.map(async (p) => {
+      const prodRes = await fetchCanbosoProductsServer(p, forceRefresh);
+      return { provider: p, prodRes };
+    })
+  );
+
+  const rawOffers: ReturnType<typeof normalizeDigitalProductOfferServer>[] = [];
+  for (const { provider, prodRes } of fetchedResults) {
+    if (!prodRes.ok || !Array.isArray(prodRes.products)) continue;
+    for (const item of prodRes.products) {
+      const offer = normalizeDigitalProductOfferServer(
+        provider,
+        item,
+        storeCfg,
+        resellerPct,
+        usdToSypRate
+      );
+      if (offer.productId && offer.name && offer.finalPriceUsd > 0) {
+        rawOffers.push(offer);
+      }
+    }
+  }
+
+  const useGrouping = storeCfg.smartCheapestRouting && (!filterPid || filterPid === 'all');
+
+  if (!useGrouping) {
+    const sorted = rawOffers.sort((a, b) => {
+      if ((a.available > 0) !== (b.available > 0)) return a.available > 0 ? -1 : 1;
+      if (a.finalPriceUsd !== b.finalPriceUsd) return a.finalPriceUsd - b.finalPriceUsd;
+      return b.sold - a.sold;
+    });
+    return sorted.map((o) => ({
+      key: `${o.providerId}::${o.productId}`,
+      productId: o.productId,
+      name: o.name,
+      description: o.description,
+      productType: o.productType,
+      category: o.category,
+      baseCostUsd: o.baseCostUsd,
+      finalPriceUsd: o.finalPriceUsd,
+      finalPriceSyp: o.finalPriceSyp,
+      rawPriceAmount: isStaff ? o.rawPriceAmount : undefined,
+      rawPriceCurrency: isStaff ? o.rawPriceCurrency : undefined,
+      available: o.available,
+      sold: o.sold,
+      promotions: o.promotions,
+      purchaseRequirements: o.purchaseRequirements,
+      providerId: o.providerId,
+      offersCount: 1,
+      ...(isStaff ? { cheapestProviderName: o.providerName } : {}),
+    }));
+  }
+
+  const groups = new Map<string, ReturnType<typeof normalizeDigitalProductOfferServer>[]>();
+  for (const o of rawOffers) {
+    const gKey = `${o.productType}::${normalizeDigitalProductName(o.name)}`;
+    const arr = groups.get(gKey) || [];
+    arr.push(o);
+    groups.set(gKey, arr);
+  }
+
+  const merged: any[] = [];
+  for (const [gKey, offers] of groups.entries()) {
+    const sortedOffers = [...offers].sort((a, b) => {
+      const aAvail = a.available > 0 ? 1 : 0;
+      const bAvail = b.available > 0 ? 1 : 0;
+      if (aAvail !== bAvail) return bAvail - aAvail;
+      if (a.baseCostUsd !== b.baseCostUsd) return a.baseCostUsd - b.baseCostUsd;
+      if (a.finalPriceUsd !== b.finalPriceUsd) return a.finalPriceUsd - b.finalPriceUsd;
+      const wDiff = digitalWarrantyRankServer(b.name) - digitalWarrantyRankServer(a.name);
+      if (wDiff !== 0) return wDiff;
+      return a.providerPriority - b.providerPriority;
+    });
+    const best = sortedOffers[0];
+    if (!best) continue;
+    merged.push({
+      key: gKey,
+      productId: best.productId,
+      name: best.name,
+      description: best.description,
+      productType: best.productType,
+      category: best.category,
+      baseCostUsd: best.baseCostUsd,
+      finalPriceUsd: best.finalPriceUsd,
+      finalPriceSyp: best.finalPriceSyp,
+      rawPriceAmount: isStaff ? best.rawPriceAmount : undefined,
+      rawPriceCurrency: isStaff ? best.rawPriceCurrency : undefined,
+      available: best.available,
+      sold: offers.reduce((maxS, item) => Math.max(maxS, item.sold), 0),
+      promotions: best.promotions,
+      purchaseRequirements: best.purchaseRequirements,
+      providerId: best.providerId,
+      offersCount: sortedOffers.length,
+      ...(isStaff
+        ? {
+            cheapestProviderName: best.providerName,
+            allOffers: sortedOffers.map((item) => ({
+              providerId: item.providerId,
+              providerName: item.providerName,
+              productId: item.productId,
+              baseCostUsd: item.baseCostUsd,
+              finalPriceUsd: item.finalPriceUsd,
+              available: item.available,
+              rawPriceAmount: item.rawPriceAmount,
+              rawPriceCurrency: item.rawPriceCurrency,
+            })),
+          }
+        : {}),
+    });
+  }
+
+  return merged.sort((a, b) => {
+    if ((a.available > 0) !== (b.available > 0)) return a.available > 0 ? -1 : 1;
+    if (b.sold !== a.sold) return b.sold - a.sold;
+    return a.finalPriceUsd - b.finalPriceUsd;
+  });
+}
+
+function normalizeDeliveredAccountsServer(rawAccounts: any): Array<{
+  user?: string;
+  password?: string;
+  verifyEmail?: string;
+  expiryText?: string;
+  otherInfo?: string;
+}> {
+  if (!Array.isArray(rawAccounts)) return [];
+  return rawAccounts
+    .filter((acc) => acc && typeof acc === 'object')
+    .map((acc) => ({
+      user: acc.user ? String(acc.user) : acc.email ? String(acc.email) : acc.username ? String(acc.username) : undefined,
+      password: acc.password ? String(acc.password) : acc.pass ? String(acc.pass) : undefined,
+      verifyEmail: acc.verifyEmail ? String(acc.verifyEmail) : undefined,
+      expiryText: acc.expiryText ? String(acc.expiryText) : undefined,
+      otherInfo: acc.otherInfo ? String(acc.otherInfo) : acc.note ? String(acc.note) : undefined,
+    }));
+}
+
+async function syncSingleDigitalProviderServer(
+  provider: StoredDigitalBotProvider,
+  forceRefresh = true
+): Promise<StoredDigitalBotProvider> {
+  const [balRes, prodRes] = await Promise.all([
+    fetchCanbosoBalanceServer(provider),
+    fetchCanbosoProductsServer(provider, forceRefresh),
+  ]);
+  const lastError = !balRes.ok
+    ? balRes.error
+    : !prodRes.ok
+    ? prodRes.error
+    : prodRes.error === 'RATE_LIMITED_CACHED'
+    ? null
+    : null;
+  return {
+    ...provider,
+    cachedBalance: balRes.ok ? balRes.balance : provider.cachedBalance,
+    cachedCurrency: balRes.ok ? balRes.currency : prodRes.walletCurrency || provider.cachedCurrency,
+    productsCount: prodRes.ok ? prodRes.products.length : provider.productsCount,
+    lastSyncAt: Date.now(),
+    lastError,
+    updatedAt: Date.now(),
+  };
+}
+
+async function syncPendingDigitalOrdersServer(
+  options: { targetUserId?: string } = {}
+): Promise<{ delivered: number; refunded: number; pending: number }> {
+  const [ordersRaw, providers] = await Promise.all([loadDigitalOrders(), loadDigitalProviders()]);
+  if (!ordersRaw.length) return { delivered: 0, refunded: 0, pending: 0 };
+
+  const providerById = new Map<string, StoredDigitalBotProvider>(providers.map((p) => [p.id, p]));
+  let dirty = false;
+  let delivered = 0;
+  let refunded = 0;
+  let pending = 0;
+
+  for (let i = 0; i < ordersRaw.length; i += 1) {
+    const order = ordersRaw[i];
+    if (!order || order.status !== 'PENDING_DELIVERY') continue;
+    if (order.deliveryMode === 'manual' || order.providerId === 'manual_store') {
+      continue;
+    }
+    if (options.targetUserId && String(order.userId) !== String(options.targetUserId)) continue;
+
+    const provider = providerById.get(String(order.providerId));
+    if (!provider || !provider.apiKey || !order.upstreamOrderCode) {
+      pending += 1;
+      continue;
+    }
+
+    const ordRes = await canbosoRequest(
+      provider,
+      `/api/v2/telegram-buyer/orders?orderCode=${encodeURIComponent(String(order.upstreamOrderCode))}`,
+      { timeoutMs: 8500 }
+    );
+    if (!ordRes.ok) {
+      pending += 1;
+      continue;
+    }
+    const ordersArr = Array.isArray(ordRes.data?.orders) ? ordRes.data.orders : [];
+    const upOrd =
+      ordersArr.find((o: any) => String(o?.orderCode) === String(order.upstreamOrderCode)) || ordersArr[0];
+    if (!upOrd) {
+      pending += 1;
+      continue;
+    }
+
+    const upStatus = String(upOrd.status || '').toLowerCase();
+    const upFulfill = String(upOrd.fulfillmentStatus || '').toLowerCase();
+    const accounts = normalizeDeliveredAccountsServer(upOrd.delivery?.accounts);
+
+    if (
+      accounts.length > 0 ||
+      upStatus === 'completed' ||
+      upStatus === 'delivered' ||
+      upStatus === 'done' ||
+      upFulfill === 'completed' ||
+      upFulfill === 'delivered'
+    ) {
+      ordersRaw[i] = {
+        ...order,
+        status: 'DELIVERED',
+        upstreamStatus: upStatus || 'completed',
+        fulfillmentStatus: upFulfill || 'completed',
+        accounts,
+        deliveredAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      dirty = true;
+      delivered += 1;
+
+      void pushAccountNotificationToDb(
+        String(order.userId),
+        'order',
+        `تم تسليم طلب الحساب (${order.productName}) ✓`,
+        accounts.length > 0
+          ? `تم تسليم بيانات الحساب تلقائياً (${accounts.length}). افتح متجر الحسابات أو سجل الطلبات للنسخ الفوري.`
+          : `اكتمل تنفيذ طلبك (${order.productName}) تلقائياً بنجاح.`,
+        { tag: `digital-delivered-${order.id}` }
+      );
+      void supabaseInsertActivityLog(
+        'DIGITAL_BUY',
+        `تسليم تلقائي لحساب/اشتراك (${order.productName})`,
+        `الطلب ${order.id} · كود المصدر: ${order.upstreamOrderCode}`,
+        Number(order.priceUsd || 0),
+        Math.max(0, Number((Number(order.priceUsd || 0) - Number(order.baseCostUsd || 0)).toFixed(2)))
+      );
+    } else if (
+      upStatus === 'cancelled' ||
+      upStatus === 'canceled' ||
+      upStatus === 'failed' ||
+      upStatus === 'refunded' ||
+      upStatus === 'expired' ||
+      upFulfill === 'cancelled' ||
+      upFulfill === 'failed'
+    ) {
+      ordersRaw[i] = {
+        ...order,
+        status: upStatus === 'failed' || upFulfill === 'failed' ? 'FAILED' : 'CANCELLED',
+        upstreamStatus: upStatus || 'cancelled',
+        fulfillmentStatus: upFulfill || 'cancelled',
+        refundedAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      dirty = true;
+      refunded += 1;
+
+      const refundUsd = Number(order.priceUsd || 0);
+      if (order.userId && refundUsd > 0) {
+        const [walletRows, userRows] = await Promise.all([
+          supabaseSelect<any>('user_wallets', `?user_id=eq.${encodeURIComponent(order.userId)}&limit=1`),
+          supabaseSelect<any>('auth_users', `?id=eq.${encodeURIComponent(order.userId)}&limit=1`),
+        ]);
+        const curBal = Number(walletRows[0]?.balance_usd ?? userRows[0]?.balance_usd ?? 0);
+        const nextBal = Number((curBal + refundUsd).toFixed(2));
+        await Promise.all([
+          supabaseSyncWallet(
+            order.userId,
+            userRows[0]?.name_ar || walletRows[0]?.user_name_ar || 'عميل المنصة',
+            userRows[0]?.email || walletRows[0]?.email_or_phone || order.userId,
+            nextBal,
+            userRows[0]?.role || walletRows[0]?.role || 'USER'
+          ),
+          supabasePatch('auth_users', `id=eq.${encodeURIComponent(order.userId)}`, { balance_usd: nextBal }),
+        ]);
+        void pushAccountNotificationToDb(
+          String(order.userId),
+          'wallet',
+          `تم إلغاء طلب الحساب (${order.productName}) واسترداد الرصيد`,
+          `تعذر إكمال الطلب من المزود، وتمت إعادة مبلغ $${refundUsd.toFixed(2)} إلى محفظتك فوراً.`,
+          { tag: `digital-refund-${order.id}` }
+        );
+        void supabaseInsertActivityLog(
+          'DIGITAL_CANCEL',
+          `إلغاء واسترداد طلب حساب (${order.productName})`,
+          `الطلب ${order.id} · كود المصدر: ${order.upstreamOrderCode} — استرداد $${refundUsd.toFixed(2)}`,
+          refundUsd,
+          0
+        );
+      }
+    } else {
+      pending += 1;
+    }
+  }
+
+  if (dirty) {
+    await saveDigitalOrders(ordersRaw);
+  }
+  return { delivered, refunded, pending };
 }
 
 async function loadKycMap(): Promise<Record<string, ServerKycRecord>> {
@@ -688,6 +1626,12 @@ async function loadLiveSnapshotFromSupabase(authUser: AuthRecord | null) {
     smsOrderOwnersMap,
     esimOrderOwnersMap,
     smsOrderMetaMap,
+    esimOrderMetaMap,
+    grizzlyEsimSession,
+    digitalProvidersRaw,
+    digitalStoreConfig,
+    digitalOrdersRaw,
+    digitalCustomSectionsRaw,
   ] = await Promise.all([
     supabaseSelect<any>('app_settings', '?id=eq.global_config&limit=1'),
     supabaseSelect<any>('payment_gateways', '?select=*&order=id.asc'),
@@ -709,6 +1653,12 @@ async function loadLiveSnapshotFromSupabase(authUser: AuthRecord | null) {
           {}
         )
       : Promise.resolve({}),
+    authUser ? getKvValue<Record<string, ServerEsimOrderMeta>>('esim_order_meta', {}) : Promise.resolve({}),
+    loadGrizzlyEsimSession(),
+    loadDigitalProviders(),
+    loadDigitalStoreConfig(),
+    authUser ? loadDigitalOrders() : Promise.resolve([]),
+    loadDigitalCustomSectionsServer(),
   ]);
 
   const appRow = settingsRows[0] || null;
@@ -963,6 +1913,10 @@ async function loadLiveSnapshotFromSupabase(authUser: AuthRecord | null) {
           };
         });
 
+  const esimMetaObj: Record<string, ServerEsimOrderMeta> =
+    esimOrderMetaMap && typeof esimOrderMetaMap === 'object'
+      ? (esimOrderMetaMap as Record<string, ServerEsimOrderMeta>)
+      : {};
   const esimOrdersFromDb = !authUser
     ? []
     : esimRows
@@ -973,27 +1927,32 @@ async function loadLiveSnapshotFromSupabase(authUser: AuthRecord | null) {
           const ownerId = esimOwners[eid] || localMatch?.userId || e.user_id || '';
           return Boolean(ownerId && String(ownerId) === authUser.id);
         })
-        .map((e: any) => ({
-          id: String(e.id),
-          userId: esimOwners[String(e.id)] || undefined,
-          iccid: String(e.iccid),
-          planId: String(e.plan_id),
-          countryNameAr: String(e.country_name_ar),
-          iso2: String(e.iso2 || 'un'),
-          dataLabelAr: String(e.data_label_ar),
-          validityDays: Number(e.validity_days || 7),
-          networkType: String(e.network_type || '5G'),
-          smdpAddress: String(e.smdp_address),
-          activationCode: String(e.activation_code),
-          lpaString: String(e.lpa_string),
-          status: String(e.status || 'READY_TO_INSTALL'),
-          priceUsd: Number(e.price_usd || 0),
-          priceSyp: Number(e.price_syp || 0),
-          purchasedAt: e.purchased_at ? new Date(e.purchased_at).getTime() : Date.now(),
-          expiresAt:
-            (e.purchased_at ? new Date(e.purchased_at).getTime() : Date.now()) +
-            Number(e.validity_days || 7) * 86400 * 1000,
-        }));
+        .map((e: any) => {
+          const meta = esimMetaObj[String(e.id)];
+          return {
+            id: String(e.id),
+            userId: esimOwners[String(e.id)] || undefined,
+            iccid: String(e.iccid),
+            planId: String(e.plan_id),
+            countryNameAr: String(e.country_name_ar),
+            iso2: String(e.iso2 || 'un'),
+            dataLabelAr: String(e.data_label_ar),
+            validityDays: Number(e.validity_days || 7),
+            networkType: String(e.network_type || '5G'),
+            smdpAddress: String(e.smdp_address),
+            activationCode: String(e.activation_code),
+            lpaString: String(e.lpa_string),
+            status: String(e.status || 'READY_TO_INSTALL'),
+            upstreamOrderId: meta?.upstreamOrderId || undefined,
+            provisioningSource: meta?.provisioningSource || undefined,
+            priceUsd: Number(e.price_usd || 0),
+            priceSyp: Number(e.price_syp || 0),
+            purchasedAt: e.purchased_at ? new Date(e.purchased_at).getTime() : Date.now(),
+            expiresAt:
+              (e.purchased_at ? new Date(e.purchased_at).getTime() : Date.now()) +
+              Number(e.validity_days || 7) * 86400 * 1000,
+          };
+        });
 
   const mappedTopUps = topupRows
     .filter((t: any) => isStaffUser || (authUser && String(t.user_id) === authUser.id))
@@ -1090,6 +2049,11 @@ async function loadLiveSnapshotFromSupabase(authUser: AuthRecord | null) {
     pinnedCountries,
     pinnedServices,
     userNotifications,
+    grizzlyEsimSession,
+    digitalProvidersRaw,
+    digitalStoreConfig,
+    digitalOrdersRaw,
+    digitalCustomSectionsRaw,
   };
 }
 
@@ -2121,9 +3085,34 @@ app.get('/api/bootstrap', async (req, res) => {
       lowProviderBalanceThresholdUsd: serverConfig.lowProviderBalanceThresholdUsd,
       isProviderBalanceLow:
         balanceUsd !== null && balanceUsd < serverConfig.lowProviderBalanceThresholdUsd,
+      hasGrizzlyEsimSession: Boolean(dbSnap.grizzlyEsimSession && (dbSnap.grizzlyEsimSession.accessToken || dbSnap.grizzlyEsimSession.refreshToken)),
+      grizzlyEsimSessionMode:
+        dbSnap.grizzlyEsimSession && dbSnap.grizzlyEsimSession.refreshToken
+          ? 'AUTO_REFRESH'
+          : dbSnap.grizzlyEsimSession && dbSnap.grizzlyEsimSession.accessToken
+          ? 'TOKEN_ONLY'
+          : 'DISCONNECTED',
+      grizzlyEsimLastError: isStaff ? dbSnap.grizzlyEsimSession?.lastError || null : null,
+      grizzlyEsimLastSyncAt: isStaff ? dbSnap.grizzlyEsimSession?.lastSyncAt || null : null,
+      grizzlyEsimAccountLabel: isStaff ? dbSnap.grizzlyEsimSession?.accountLabel || null : null,
+      grizzlyEsimBalanceUsd: isStaff ? dbSnap.grizzlyEsimSession?.balanceUsd ?? null : null,
     },
     activeSmsOrders: dbSnap.smsOrdersFromDb,
     activeESimOrders: dbSnap.esimOrdersFromDb,
+    activeDigitalOrders: !authUser
+      ? []
+      : (dbSnap.digitalOrdersRaw || [])
+          .filter((o: any) => isStaff || String(o?.userId || '') === String(authUser.id))
+          .map((o: any) => {
+            if (isStaff) return o;
+            const { providerName: _omit, ...safeOrder } = o;
+            return safeOrder;
+          }),
+    digitalStoreConfig: dbSnap.digitalStoreConfig,
+    digitalCustomSections: (dbSnap.digitalCustomSectionsRaw || []).filter((s: any) => s.isEnabled !== false),
+    ...(isStaff
+      ? { digitalProviders: (dbSnap.digitalProvidersRaw || []).map(toDigitalProviderView) }
+      : {}),
     paymentHistory: dbSnap.paymentHistoryFromDb,
     serverNowMs: Date.now(),
   });
@@ -3587,6 +4576,7 @@ app.get('/api/grizzly/esim/catalog', async (req, res) => {
         return {
           id: planId,
           rawPlanId: Number(item.id),
+          version: item.version ? String(item.version) : undefined,
           nameEn: String(item.name || ''),
           countryId: String(primaryCountry?.external_id || primaryCountry?.id || '0'),
           countryNameAr:
@@ -3743,6 +4733,103 @@ app.post('/api/grizzly/esim/buy', async (req, res) => {
     }
   }
 
+  let upstreamOrderId = '';
+  let instantGrizzlyInst: { lpaString: string; smdpAddress: string; activationCode: string; iccid: string } | null = null;
+  const rawPlanId =
+    Number(plan.rawPlanId || 0) ||
+    Number(String(plan.id || '').replace(/^grz-esim-/, '')) ||
+    0;
+
+  if (!claimedLpa) {
+    const grizzlySession = await loadGrizzlyEsimSession();
+    if (!grizzlySession || (!grizzlySession.accessToken && !grizzlySession.refreshToken)) {
+      return res.status(400).json({
+        error: 'التسليم التلقائي لـ eSIM يتطلب ربط جلسة حساب غرزلي من لوحة الإدارة -> إعدادات الـ API.',
+        code: 'GRIZZLY_ESIM_SESSION_REQUIRED',
+      });
+    }
+    if (!rawPlanId || !Number.isFinite(rawPlanId)) {
+      return res.status(400).json({
+        error: 'هذه الباقة لا تدعم الإصدار التلقائي من غرزلي ولا تتوفر لها شريحة في المخزون.',
+      });
+    }
+
+    let planVersion = String(plan.version || '').trim();
+    if (!planVersion) {
+      const freshMeta = await resolveFreshGrizzlyPlanVersion(rawPlanId, String(plan.iso2 || ''));
+      if (freshMeta?.version) planVersion = freshMeta.version;
+    }
+    if (!planVersion) {
+      return res.status(400).json({
+        error: 'تعذر جلب نسخة الباقة المحدثة من غرزلي. يرجى تحديث القائمة والمحاولة مجدداً.',
+      });
+    }
+
+    const idempotencyKey = crypto.randomBytes(24).toString('hex');
+    const createOrderResp = await grizzlyWebRequest('/esim/orders', {
+      method: 'POST',
+      headers: { 'Idempotency-Key': idempotencyKey },
+      body: JSON.stringify({
+        plan_id: Number(rawPlanId),
+        version: planVersion,
+        operation_type: 'new_esim',
+      }),
+      timeoutMs: 12000,
+    });
+
+    if (!createOrderResp.ok) {
+      const upMsg = String(createOrderResp.data?.message || createOrderResp.data?.error || createOrderResp.error || '');
+      if (upMsg === 'ESIM_PRICE_CHANGED') {
+        esimLiveCache.clear();
+        return res.status(409).json({
+          error: 'تغيّر سعر الباقة للتو لدى غرزلي — يرجى تحديث الباقات والمحاولة مجدداً.',
+          code: 'ESIM_PRICE_CHANGED',
+        });
+      }
+      if (createOrderResp.status === 401 || createOrderResp.status === 403) {
+        return res.status(503).json({
+          error: 'انتهت صلاحية جلسة حساب غرزلي على الخادم — يرجى تحديث ربط الجلسة من لوحة الإدارة.',
+          code: 'GRIZZLY_SESSION_EXPIRED',
+        });
+      }
+      if (upMsg.toLowerCase().includes('balance') || createOrderResp.status === 402) {
+        return res.status(503).json({
+          error: 'تعذر إتمام الطلب لدى المزود الرئيسي حالياً (الرصيد). لم يتم خصم أي مبلغ من محفظتك.',
+          code: 'PROVIDER_BALANCE_LOW',
+        });
+      }
+      return res.status(502).json({
+        error: `تعذر إصدار الشريحة تلقائياً من غرزلي (${upMsg || `HTTP_${createOrderResp.status}`}). لم يتم خصم أي مبلغ.`,
+      });
+    }
+
+    const createdOrder = createOrderResp.data?.order || createOrderResp.data || {};
+    upstreamOrderId = String(createdOrder?.id || '').trim();
+    if (!upstreamOrderId) {
+      return res.status(502).json({
+        error: 'لم يُرجع مزود غرزلي رقم طلب صالح. لم يتم خصم أي مبلغ من محفظتك.',
+      });
+    }
+
+    await new Promise((r) => setTimeout(r, 900));
+    const quickOrdResp = await grizzlyWebRequest(`/esim/orders/${encodeURIComponent(upstreamOrderId)}`);
+    const qOrd = quickOrdResp.data?.order || quickOrdResp.data || {};
+    if (String(qOrd?.status || '') === 'completed' || String(qOrd?.step || '') === 'done') {
+      const quickInstResp = await grizzlyWebRequest(
+        `/esim/orders/${encodeURIComponent(upstreamOrderId)}/installation`
+      );
+      if (quickInstResp.ok) {
+        const norm = normalizeGrizzlyInstallation(
+          quickInstResp.data,
+          String(qOrd?.iccid || qOrd?.profile?.iccid || '')
+        );
+        if (norm.smdpAddress && norm.activationCode && norm.lpaString) {
+          instantGrizzlyInst = norm;
+        }
+      }
+    }
+  }
+
   buyer.balanceUsd = Number((buyer.balanceUsd - finalPriceUsd).toFixed(2));
   userWalletUsd = buyer.balanceUsd;
 
@@ -3751,10 +4838,14 @@ app.post('/api/grizzly/esim/buy', async (req, res) => {
       ? 102400
       : Math.max(100, Math.round(Number(plan.dataAmountGb || 1) * 1024));
 
-  const isInstantLpa = Boolean(claimedLpa);
+  const isInstantReady = Boolean(claimedLpa || instantGrizzlyInst);
   const newESim = {
     id: orderId,
-    iccid: isInstantLpa ? String(claimedLpa.iccid || 'VERIFIED-ESIM') : 'قيد التجهيز',
+    iccid: claimedLpa
+      ? String(claimedLpa.iccid || 'VERIFIED-ESIM')
+      : instantGrizzlyInst
+      ? instantGrizzlyInst.iccid
+      : 'قيد التجهيز',
     planId: String(plan.id),
     countryNameAr: String(claimedLpa?.country_name_ar || plan.countryNameAr || plan.countryNameEn || 'Global'),
     iso2: String(claimedLpa?.iso2 || plan.iso2 || 'gl').toLowerCase(),
@@ -3763,10 +4854,24 @@ app.post('/api/grizzly/esim/buy', async (req, res) => {
     usedDataMb: 0,
     validityDays: Number(plan.validityDays || 7),
     networkType: String(plan.networkType || '5G / LTE'),
-    smdpAddress: isInstantLpa ? String(claimedLpa.smdp_address || '') : '',
-    activationCode: isInstantLpa ? String(claimedLpa.activation_code || '') : '',
-    lpaString: isInstantLpa ? String(claimedLpa.lpa_string || '') : '',
-    status: isInstantLpa ? 'READY_TO_INSTALL' : 'PENDING_PROVISIONING',
+    smdpAddress: claimedLpa
+      ? String(claimedLpa.smdp_address || '')
+      : instantGrizzlyInst
+      ? instantGrizzlyInst.smdpAddress
+      : '',
+    activationCode: claimedLpa
+      ? String(claimedLpa.activation_code || '')
+      : instantGrizzlyInst
+      ? instantGrizzlyInst.activationCode
+      : '',
+    lpaString: claimedLpa
+      ? String(claimedLpa.lpa_string || '')
+      : instantGrizzlyInst
+      ? instantGrizzlyInst.lpaString
+      : '',
+    status: isInstantReady ? 'READY_TO_INSTALL' : 'PENDING_PROVISIONING',
+    upstreamOrderId: upstreamOrderId || undefined,
+    provisioningSource: claimedLpa ? 'LPA_INVENTORY' : 'GRIZZLY_AUTO',
     baseCostUsd: Number(plan.baseCostUsd || 0),
     priceUsd: finalPriceUsd,
     priceSyp: finalPriceSyp,
@@ -3778,53 +4883,125 @@ app.post('/api/grizzly/esim/buy', async (req, res) => {
   (newESim as any).userId = buyer.id;
   activeESimOrders.unshift(newESim);
   persistOrdersAndPayments();
-  const esimOwners = await getKvValue<Record<string, string>>('esim_order_owners', {});
+  const [esimOwners, esimMetaMap, claimedMap] = await Promise.all([
+    getKvValue<Record<string, string>>('esim_order_owners', {}),
+    getKvValue<Record<string, ServerEsimOrderMeta>>('esim_order_meta', {}),
+    upstreamOrderId && instantGrizzlyInst
+      ? getKvValue<Record<string, string>>('esim_claimed_upstream_ids', {})
+      : Promise.resolve(null),
+  ]);
   esimOwners[newESim.id] = buyer.id;
+  if (upstreamOrderId) {
+    esimMetaMap[newESim.id] = {
+      upstreamOrderId,
+      rawPlanId: rawPlanId || undefined,
+      iso2: newESim.iso2,
+      dataLabelAr: newESim.dataLabelAr,
+      provisioningSource: 'GRIZZLY_AUTO',
+      createdAt: Date.now(),
+      lastStep: instantGrizzlyInst ? 'done' : 'pending',
+    };
+  }
+  if (claimedMap && upstreamOrderId) {
+    claimedMap[upstreamOrderId] = newESim.id;
+  }
+
   await Promise.all([
     setKvValue('esim_order_owners', esimOwners),
+    upstreamOrderId ? setKvValue('esim_order_meta', esimMetaMap) : Promise.resolve(),
+    claimedMap ? setKvValue('esim_claimed_upstream_ids', claimedMap) : Promise.resolve(),
     supabaseSyncESimOrder(newESim),
     supabaseSyncWallet(buyer.id, buyer.nameAr, buyer.email, buyer.balanceUsd, buyer.role),
     supabasePatch('auth_users', `id=eq.${encodeURIComponent(buyer.id)}`, { balance_usd: buyer.balanceUsd }),
     supabaseInsertActivityLog(
-      isInstantLpa ? 'ESIM_BUY' : 'ESIM_BUY_PENDING',
-      isInstantLpa
-        ? `شراء شريحة eSIM (${newESim.countryNameAr})`
-        : `طلب eSIM قيد التفعيل الإداري (${newESim.countryNameAr})`,
-      `باقة ${newESim.dataLabelAr} — المعرف: ${newESim.id}`,
+      isInstantReady ? 'ESIM_BUY' : 'ESIM_BUY_PENDING',
+      isInstantReady
+        ? `شراء وإصدار شريحة eSIM (${newESim.countryNameAr})`
+        : `إرسال طلب eSIM للتفعيل التلقائي من غرزلي (${newESim.countryNameAr})`,
+      `باقة ${newESim.dataLabelAr} — المعرف: ${newESim.id}${upstreamOrderId ? ` · Grizzly #${upstreamOrderId}` : ''}`,
       finalPriceUsd,
       Math.max(0, Number((finalPriceUsd - Number(plan.baseCostUsd || 0)).toFixed(2)))
     ),
   ]);
 
-  if (!isInstantLpa) {
+  if (!isInstantReady) {
     await pushAccountNotificationToDb(
       buyer.id,
       'order',
-      `تم استلام طلب eSIM (${newESim.countryNameAr})`,
-      `باقة ${newESim.dataLabelAr} قيد التجهيز الآن، وستصلك بيانات التثبيت ورمز QR فور تفعيلها.`,
+      `تم إرسال طلب eSIM للتفعيل التلقائي (${newESim.countryNameAr})`,
+      `باقة ${newESim.dataLabelAr} قيد التجهيز الآلي من المزود الآن، وستصلك بيانات التثبيت ورمز QR تلقائياً فور جهوزيتها.`,
       { tag: `esim-pending-${newESim.id}` }
-    );
-    const staffIds = Array.from(authUsers.values())
-      .filter((u) => u.role === 'ADMIN' || u.role === 'MODERATOR')
-      .map((u) => u.id);
-    await Promise.all(
-      staffIds.map((sid) =>
-        pushAccountNotificationToDb(
-          sid,
-          'order',
-          `طلب eSIM جديد يحتاج تسليم (${newESim.countryNameAr})`,
-          `العميل ${buyer.nameAr} طلب باقة ${newESim.dataLabelAr} بقيمة $${finalPriceUsd.toFixed(2)}. يرجى إدخال SM-DP+ و Activation Code من قسم الطلبات.`,
-          { tag: `admin-esim-pending-${newESim.id}` }
-        )
-      )
     );
   }
 
   res.json({
     esimOrder: newESim,
-    isPendingProvisioning: !isInstantLpa,
+    isPendingProvisioning: !isInstantReady,
     walletUsd: buyer.balanceUsd,
     walletSyp: Math.round(buyer.balanceUsd * serverConfig.usdToSypRate),
+  });
+});
+
+app.get('/api/grizzly/esim/poll', async (req, res) => {
+  const authUser = await resolveAuthUserFromRequest(req);
+  if (!authUser) {
+    return res.status(401).json({ error: 'يرجى تسجيل الدخول أولاً.' });
+  }
+  const isStaffCaller = authUser.role === 'ADMIN' || authUser.role === 'MODERATOR';
+  const [esimOwners, pendingRows] = await Promise.all([
+    getKvValue<Record<string, string>>('esim_order_owners', {}),
+    supabaseSelect<any>('esim_orders', '?status=eq.PENDING_PROVISIONING&order=purchased_at.desc&limit=30'),
+  ]);
+  const scopedPending = pendingRows.filter((e: any) => {
+    if (isStaffCaller) return true;
+    const ownerId = esimOwners[String(e.id)] || e.user_id || '';
+    return Boolean(ownerId && String(ownerId) === authUser.id);
+  });
+  const syncSummary = await syncPendingEsimOrdersWithGrizzly(scopedPending, esimOwners);
+
+  const [updatedRows, walletRows, esimMetaMap] = await Promise.all([
+    supabaseSelect<any>('esim_orders', '?select=*&order=purchased_at.desc&limit=100'),
+    supabaseSelect<any>('user_wallets', `?user_id=eq.${encodeURIComponent(authUser.id)}&limit=1`),
+    getKvValue<Record<string, ServerEsimOrderMeta>>('esim_order_meta', {}),
+  ]);
+  const activeOrdersList = updatedRows
+    .filter((e: any) => {
+      if (isStaffCaller) return true;
+      const ownerId = esimOwners[String(e.id)] || e.user_id || '';
+      return Boolean(ownerId && String(ownerId) === authUser.id);
+    })
+    .map((e: any) => {
+      const meta = esimMetaMap?.[String(e.id)];
+      return {
+        id: String(e.id),
+        userId: esimOwners[String(e.id)] || undefined,
+        iccid: String(e.iccid),
+        planId: String(e.plan_id),
+        countryNameAr: String(e.country_name_ar),
+        iso2: String(e.iso2 || 'un'),
+        dataLabelAr: String(e.data_label_ar),
+        validityDays: Number(e.validity_days || 7),
+        networkType: String(e.network_type || '5G'),
+        smdpAddress: String(e.smdp_address),
+        activationCode: String(e.activation_code),
+        lpaString: String(e.lpa_string),
+        status: String(e.status || 'READY_TO_INSTALL'),
+        upstreamOrderId: meta?.upstreamOrderId || undefined,
+        provisioningSource: meta?.provisioningSource || undefined,
+        priceUsd: Number(e.price_usd || 0),
+        priceSyp: Number(e.price_syp || 0),
+        purchasedAt: e.purchased_at ? new Date(e.purchased_at).getTime() : Date.now(),
+        expiresAt:
+          (e.purchased_at ? new Date(e.purchased_at).getTime() : Date.now()) +
+          Number(e.validity_days || 7) * 86400 * 1000,
+      };
+    });
+  const liveWalletUsd = Number((walletRows[0]?.balance_usd ?? authUser.balanceUsd ?? 0).toFixed(2));
+  res.json({
+    activeESimOrders: activeOrdersList,
+    walletUsd: liveWalletUsd,
+    walletSyp: Math.round(liveWalletUsd * serverConfig.usdToSypRate),
+    syncSummary,
   });
 });
 
@@ -7285,6 +8462,584 @@ function startBackgroundOtpWatcher() {
       bgOtpWatcherRunning = false;
     }
   }, 1500);
+}
+
+interface GrizzlyEsimSessionRecord {
+  accessToken: string;
+  refreshToken: string;
+  sessionToken?: string;
+  accessExpiresAt?: number | null;
+  accountLabel?: string | null;
+  balanceUsd?: number | null;
+  lastSyncAt?: number | null;
+  lastError?: string | null;
+  updatedAt?: number;
+}
+
+interface ServerEsimOrderMeta {
+  upstreamOrderId?: string;
+  rawPlanId?: number;
+  iso2?: string;
+  dataLabelAr?: string;
+  provisioningSource?: 'LPA_INVENTORY' | 'GRIZZLY_AUTO';
+  createdAt?: number;
+  lastCheckedAt?: number;
+  lastStep?: string;
+}
+
+function parseJwtExpServer(token: string): number | null {
+  try {
+    const parts = String(token || '').split('.');
+    if (parts.length < 2) return null;
+    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const pad = b64.padEnd(4 * Math.ceil(b64.length / 4), '=');
+    const parsed = JSON.parse(Buffer.from(pad, 'base64').toString('utf8'));
+    const exp = Number(parsed?.exp);
+    return Number.isFinite(exp) && exp > 0 ? exp : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseCookiesServer(cookieHeader: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const part of String(cookieHeader || '').split(';')) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const k = part.slice(0, eq).trim();
+    const v = part.slice(eq + 1).trim();
+    if (k) {
+      try {
+        out[k] = decodeURIComponent(v);
+      } catch {
+        out[k] = v;
+      }
+    }
+  }
+  return out;
+}
+
+function parseGrizzlySessionInputServer(
+  rawSessionText?: string,
+  explicitAccessToken?: string,
+  explicitRefreshToken?: string
+): { accessToken: string; refreshToken: string; sessionToken?: string } {
+  let accessToken = String(explicitAccessToken || '').trim().replace(/^Bearer\s+/i, '');
+  let refreshToken = String(explicitRefreshToken || '').trim();
+  let sessionToken = '';
+  const raw = String(rawSessionText || '').trim();
+  if (raw) {
+    if (raw.startsWith('{')) {
+      try {
+        const obj = JSON.parse(raw);
+        if (!accessToken) {
+          accessToken = String(
+            obj?.accessToken || obj?.access_token || obj?.authToken || obj?.token || ''
+          )
+            .trim()
+            .replace(/^Bearer\s+/i, '');
+        }
+        if (!refreshToken) {
+          refreshToken = String(obj?.refreshToken || obj?.refresh_token || '').trim();
+        }
+        if (!sessionToken && obj?.sessionToken) {
+          sessionToken = String(obj.sessionToken).trim();
+        }
+        if (obj?.cookie && (!accessToken || !refreshToken)) {
+          const pc = parseCookiesServer(String(obj.cookie));
+          if (!accessToken && pc.authToken) accessToken = pc.authToken.trim();
+          if (!refreshToken && pc.refreshToken) refreshToken = pc.refreshToken.trim();
+          if (!sessionToken && pc.sessionToken) sessionToken = pc.sessionToken.trim();
+        }
+      } catch {}
+    } else if (raw.includes('=') && (raw.includes('authToken') || raw.includes('refreshToken') || raw.includes(';'))) {
+      const pc = parseCookiesServer(raw);
+      if (!accessToken && pc.authToken) accessToken = pc.authToken.trim();
+      if (!refreshToken && pc.refreshToken) refreshToken = pc.refreshToken.trim();
+      if (!sessionToken && pc.sessionToken) sessionToken = pc.sessionToken.trim();
+    } else if (!accessToken) {
+      accessToken = raw.replace(/^Bearer\s+/i, '').trim();
+    }
+  }
+  return { accessToken, refreshToken, sessionToken };
+}
+
+async function loadGrizzlyEsimSession(): Promise<GrizzlyEsimSessionRecord | null> {
+  const stored = await getKvValue<GrizzlyEsimSessionRecord | null>('grizzly_esim_session', null);
+  const envAccess = (process.env.GRIZZLY_ESIM_ACCESS_TOKEN || '').trim();
+  const envRefresh = (process.env.GRIZZLY_ESIM_REFRESH_TOKEN || '').trim();
+  if (stored && (stored.accessToken || stored.refreshToken)) {
+    return {
+      accessToken: String(stored.accessToken || envAccess || '').trim(),
+      refreshToken: String(stored.refreshToken || envRefresh || '').trim(),
+      sessionToken: stored.sessionToken ? String(stored.sessionToken).trim() : undefined,
+      accessExpiresAt:
+        Number(stored.accessExpiresAt || 0) ||
+        parseJwtExpServer(String(stored.accessToken || envAccess || '')),
+      accountLabel: stored.accountLabel || null,
+      balanceUsd: typeof stored.balanceUsd === 'number' ? stored.balanceUsd : null,
+      lastSyncAt: typeof stored.lastSyncAt === 'number' ? stored.lastSyncAt : null,
+      lastError: stored.lastError || null,
+      updatedAt: stored.updatedAt || Date.now(),
+    };
+  }
+  if (envAccess || envRefresh) {
+    return {
+      accessToken: envAccess,
+      refreshToken: envRefresh,
+      accessExpiresAt: parseJwtExpServer(envAccess),
+      updatedAt: Date.now(),
+    };
+  }
+  return null;
+}
+
+async function refreshGrizzlyEsimSession(
+  session: GrizzlyEsimSessionRecord
+): Promise<{ ok: boolean; session: GrizzlyEsimSessionRecord; error?: string }> {
+  const nowSec = Math.floor(Date.now() / 1000);
+  try {
+    const canRefresh = Boolean(session.refreshToken);
+    const canMigrate = !canRefresh && Boolean(session.accessToken);
+    if (!canRefresh && !canMigrate) {
+      return { ok: false, session, error: 'MISSING_REFRESH_OR_ACCESS_TOKEN' };
+    }
+    const endpoint = canRefresh
+      ? 'https://grizzlysms.com/api/auth/refresh'
+      : 'https://grizzlysms.com/api/auth/migrate';
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      'User-Agent': 'Mozilla/5.0',
+    };
+    if (canMigrate) headers.Authorization = `Bearer ${session.accessToken}`;
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(canRefresh ? { refresh_token: session.refreshToken } : {}),
+      signal: AbortSignal.timeout(8000),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      const msg = String(data?.message || data?.error || `HTTP_${resp.status}`);
+      const nextSession: GrizzlyEsimSessionRecord = {
+        ...session,
+        lastError: `AUTH_REFRESH_FAILED: ${msg}`,
+        updatedAt: Date.now(),
+      };
+      await setKvValue('grizzly_esim_session', nextSession);
+      return { ok: false, session: nextSession, error: msg };
+    }
+    const nextAccess = String(data?.access_token || data?.token || '').trim();
+    const nextRefresh = String(data?.refresh_token || session.refreshToken || '').trim();
+    if (!nextAccess) return { ok: false, session, error: 'INCOMPLETE_REFRESH_RESPONSE' };
+    const expSec =
+      Number(data?.access_token_expires_at) ||
+      (data?.expires_in ? nowSec + Number(data.expires_in) : null) ||
+      parseJwtExpServer(nextAccess) ||
+      nowSec + 3600;
+    const updatedSession: GrizzlyEsimSessionRecord = {
+      ...session,
+      accessToken: nextAccess,
+      refreshToken: nextRefresh,
+      accessExpiresAt: expSec,
+      lastError: null,
+      lastSyncAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    await setKvValue('grizzly_esim_session', updatedSession);
+    return { ok: true, session: updatedSession };
+  } catch (e: any) {
+    return { ok: false, session, error: e?.message || 'NETWORK_ERROR' };
+  }
+}
+
+async function grizzlyWebRequest(
+  apiPath: string,
+  init: { method?: string; headers?: Record<string, string>; body?: string; timeoutMs?: number } = {}
+): Promise<{ ok: boolean; status: number; data: any; session: GrizzlyEsimSessionRecord | null; error?: string }> {
+  let session = await loadGrizzlyEsimSession();
+  if (!session || (!session.accessToken && !session.refreshToken)) {
+    return { ok: false, status: 401, data: null, session: null, error: 'NO_GRIZZLY_ESIM_SESSION' };
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expiresSoon = Boolean(session.accessExpiresAt && session.accessExpiresAt - 60 <= nowSec);
+  if ((!session.accessToken || expiresSoon) && session.refreshToken) {
+    const refreshed = await refreshGrizzlyEsimSession(session);
+    session = refreshed.session;
+  }
+  const runOnce = async (tok: string) => {
+    const reqHeaders: Record<string, string> = {
+      Accept: 'application/json',
+      'User-Agent': 'Mozilla/5.0',
+      Authorization: `Bearer ${tok}`,
+      ...(init.headers || {}),
+    };
+    if (init.body && !reqHeaders['Content-Type']) {
+      reqHeaders['Content-Type'] = 'application/json';
+    }
+    const resp = await fetch(`https://grizzlysms.com/api${apiPath}`, {
+      method: init.method || 'GET',
+      headers: reqHeaders,
+      body: init.body,
+      signal: AbortSignal.timeout(init.timeoutMs || 10000),
+    });
+    const data = await resp.json().catch(() => ({}));
+    return { resp, data };
+  };
+  let res = await runOnce(session.accessToken);
+  if (res.resp.status === 401 && (session.refreshToken || session.accessToken)) {
+    const refreshed = await refreshGrizzlyEsimSession(session);
+    if (refreshed.ok && refreshed.session.accessToken) {
+      session = refreshed.session;
+      res = await runOnce(session.accessToken);
+    }
+  }
+  if (res.resp.status === 401 || res.resp.status === 403) {
+    const errMsg = String(res.data?.message || res.data?.error || `HTTP_${res.resp.status}`);
+    await setKvValue('grizzly_esim_session', {
+      ...session,
+      lastError: `SESSION_EXPIRED: ${errMsg}`,
+      updatedAt: Date.now(),
+    });
+    return { ok: false, status: res.resp.status, data: res.data, session, error: errMsg };
+  }
+  return { ok: res.resp.ok, status: res.resp.status, data: res.data, session };
+}
+
+function normalizeGrizzlyInstallation(inst: any, fallbackIccid?: string) {
+  let lpaString = String(inst?.lpa_code || inst?.lpa || inst?.lpaString || '').trim();
+  let smdpAddress = String(inst?.smdp_address || inst?.smdp || inst?.smdpAddress || '').trim();
+  let activationCode = String(inst?.activation_code || inst?.code || inst?.activationCode || '').trim();
+  if (lpaString && lpaString.toUpperCase().startsWith('LPA:') && (!smdpAddress || !activationCode)) {
+    const parts = lpaString.split('$');
+    if (!smdpAddress && parts[1]) smdpAddress = parts[1].trim();
+    if (!activationCode && parts[2]) activationCode = parts[2].trim();
+  }
+  if (!lpaString && smdpAddress && activationCode) {
+    lpaString = `LPA:1$${smdpAddress}$${activationCode}`;
+  }
+  const iccid = String(fallbackIccid || inst?.iccid || '').trim() || 'VERIFIED-ESIM';
+  return { lpaString, smdpAddress, activationCode, iccid };
+}
+
+async function resolveFreshGrizzlyPlanVersion(
+  rawPlanId: number,
+  countryIso?: string
+): Promise<{ id: number; version: string; salePriceUsd?: number } | null> {
+  const tryFetch = async (countryParam?: string, page = 1) => {
+    const u = new URL('https://grizzlysms.com/api/esim/plans');
+    u.searchParams.set('page', String(page));
+    u.searchParams.set('limit', '100');
+    if (countryParam && countryParam !== 'GL' && countryParam !== 'ALL' && countryParam !== 'UN') {
+      u.searchParams.set('country', countryParam.toUpperCase());
+    }
+    const resp = await fetch(u.toString(), {
+      headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0' },
+      signal: AbortSignal.timeout(6500),
+    });
+    if (!resp.ok) return null;
+    const data = await resp.json().catch(() => ({}));
+    const items = Array.isArray(data?.items) ? data.items : [];
+    const hit = items.find((it: any) => Number(it?.id) === Number(rawPlanId));
+    if (hit && hit.version) {
+      return {
+        id: Number(hit.id),
+        version: String(hit.version),
+        salePriceUsd: Number(hit.sale_price_usd || 0) || undefined,
+      };
+    }
+    return null;
+  };
+  if (countryIso) {
+    const byCountry = await tryFetch(countryIso, 1);
+    if (byCountry) return byCountry;
+  }
+  for (let p = 1; p <= 3; p++) {
+    const byPage = await tryFetch(undefined, p);
+    if (byPage) return byPage;
+  }
+  return null;
+}
+
+async function syncPendingEsimOrdersWithGrizzly(
+  pendingRows: any[],
+  esimOwners: Record<string, string>
+): Promise<{
+  fulfilledCount: number;
+  refundedCount: number;
+  remainingPendingCount: number;
+  delivered: number;
+  refunded: number;
+  pending: number;
+}> {
+  if (!pendingRows.length) {
+    return { fulfilledCount: 0, refundedCount: 0, remainingPendingCount: 0, delivered: 0, refunded: 0, pending: 0 };
+  }
+  const session = await loadGrizzlyEsimSession();
+  if (!session || (!session.accessToken && !session.refreshToken)) {
+    return {
+      fulfilledCount: 0,
+      refundedCount: 0,
+      remainingPendingCount: pendingRows.length,
+      delivered: 0,
+      refunded: 0,
+      pending: pendingRows.length,
+    };
+  }
+  const [esimMetaMapRaw, claimedMapRaw] = await Promise.all([
+    getKvValue<Record<string, ServerEsimOrderMeta>>('esim_order_meta', {}),
+    getKvValue<Record<string, string>>('esim_claimed_upstream_ids', {}),
+  ]);
+  const esimMetaMap: Record<string, ServerEsimOrderMeta> =
+    esimMetaMapRaw && typeof esimMetaMapRaw === 'object' ? { ...esimMetaMapRaw } : {};
+  const claimedMap: Record<string, string> =
+    claimedMapRaw && typeof claimedMapRaw === 'object' ? { ...claimedMapRaw } : {};
+
+  let metaDirty = false;
+  let fulfilledCount = 0;
+  let refundedCount = 0;
+  let cachedUpstreamList: { orders: any[]; profiles: any[] } | null = null;
+
+  const ensureUpstreamList = async () => {
+    if (cachedUpstreamList) return cachedUpstreamList;
+    const [ordRes, profRes] = await Promise.all([
+      grizzlyWebRequest('/esim/orders?limit=60'),
+      grizzlyWebRequest('/esim/profiles?limit=60'),
+    ]);
+    cachedUpstreamList = {
+      orders: Array.isArray(ordRes.data?.items) ? ordRes.data.items : [],
+      profiles: Array.isArray(profRes.data?.items) ? profRes.data.items : [],
+    };
+    return cachedUpstreamList;
+  };
+
+  for (const row of pendingRows) {
+    const cleanId = String(row.id);
+    const meta = esimMetaMap[cleanId] || {};
+    const ownerId = esimOwners[cleanId] || row.user_id || undefined;
+    let upstreamId = meta.upstreamOrderId ? String(meta.upstreamOrderId) : '';
+
+    if (!upstreamId) {
+      const list = await ensureUpstreamList();
+      const rawPlanId =
+        Number(meta.rawPlanId || 0) ||
+        Number(String(row.plan_id || '').replace(/^grz-esim-/, '')) ||
+        0;
+      const purchasedMs = row.purchased_at ? new Date(row.purchased_at).getTime() : 0;
+      const rowIso2 = String(row.iso2 || '').toUpperCase();
+      const rowDays = Number(row.validity_days || 0);
+      const matchedUpstream = list.orders.find((uOrd: any) => {
+        const uid = String(uOrd?.id || '');
+        if (!uid || claimedMap[uid]) return false;
+        if (String(uOrd?.status || '') !== 'completed' && String(uOrd?.step || '') !== 'done') return false;
+        const uPlanId = Number(uOrd?.plan_id || uOrd?.plan?.id || 0);
+        const rawCreated = uOrd?.created_at;
+        let uCreatedMs = Date.now();
+        if (typeof rawCreated === 'number' || (typeof rawCreated === 'string' && /^\d+$/.test(rawCreated.trim()))) {
+          const n = Number(rawCreated);
+          uCreatedMs = n < 1e12 ? n * 1000 : n;
+        } else if (rawCreated) {
+          const parsedTs = new Date(rawCreated).getTime();
+          if (Number.isFinite(parsedTs)) uCreatedMs = parsedTs;
+        }
+        if (purchasedMs && uCreatedMs + 10 * 60_000 < purchasedMs) return false;
+        if (rawPlanId && uPlanId === rawPlanId) return true;
+        const uIso = String(
+          uOrd?.country?.iso2 ||
+            uOrd?.plan?.countries?.[0]?.iso2 ||
+            uOrd?.snapshot?.coverage?.[0] ||
+            uOrd?.snapshot?.countries?.[0]?.iso2 ||
+            ''
+        ).toUpperCase();
+        if (!rowIso2 || !uIso || uIso !== rowIso2) return false;
+        const uDays = Number(uOrd?.snapshot?.duration_days || uOrd?.plan?.duration_days || 0);
+        if (rowDays > 0 && uDays > 0 && rowDays !== uDays) return false;
+        return true;
+      });
+      if (matchedUpstream?.id) {
+        upstreamId = String(matchedUpstream.id);
+        esimMetaMap[cleanId] = { ...meta, upstreamOrderId: upstreamId };
+        metaDirty = true;
+      }
+    }
+
+    if (!upstreamId) continue;
+
+    const ordResp = await grizzlyWebRequest(`/esim/orders/${encodeURIComponent(upstreamId)}`);
+    if (!ordResp.ok && ordResp.status === 401) break;
+    const upstreamOrder = ordResp.data?.order || ordResp.data || null;
+    if (!upstreamOrder || typeof upstreamOrder !== 'object') continue;
+
+    const uStatus = String(upstreamOrder.status || '').toLowerCase();
+    const uStep = String(upstreamOrder.step || '').toLowerCase();
+    esimMetaMap[cleanId] = {
+      ...(esimMetaMap[cleanId] || {}),
+      upstreamOrderId: upstreamId,
+      lastCheckedAt: Date.now(),
+      lastStep: uStep || uStatus,
+    };
+    metaDirty = true;
+
+    if (uStatus === 'failed' || uStep === 'failed' || uStep === 'refunded') {
+      const cancelledRows = await supabasePatchReturning<any>(
+        'esim_orders',
+        `id=eq.${encodeURIComponent(cleanId)}&status=eq.PENDING_PROVISIONING`,
+        { status: 'CANCELLED' }
+      );
+      if (cancelledRows.length > 0) {
+        const localOrd = activeESimOrders.find((o) => o.id === cleanId);
+        if (localOrd) {
+          localOrd.status = 'CANCELLED';
+          persistOrdersAndPayments();
+        }
+        const priceUsd = Number(row.price_usd || 0);
+        const countryAr = String(row.country_name_ar || '');
+        if (ownerId && priceUsd > 0) {
+          const targetUser = Array.from(authUsers.values()).find((u) => u.id === ownerId);
+          const walletRows = await supabaseSelect<any>(
+            'user_wallets',
+            `?user_id=eq.${encodeURIComponent(ownerId)}&limit=1`
+          );
+          const curBal = walletRows[0] ? Number(walletRows[0].balance_usd || 0) : Number(targetUser?.balanceUsd || 0);
+          const nextBal = Number((curBal + priceUsd).toFixed(2));
+          if (targetUser) targetUser.balanceUsd = nextBal;
+          await Promise.all([
+            supabaseSyncWallet(
+              ownerId,
+              targetUser?.nameAr || walletRows[0]?.user_name_ar || 'عميل المنصة',
+              targetUser?.email || walletRows[0]?.email_or_phone || ownerId,
+              nextBal,
+              targetUser?.role || walletRows[0]?.role || 'USER'
+            ),
+            supabasePatch('auth_users', `id=eq.${encodeURIComponent(ownerId)}`, { balance_usd: nextBal }),
+            pushAccountNotificationToDb(
+              ownerId,
+              'wallet',
+              `تعذر إصدار شريحة eSIM (${countryAr}) وتم استرداد الرصيد`,
+              `تم إلغاء الطلب تلقائياً وإعادة مبلغ $${priceUsd.toFixed(2)} إلى محفظتك فوراً.`,
+              { tag: `esim-refund-${cleanId}` }
+            ),
+          ]);
+        }
+        refundedCount++;
+      }
+      continue;
+    }
+
+    if (uStatus === 'completed' || uStep === 'done') {
+      const instResp = await grizzlyWebRequest(
+        `/esim/orders/${encodeURIComponent(upstreamId)}/installation`
+      );
+      if (!instResp.ok) continue;
+      let resolvedIccid = String(upstreamOrder.iccid || upstreamOrder.profile?.iccid || '').trim();
+      if (!resolvedIccid && (upstreamOrder.profile_id || upstreamOrder.profile?.id)) {
+        const list = await ensureUpstreamList();
+        const prof = list.profiles.find(
+          (p: any) => String(p?.id) === String(upstreamOrder.profile_id || upstreamOrder.profile?.id)
+        );
+        if (prof?.iccid) resolvedIccid = String(prof.iccid).trim();
+      }
+      const norm = normalizeGrizzlyInstallation(instResp.data, resolvedIccid);
+      if (norm.smdpAddress && norm.activationCode && norm.lpaString) {
+        const updatedRows = await supabasePatchReturning<any>(
+          'esim_orders',
+          `id=eq.${encodeURIComponent(cleanId)}&status=eq.PENDING_PROVISIONING`,
+          {
+            iccid: norm.iccid,
+            smdp_address: norm.smdpAddress,
+            activation_code: norm.activationCode,
+            lpa_string: norm.lpaString,
+            status: 'READY_TO_INSTALL',
+          }
+        );
+        if (updatedRows.length > 0) {
+          const localOrd = activeESimOrders.find((o) => o.id === cleanId);
+          if (localOrd) {
+            localOrd.iccid = norm.iccid;
+            localOrd.smdpAddress = norm.smdpAddress;
+            localOrd.activationCode = norm.activationCode;
+            localOrd.lpaString = norm.lpaString;
+            localOrd.status = 'READY_TO_INSTALL';
+            persistOrdersAndPayments();
+          }
+          claimedMap[upstreamId] = cleanId;
+          esimMetaMap[cleanId] = {
+            ...(esimMetaMap[cleanId] || {}),
+            upstreamOrderId: upstreamId,
+            provisioningSource: 'GRIZZLY_AUTO',
+            lastCheckedAt: Date.now(),
+            lastStep: 'done',
+          };
+          const countryAr = String(row.country_name_ar || '');
+          const dataLabelAr = String(row.data_label_ar || '');
+          if (ownerId) {
+            await pushAccountNotificationToDb(
+              ownerId,
+              'order',
+              `تم تفعيل شريحة eSIM تلقائياً (${countryAr})!`,
+              `باقة ${dataLabelAr} جاهزة الآن — افتح قسم شرائح eSIM لمسح رمز QR أو نسخ بيانات SM-DP+.`,
+              { tag: `esim-ready-${cleanId}` }
+            );
+          }
+          fulfilledCount++;
+          metaDirty = true;
+        }
+      }
+    }
+  }
+
+  if (metaDirty) {
+    await Promise.all([
+      setKvValue('esim_order_meta', esimMetaMap),
+      setKvValue('esim_claimed_upstream_ids', claimedMap),
+    ]);
+  }
+  const remainingPendingCount = Math.max(0, pendingRows.length - fulfilledCount - refundedCount);
+  return {
+    fulfilledCount,
+    refundedCount,
+    remainingPendingCount,
+    delivered: fulfilledCount,
+    refunded: refundedCount,
+    pending: remainingPendingCount,
+  };
+}
+
+let bgEsimWatcherRunning = false;
+function startBackgroundEsimWatcher() {
+  setInterval(async () => {
+    if (bgEsimWatcherRunning) return;
+    bgEsimWatcherRunning = true;
+    try {
+      const pendingRows = await supabaseSelect<any>(
+        'esim_orders',
+        '?status=eq.PENDING_PROVISIONING&order=purchased_at.desc&limit=30'
+      );
+      if (!pendingRows.length) return;
+      const esimOwners = await getKvValue<Record<string, string>>('esim_order_owners', {});
+      await syncPendingEsimOrdersWithGrizzly(pendingRows, esimOwners);
+    } catch {
+      // ignore transient errors
+    } finally {
+      bgEsimWatcherRunning = false;
+    }
+  }, 3000);
+}
+
+let bgDigitalWatcherRunning = false;
+function startBackgroundDigitalWatcher() {
+  setInterval(async () => {
+    if (bgDigitalWatcherRunning) return;
+    bgDigitalWatcherRunning = true;
+    try {
+      await syncPendingDigitalOrdersServer();
+    } catch {
+      // ignore transient errors
+    } finally {
+      bgDigitalWatcherRunning = false;
+    }
+  }, 7000);
 }
 
 function persistVouchers() {
@@ -11340,6 +13095,952 @@ app.post('/api/admin/esim/orders/cancel', requireStaff, async (req, res) => {
   });
 });
 
+app.post('/api/admin/esim/grizzly-session', requireAdmin, async (req, res) => {
+  const parsed = parseGrizzlySessionInputServer(
+    req.body?.rawSession,
+    req.body?.accessToken,
+    req.body?.refreshToken
+  );
+  if (!parsed.accessToken && !parsed.refreshToken) {
+    return res.status(400).json({
+      error: 'يرجى لصق نص الجلسة (Cookie/JSON) أو إدخال Access Token / Refresh Token على الأقل.',
+    });
+  }
+
+  let candidate: GrizzlyEsimSessionRecord = {
+    accessToken: parsed.accessToken,
+    refreshToken: parsed.refreshToken,
+    sessionToken: parsed.sessionToken || undefined,
+    accessExpiresAt: parseJwtExpServer(parsed.accessToken),
+    lastError: null,
+    updatedAt: Date.now(),
+  };
+  await setKvValue('grizzly_esim_session', candidate);
+
+  if ((!candidate.accessToken && candidate.refreshToken) || (!candidate.refreshToken && candidate.accessToken)) {
+    const ref = await refreshGrizzlyEsimSession(candidate);
+    if (ref.ok) candidate = ref.session;
+  }
+
+  const [ordersTest, meTest, balTest] = await Promise.all([
+    grizzlyWebRequest('/esim/orders?limit=1'),
+    grizzlyWebRequest('/sms-users/me'),
+    grizzlyWebRequest('/sms-users/balance'),
+  ]);
+
+  const reloaded = (await loadGrizzlyEsimSession()) || candidate;
+  const accountLabel =
+    String(meTest.data?.email || meTest.data?.user?.email || meTest.data?.username || reloaded.accountLabel || '').trim() ||
+    null;
+  const balCandidate =
+    typeof balTest.data === 'number' || typeof balTest.data === 'string'
+      ? balTest.data
+      : balTest.data?.balance ?? meTest.data?.balance ?? meTest.data?.user?.balance ?? NaN;
+  const balanceRaw = Number(balCandidate);
+  const finalSession: GrizzlyEsimSessionRecord = {
+    ...reloaded,
+    accountLabel,
+    balanceUsd: Number.isFinite(balanceRaw) ? Number(balanceRaw.toFixed(2)) : reloaded.balanceUsd ?? null,
+    lastSyncAt: Date.now(),
+    lastError: ordersTest.ok
+      ? null
+      : `VERIFY_FAILED: ${String(ordersTest.data?.message || ordersTest.error || `HTTP_${ordersTest.status}`)}`,
+    updatedAt: Date.now(),
+  };
+  await setKvValue('grizzly_esim_session', finalSession);
+
+  if (!ordersTest.ok) {
+    return res.status(400).json({
+      error: `تعذر التحقق من الجلسة لدى غرزلي (${finalSession.lastError}). تأكد من نسخ authToken و refreshToken بشكل صحيح.`,
+      hasGrizzlyEsimSession: Boolean(finalSession.accessToken || finalSession.refreshToken),
+      grizzlyEsimSessionMode: finalSession.refreshToken ? 'AUTO_REFRESH' : 'TOKEN_ONLY',
+      grizzlyEsimLastError: finalSession.lastError,
+    });
+  }
+
+  const [esimOwners, pendingRows] = await Promise.all([
+    getKvValue<Record<string, string>>('esim_order_owners', {}),
+    supabaseSelect<any>('esim_orders', '?status=eq.PENDING_PROVISIONING&limit=30'),
+  ]);
+  const syncSummary = await syncPendingEsimOrdersWithGrizzly(pendingRows, esimOwners);
+
+  res.json({
+    ok: true,
+    hasGrizzlyEsimSession: true,
+    grizzlyEsimSessionMode: finalSession.refreshToken ? 'AUTO_REFRESH' : 'TOKEN_ONLY',
+    grizzlyEsimLastError: null,
+    grizzlyEsimLastSyncAt: finalSession.lastSyncAt,
+    grizzlyEsimAccountLabel: finalSession.accountLabel,
+    grizzlyEsimBalanceUsd: finalSession.balanceUsd,
+    syncSummary,
+  });
+});
+
+app.delete('/api/admin/esim/grizzly-session', requireAdmin, async (_req, res) => {
+  await setKvValue('grizzly_esim_session', null);
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/esim/sync-now', requireStaff, async (_req, res) => {
+  const [esimOwners, pendingRows, balTest] = await Promise.all([
+    getKvValue<Record<string, string>>('esim_order_owners', {}),
+    supabaseSelect<any>('esim_orders', '?status=eq.PENDING_PROVISIONING&limit=30'),
+    grizzlyWebRequest('/sms-users/balance'),
+  ]);
+  const sessNow = await loadGrizzlyEsimSession();
+  if (sessNow && balTest.ok) {
+    const balNum = Number(
+      typeof balTest.data === 'number' || typeof balTest.data === 'string'
+        ? balTest.data
+        : balTest.data?.balance ?? NaN
+    );
+    if (Number.isFinite(balNum)) {
+      await setKvValue('grizzly_esim_session', {
+        ...sessNow,
+        balanceUsd: Number(balNum.toFixed(2)),
+        lastSyncAt: Date.now(),
+        lastError: null,
+      });
+    }
+  }
+  const syncSummary = await syncPendingEsimOrdersWithGrizzly(pendingRows, esimOwners);
+  res.json({ ok: true, syncSummary });
+});
+
+// ============================================================================
+// DIGITAL ACCOUNTS & SUBSCRIPTIONS STORE ROUTES (CANBOSO MULTI-BOT)
+// ============================================================================
+
+app.get('/api/digital/catalog', async (req, res) => {
+  const [authUser, providers, storeCfg, customSections, manualProducts] = await Promise.all([
+    resolveAuthUserFromRequest(req),
+    loadDigitalProviders(),
+    loadDigitalStoreConfig(),
+    loadDigitalCustomSectionsServer(),
+    loadDigitalManualProductsServer(),
+  ]);
+  const isStaff = Boolean(authUser && (authUser.role === 'ADMIN' || authUser.role === 'MODERATOR'));
+  if (!storeCfg.enabled && !isStaff) {
+    return res.json({ products: [], customSections: [], storeConfig: storeCfg, disabled: true });
+  }
+  const forceRefresh = req.query.force === '1';
+  const providerIdFilter = isStaff ? String(req.query.providerId || '').trim() : '';
+  const resellerPct =
+    authUser && authUser.role === 'RESELLER'
+      ? Math.max(0, Math.min(40, Number(authUser.resellerDiscountPercent || 10)))
+      : 0;
+  const apiProducts =
+    providerIdFilter === 'manual_store'
+      ? []
+      : await buildMergedDigitalCatalogServer(providers, storeCfg, serverConfig.usdToSypRate, {
+          isStaff,
+          resellerDiscountPct: resellerPct,
+          forceRefresh,
+          providerIdFilter,
+        });
+  const manualItems =
+    !providerIdFilter || providerIdFilter === 'all' || providerIdFilter === 'manual_store'
+      ? buildManualCatalogItemsServer(customSections, manualProducts, resellerPct, serverConfig.usdToSypRate)
+      : [];
+  const products = [...manualItems, ...apiProducts];
+  const enabledSections = customSections.filter((s) => s.isEnabled !== false);
+  res.json({
+    products,
+    customSections: isStaff ? customSections : enabledSections,
+    storeConfig: storeCfg,
+    total: products.length,
+    ...(isStaff ? { providers: providers.map(toDigitalProviderView) } : {}),
+  });
+});
+
+app.post('/api/digital/buy', async (req, res) => {
+  const buyer = await resolveAuthUserFromRequest(req);
+  if (!buyer) {
+    return res.status(401).json({ error: 'يرجى تسجيل الدخول أولاً للشراء من متجر المنتجات الرقمية.' });
+  }
+  const restriction = checkUserRestriction(buyer);
+  if (restriction.blocked) {
+    return res.status(403).json({ error: restriction.error, code: 'ACCOUNT_RESTRICTED' });
+  }
+
+  const productId = String(req.body?.productId || '').trim();
+  const requestedProviderId = String(req.body?.providerId || '').trim();
+  const rawQty = Math.floor(Number(req.body?.quantity ?? 1));
+  const customerEmail = typeof req.body?.customerEmail === 'string' ? req.body.customerEmail.trim() : '';
+  const customerAccounts = Array.isArray(req.body?.customerAccounts)
+    ? req.body.customerAccounts.map((x: any) => String(x || '').trim()).filter(Boolean)
+    : [];
+  const slotMonths = Number(req.body?.slotMonths || 0);
+
+  if (!productId) {
+    return res.status(400).json({ error: 'معرف المنتج مطلوب.' });
+  }
+  if (!Number.isFinite(rawQty) || rawQty < 1 || rawQty > 20) {
+    return res.status(400).json({ error: 'الكمية المطلوبة غير صالحة (1 - 20).' });
+  }
+
+  const [providers, storeCfg, customSections, manualProducts] = await Promise.all([
+    loadDigitalProviders(),
+    loadDigitalStoreConfig(),
+    loadDigitalCustomSectionsServer(),
+    loadDigitalManualProductsServer(),
+  ]);
+  const isStaff = buyer.role === 'ADMIN' || buyer.role === 'MODERATOR';
+  if (!storeCfg.enabled && !isStaff) {
+    return res.status(503).json({ error: 'متجر المنتجات الرقمية متوقف مؤقتاً للصيانة.' });
+  }
+
+  const resellerPct =
+    buyer.role === 'RESELLER'
+      ? Math.max(0, Math.min(40, Number(buyer.resellerDiscountPercent || 10)))
+      : 0;
+
+  const matchedManual = manualProducts.find((m) => m.id === productId);
+  if (matchedManual || requestedProviderId === 'manual_store') {
+    if (!matchedManual || matchedManual.isEnabled === false) {
+      return res.status(404).json({ error: 'المنتج اليدوي غير متاح حالياً.' });
+    }
+    const sec = customSections.find((s) => s.id === matchedManual.sectionId);
+    if (!sec || sec.isEnabled === false) {
+      return res.status(404).json({ error: 'هذا القسم غير متاح حالياً.' });
+    }
+    if (matchedManual.stockCount < rawQty) {
+      return res.status(409).json({
+        error: `الكمية المتاحة حالياً (${matchedManual.stockCount}) غير كافية للطلب (${rawQty}).`,
+      });
+    }
+    const manualInputVal = customerEmail || customerAccounts[0] || '';
+    if (matchedManual.requireCustomerInput && !manualInputVal) {
+      return res.status(400).json({
+        error: `يرجى إدخال: ${matchedManual.customerInputLabelAr || 'البريد أو معرف الحساب المطلوب للتنفيذ'}.`,
+      });
+    }
+
+    const factor = resellerPct > 0 ? 1 - Math.min(40, resellerPct) / 100 : 1;
+    const unitPriceUsd = Number(Math.max(0.01, matchedManual.priceUsd * factor).toFixed(2));
+    const totalPriceUsd = Number((unitPriceUsd * rawQty).toFixed(2));
+    const totalPriceSyp = Math.ceil((totalPriceUsd * serverConfig.usdToSypRate) / 500) * 500;
+
+    const walletRows = await supabaseSelect<any>(
+      'user_wallets',
+      `?user_id=eq.${encodeURIComponent(buyer.id)}&limit=1`
+    );
+    const liveBalanceUsd = walletRows[0] ? Number(walletRows[0].balance_usd || 0) : buyer.balanceUsd;
+    if (liveBalanceUsd < totalPriceUsd) {
+      return res.status(400).json({
+        error: `رصيد المحفظة غير كافٍ ($${liveBalanceUsd.toFixed(2)}). المطلوب: $${totalPriceUsd.toFixed(2)}.`,
+      });
+    }
+
+    const debitedBalanceUsd = Number((liveBalanceUsd - totalPriceUsd).toFixed(2));
+    buyer.balanceUsd = debitedBalanceUsd;
+    userWalletUsd = debitedBalanceUsd;
+
+    const nowMs = Date.now();
+    const newOrder = {
+      id: `MAN-${nowMs.toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+      userId: String(buyer.id),
+      providerId: 'manual_store',
+      providerName: 'تسليم يدوي (إدارة المتجر)',
+      upstreamOrderCode: `MANUAL-${nowMs.toString(36).toUpperCase()}`,
+      productId: matchedManual.id,
+      productName: matchedManual.nameAr,
+      productType: 'manual' as const,
+      deliveryMode: 'manual' as const,
+      customerInput: manualInputVal || undefined,
+      customerEmail: manualInputVal || undefined,
+      quantity: rawQty,
+      bonusQuantity: 0,
+      finalQuantity: rawQty,
+      baseCostUsd: totalPriceUsd,
+      priceUsd: totalPriceUsd,
+      priceSyp: totalPriceSyp,
+      status: 'PENDING_DELIVERY' as const,
+      upstreamStatus: 'manual_pending',
+      fulfillmentStatus: 'waiting_admin',
+      accounts: [],
+      createdAt: nowMs,
+      updatedAt: nowMs,
+    };
+
+    const updatedManualProducts = manualProducts.map((m) =>
+      m.id === matchedManual.id
+        ? {
+            ...m,
+            stockCount: Math.max(0, m.stockCount - rawQty),
+            soldCount: (m.soldCount || 0) + rawQty,
+            updatedAt: nowMs,
+          }
+        : m
+    );
+    const existingOrders = await loadDigitalOrders();
+    existingOrders.unshift(newOrder);
+
+    await Promise.all([
+      supabaseSyncWallet(buyer.id, buyer.nameAr, buyer.email, debitedBalanceUsd, buyer.role),
+      supabasePatch('auth_users', `id=eq.${encodeURIComponent(buyer.id)}`, { balance_usd: debitedBalanceUsd }),
+      saveDigitalManualProductsServer(updatedManualProducts),
+      saveDigitalOrders(existingOrders),
+      supabaseInsertActivityLog(
+        'DIGITAL_BUY',
+        `طلب منتج رقمي يدوي (${matchedManual.nameAr})`,
+        `القسم: ${sec.nameAr} · الكمية: ${rawQty}${manualInputVal ? ` · بيانات العميل: ${manualInputVal}` : ''}`,
+        totalPriceUsd,
+        totalPriceUsd
+      ),
+      pushAccountNotificationToDb(
+        String(buyer.id),
+        'order',
+        `تم استلام طلبك (${matchedManual.nameAr}) بنجاح`,
+        `طلبك قيد التنفيذ والتسليم اليدوي من الإدارة (${matchedManual.deliveryEtaAr || 'خلال دقائق'})، وسيصلك إشعار فور اكتماله.`,
+        { tag: `manual-buy-${newOrder.id}` }
+      ),
+    ]);
+
+    const clientOrder = isStaff
+      ? newOrder
+      : (() => {
+          const { providerName: _omit, ...rest } = newOrder;
+          return rest;
+        })();
+
+    return res.json({
+      order: clientOrder,
+      isDeliveredNow: false,
+      walletUsd: debitedBalanceUsd,
+      walletSyp: Math.round(debitedBalanceUsd * serverConfig.usdToSypRate),
+    });
+  }
+
+  const allLiveOffers: ReturnType<typeof normalizeDigitalProductOfferServer>[] = [];
+  const enabledProviders = providers.filter((p) => p.isEnabled !== false && p.apiKey);
+  const prodResults = await Promise.all(
+    enabledProviders.map(async (p) => ({ provider: p, res: await fetchCanbosoProductsServer(p, false) }))
+  );
+  for (const { provider, res: pRes } of prodResults) {
+    if (!pRes.ok) continue;
+    for (const item of pRes.products) {
+      const offer = normalizeDigitalProductOfferServer(
+        provider,
+        item,
+        storeCfg,
+        resellerPct,
+        serverConfig.usdToSypRate
+      );
+      if (offer.productId === productId) allLiveOffers.push(offer);
+    }
+  }
+
+  let chosenOffer = requestedProviderId
+    ? allLiveOffers.find((o) => o.providerId === requestedProviderId) || null
+    : null;
+  if (!chosenOffer || (chosenOffer.available <= 0 && storeCfg.smartCheapestRouting)) {
+    const sorted = [...allLiveOffers].sort((a, b) => {
+      const aAvail = a.available > 0 ? 1 : 0;
+      const bAvail = b.available > 0 ? 1 : 0;
+      if (aAvail !== bAvail) return bAvail - aAvail;
+      if (a.baseCostUsd !== b.baseCostUsd) return a.baseCostUsd - b.baseCostUsd;
+      return a.providerPriority - b.providerPriority;
+    });
+    chosenOffer = sorted[0] || null;
+  }
+
+  if (!chosenOffer) {
+    return res.status(404).json({ error: 'المنتج غير متوفر حالياً لدى المزودين. يرجى تحديث القائمة.' });
+  }
+
+  const effectiveQty =
+    chosenOffer.productType === 'slot' || chosenOffer.purchaseRequirements?.quantityFixed === 1
+      ? 1
+      : rawQty;
+
+  if (chosenOffer.available < effectiveQty) {
+    return res.status(409).json({
+      error: `الكمية المتاحة حالياً (${chosenOffer.available}) غير كافية للطلب (${effectiveQty}).`,
+    });
+  }
+
+  const reqs = chosenOffer.purchaseRequirements;
+  if (reqs?.slotMonths || chosenOffer.productId === 'slot_chatgpt_business') {
+    const allowed = reqs?.allowedMonths && reqs.allowedMonths.length > 0 ? reqs.allowedMonths : [1, 2, 3, 6, 12];
+    if (!slotMonths || !allowed.includes(slotMonths)) {
+      return res.status(400).json({ error: `يرجى تحديد مدة الاشتراك بالأشهر (${allowed.join(' / ')}).` });
+    }
+  }
+  if (reqs?.customerAccounts || chosenOffer.productType === 'upgrade_account') {
+    if (effectiveQty > 1) {
+      if (customerAccounts.length !== effectiveQty) {
+        return res.status(400).json({
+          error: `يرجى إدخال ${effectiveQty} بريد/حساب ليتم ترقيتها (بريد لكل كمية).`,
+        });
+      }
+    } else if (!customerEmail && customerAccounts.length === 0) {
+      return res.status(400).json({ error: 'يرجى إدخال البريد الإلكتروني أو الحساب المراد ترقيته.' });
+    }
+  } else if (reqs?.customerEmail && !customerEmail) {
+    return res.status(400).json({ error: 'يرجى إدخال البريد الإلكتروني للعميل لإتمام التسليم.' });
+  }
+
+  const totalPriceUsd = Number((chosenOffer.finalPriceUsd * effectiveQty).toFixed(2));
+  const totalPriceSyp = Math.ceil((totalPriceUsd * serverConfig.usdToSypRate) / 500) * 500;
+  const totalBaseCostUsd = Number((chosenOffer.baseCostUsd * effectiveQty).toFixed(2));
+
+  const walletRows = await supabaseSelect<any>(
+    'user_wallets',
+    `?user_id=eq.${encodeURIComponent(buyer.id)}&limit=1`
+  );
+  const liveBalanceUsd = walletRows[0] ? Number(walletRows[0].balance_usd || 0) : buyer.balanceUsd;
+  if (liveBalanceUsd < totalPriceUsd) {
+    return res.status(400).json({
+      error: `رصيد المحفظة غير كافٍ ($${liveBalanceUsd.toFixed(2)}). المطلوب: $${totalPriceUsd.toFixed(2)}.`,
+    });
+  }
+
+  const chosenProvider = providers.find((p) => p.id === chosenOffer!.providerId);
+  if (!chosenProvider || !chosenProvider.apiKey) {
+    return res.status(503).json({ error: 'تعذر الوصول إلى مزود المنتج المحدد حالياً.' });
+  }
+
+  const debitedBalanceUsd = Number((liveBalanceUsd - totalPriceUsd).toFixed(2));
+  buyer.balanceUsd = debitedBalanceUsd;
+  userWalletUsd = debitedBalanceUsd;
+  await Promise.all([
+    supabaseSyncWallet(buyer.id, buyer.nameAr, buyer.email, debitedBalanceUsd, buyer.role),
+    supabasePatch('auth_users', `id=eq.${encodeURIComponent(buyer.id)}`, { balance_usd: debitedBalanceUsd }),
+  ]);
+
+  const purchasePayload: Record<string, unknown> = {
+    key: chosenProvider.apiKey,
+    product_id: chosenOffer.productId,
+  };
+  if (chosenOffer.productType !== 'slot' && chosenOffer.productId !== 'slot_chatgpt_business') {
+    purchasePayload.quantity = effectiveQty;
+  }
+  if (customerEmail) purchasePayload.customer_email = customerEmail;
+  if (customerAccounts.length > 0) {
+    purchasePayload.customer_accounts = customerAccounts;
+    if (!customerEmail) purchasePayload.customer_email = customerAccounts[0];
+  }
+  if (slotMonths > 0 && (reqs?.slotMonths || chosenOffer.productId === 'slot_chatgpt_business')) {
+    purchasePayload.slot_months = slotMonths;
+  }
+
+  const idempotencyKey = `dig_${Date.now()}_${crypto.randomBytes(10).toString('hex')}`;
+  const upResp = await canbosoRequest(chosenProvider, '/api/v2/telegram-buyer/purchase', {
+    method: 'POST',
+    headers: { 'Idempotency-Key': idempotencyKey },
+    body: JSON.stringify(purchasePayload),
+    timeoutMs: 14000,
+  });
+
+  if (!upResp.ok || !upResp.data?.order) {
+    buyer.balanceUsd = liveBalanceUsd;
+    userWalletUsd = liveBalanceUsd;
+    await Promise.all([
+      supabaseSyncWallet(buyer.id, buyer.nameAr, buyer.email, liveBalanceUsd, buyer.role),
+      supabasePatch('auth_users', `id=eq.${encodeURIComponent(buyer.id)}`, { balance_usd: liveBalanceUsd }),
+    ]);
+    const upErrMsg = String(upResp.data?.message || upResp.data?.error || upResp.error || '');
+    const lowerErr = upErrMsg.toLowerCase();
+    if (lowerErr.includes('balance') || lowerErr.includes('wallet') || upResp.status === 402) {
+      return res.status(503).json({
+        error: 'تعذر إتمام الطلب من المزود الرئيسي حالياً (رصيد البوت غير كافٍ). لم يتم خصم أي مبلغ من محفظتك.',
+        code: 'UPSTREAM_LOW_BALANCE',
+      });
+    }
+    return res.status(502).json({
+      error: `تعذر إتمام الشراء من المصدر (${upErrMsg || `HTTP_${upResp.status}`}). لم يتم خصم أي مبلغ من محفظتك.`,
+    });
+  }
+
+  const upOrd = upResp.data.order;
+  const deliveredAccounts = normalizeDeliveredAccountsServer(upResp.data?.delivery?.accounts);
+  const upStatus = String(upOrd.status || '').toLowerCase();
+  const upFulfill = String(upOrd.fulfillmentStatus || '').toLowerCase();
+  const isDeliveredNow =
+    deliveredAccounts.length > 0 ||
+    upOrd.autoCompleted === true ||
+    upStatus === 'completed' ||
+    upStatus === 'delivered' ||
+    upFulfill === 'completed' ||
+    upFulfill === 'delivered';
+
+  const nowMs = Date.now();
+  const newOrder = {
+    id: `DIG-${nowMs.toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+    userId: String(buyer.id),
+    providerId: chosenProvider.id,
+    providerName: chosenProvider.name,
+    upstreamOrderCode: String(upOrd.orderCode || ''),
+    productId: String(upOrd.productId || chosenOffer.productId),
+    productName: String(upOrd.productName || chosenOffer.name),
+    productType: chosenOffer.productType,
+    quantity: Number(upOrd.quantity || effectiveQty),
+    bonusQuantity: Number(upOrd.bonusQuantity || 0),
+    finalQuantity: Number(upOrd.finalQuantity || effectiveQty),
+    slotMonths: Number(upOrd.slotMonths || slotMonths || 0) || undefined,
+    customerEmail: upOrd.customerEmail ? String(upOrd.customerEmail) : customerEmail || undefined,
+    customerAccounts: customerAccounts.length > 0 ? customerAccounts : undefined,
+    baseCostUsd: totalBaseCostUsd,
+    priceUsd: totalPriceUsd,
+    priceSyp: totalPriceSyp,
+    status: isDeliveredNow ? 'DELIVERED' : 'PENDING_DELIVERY',
+    upstreamStatus: upStatus || (isDeliveredNow ? 'completed' : 'pending'),
+    fulfillmentStatus: upFulfill || (isDeliveredNow ? 'completed' : 'waiting_seller'),
+    accounts: deliveredAccounts,
+    createdAt: nowMs,
+    updatedAt: nowMs,
+    ...(isDeliveredNow ? { deliveredAt: nowMs } : {}),
+  };
+
+  const existingOrders = await loadDigitalOrders();
+  existingOrders.unshift(newOrder);
+
+  const nextProvBal = Number(upResp.data?.payment?.balance ?? NaN);
+  const updatedProviders = Number.isFinite(nextProvBal)
+    ? providers.map((p) =>
+        p.id === chosenProvider.id
+          ? { ...p, cachedBalance: Number(nextProvBal.toFixed(2)), lastSyncAt: nowMs, updatedAt: nowMs }
+          : p
+      )
+    : providers;
+
+  await Promise.all([
+    saveDigitalOrders(existingOrders),
+    Number.isFinite(nextProvBal) ? saveDigitalProviders(updatedProviders) : Promise.resolve(),
+    supabaseInsertActivityLog(
+      'DIGITAL_BUY',
+      isDeliveredNow
+        ? `شراء وتسليم فوري (${newOrder.productName})`
+        : `طلب حساب/ترقية قيد التسليم الآلي (${newOrder.productName})`,
+      `الكمية: ${newOrder.finalQuantity} · كود المصدر: ${newOrder.upstreamOrderCode} · المزود: ${chosenProvider.name}`,
+      totalPriceUsd,
+      Math.max(0, Number((totalPriceUsd - totalBaseCostUsd).toFixed(2)))
+    ),
+    pushAccountNotificationToDb(
+      String(buyer.id),
+      'order',
+      isDeliveredNow
+        ? `تم تسليم طلبك (${newOrder.productName}) فوراً!`
+        : `تم إرسال طلبك (${newOrder.productName}) للتجهيز الآلي`,
+      isDeliveredNow
+        ? 'بيانات الحساب جاهزة الآن للنسخ الفوري داخل سجل الطلبات.'
+        : 'الطلب قيد التنفيذ لدى المزود، وسيتم إشعارك تلقائياً فور تسليمه.',
+      { tag: `digital-buy-${newOrder.id}` }
+    ),
+  ]);
+
+  cachedCanbosoProductsByProvider.delete(chosenProvider.id);
+
+  const clientOrder = isStaff
+    ? newOrder
+    : (() => {
+        const { providerName: _omit, ...rest } = newOrder;
+        return rest;
+      })();
+
+  res.json({
+    order: clientOrder,
+    isDeliveredNow,
+    walletUsd: debitedBalanceUsd,
+    walletSyp: Math.round(debitedBalanceUsd * serverConfig.usdToSypRate),
+  });
+});
+
+app.get('/api/digital/poll', async (req, res) => {
+  const authUser = await resolveAuthUserFromRequest(req);
+  if (!authUser) {
+    return res.status(401).json({ error: 'يرجى تسجيل الدخول أولاً.' });
+  }
+  const isStaff = authUser.role === 'ADMIN' || authUser.role === 'MODERATOR';
+  const syncSummary = await syncPendingDigitalOrdersServer({
+    targetUserId: isStaff ? undefined : authUser.id,
+  });
+  const [allOrders, walletRows] = await Promise.all([
+    loadDigitalOrders(),
+    supabaseSelect<any>('user_wallets', `?user_id=eq.${encodeURIComponent(authUser.id)}&limit=1`),
+  ]);
+  const liveWalletUsd = Number((walletRows[0]?.balance_usd ?? authUser.balanceUsd ?? 0).toFixed(2));
+  const scopedOrders = allOrders
+    .filter((o: any) => isStaff || String(o?.userId || '') === String(authUser.id))
+    .map((o: any) => {
+      if (isStaff) return o;
+      const { providerName: _omit, ...safeOrder } = o;
+      return safeOrder;
+    });
+  res.json({
+    activeDigitalOrders: scopedOrders,
+    walletUsd: liveWalletUsd,
+    walletSyp: Math.round(liveWalletUsd * serverConfig.usdToSypRate),
+    syncSummary,
+  });
+});
+
+app.get('/api/admin/digital/overview', requireStaff, async (req, res) => {
+  const [providers, storeCfg, orders, customSections, manualProducts] = await Promise.all([
+    loadDigitalProviders(),
+    loadDigitalStoreConfig(),
+    loadDigitalOrders(),
+    loadDigitalCustomSectionsServer(),
+    loadDigitalManualProductsServer(),
+  ]);
+  const filterPid = String(req.query.providerId || '').trim();
+  const forceRefresh = req.query.force === '1';
+  const catalog = await buildMergedDigitalCatalogServer(providers, storeCfg, serverConfig.usdToSypRate, {
+    isStaff: true,
+    resellerDiscountPct: 0,
+    forceRefresh,
+    providerIdFilter: filterPid,
+  });
+  res.json({
+    providers: providers.map(toDigitalProviderView),
+    storeConfig: storeCfg,
+    orders: orders.slice(0, 150),
+    catalog,
+    customSections,
+    manualProducts,
+  });
+});
+
+app.post('/api/admin/digital/providers', requireAdmin, async (req, res) => {
+  const editId = String(req.body?.id || '').trim();
+  const name = String(req.body?.name || '').trim().slice(0, 80);
+  const baseUrl = normalizeDigitalBaseUrl(req.body?.baseUrl);
+  const rawKey = String(req.body?.apiKey || '').trim();
+  const isEnabled = req.body?.isEnabled !== false;
+  const priority = Number.isFinite(Number(req.body?.priority))
+    ? Math.max(1, Math.floor(Number(req.body.priority)))
+    : 1;
+  const markupPercent =
+    req.body?.markupPercent !== undefined && req.body?.markupPercent !== null && req.body?.markupPercent !== ''
+      ? Math.max(0, Math.min(200, Number(req.body.markupPercent)))
+      : undefined;
+
+  if (!name) {
+    return res.status(400).json({ error: 'اسم البوت / المصدر مطلوب.' });
+  }
+  const providers = await loadDigitalProviders();
+  const existing = editId ? providers.find((p) => p.id === editId) : null;
+  const effectiveKey = rawKey || existing?.apiKey || '';
+  if (!effectiveKey || effectiveKey.length < 8) {
+    return res.status(400).json({ error: 'مفتاح API صالح (tgb_...) مطلوب.' });
+  }
+
+  const now = Date.now();
+  let candidate: StoredDigitalBotProvider = {
+    id: existing ? existing.id : `bot-${now.toString(36)}-${crypto.randomBytes(2).toString('hex')}`,
+    name,
+    baseUrl,
+    apiKey: effectiveKey,
+    isEnabled,
+    priority,
+    markupPercent,
+    cachedBalance: existing?.cachedBalance ?? null,
+    cachedCurrency: existing?.cachedCurrency || 'USD',
+    productsCount: existing?.productsCount || 0,
+    lastSyncAt: existing?.lastSyncAt ?? null,
+    lastError: null,
+    createdAt: existing?.createdAt || now,
+    updatedAt: now,
+  };
+
+  if (!existing || rawKey || req.body?.testNow !== false) {
+    cachedCanbosoProductsByProvider.delete(candidate.id);
+    candidate = await syncSingleDigitalProviderServer(candidate, true);
+  }
+
+  const nextList = existing
+    ? providers.map((p) => (p.id === existing.id ? candidate : p))
+    : [...providers, candidate];
+  await saveDigitalProviders(nextList);
+
+  res.json({
+    ok: true,
+    provider: toDigitalProviderView(candidate),
+    providers: nextList.map(toDigitalProviderView),
+  });
+});
+
+app.delete('/api/admin/digital/providers/:id', requireAdmin, async (req, res) => {
+  const targetId = String(req.params.id || '').trim();
+  const providers = await loadDigitalProviders();
+  const nextList = providers.filter((p) => p.id !== targetId);
+  cachedCanbosoProductsByProvider.delete(targetId);
+  await saveDigitalProviders(nextList);
+  res.json({ ok: true, providers: nextList.map(toDigitalProviderView) });
+});
+
+app.post('/api/admin/digital/providers/:id/sync', requireStaff, async (req, res) => {
+  const targetId = String(req.params.id || '').trim();
+  const providers = await loadDigitalProviders();
+  const nextList = await Promise.all(
+    providers.map(async (p) => {
+      if (targetId !== 'all' && p.id !== targetId) return p;
+      cachedCanbosoProductsByProvider.delete(p.id);
+      return await syncSingleDigitalProviderServer(p, true);
+    })
+  );
+  await saveDigitalProviders(nextList);
+  res.json({ ok: true, providers: nextList.map(toDigitalProviderView) });
+});
+
+app.post('/api/admin/digital/config', requireAdmin, async (req, res) => {
+  const current = await loadDigitalStoreConfig();
+  const nextCfg: StoredDigitalStoreConfig = {
+    enabled: typeof req.body?.enabled === 'boolean' ? req.body.enabled : current.enabled,
+    smartCheapestRouting:
+      typeof req.body?.smartCheapestRouting === 'boolean'
+        ? req.body.smartCheapestRouting
+        : current.smartCheapestRouting,
+    defaultMarkupPercent:
+      typeof req.body?.defaultMarkupPercent === 'number' && Number.isFinite(req.body.defaultMarkupPercent)
+        ? Math.max(0, Math.min(200, req.body.defaultMarkupPercent))
+        : current.defaultMarkupPercent,
+    vndToUsdRate:
+      typeof req.body?.vndToUsdRate === 'number' && req.body.vndToUsdRate >= 1000
+        ? Math.round(req.body.vndToUsdRate)
+        : current.vndToUsdRate,
+  };
+  await setKvValue('digital_store_config', nextCfg);
+  res.json({ ok: true, storeConfig: nextCfg });
+});
+
+app.post('/api/admin/digital/sync-orders', requireStaff, async (_req, res) => {
+  const syncSummary = await syncPendingDigitalOrdersServer();
+  const orders = await loadDigitalOrders();
+  res.json({ ok: true, syncSummary, orders: orders.slice(0, 150) });
+});
+
+app.post('/api/admin/digital/sections', requireAdmin, async (req, res) => {
+  const editId = String(req.body?.id || '').trim();
+  const nameAr = String(req.body?.nameAr || '').trim().slice(0, 80);
+  if (!nameAr) {
+    return res.status(400).json({ error: 'اسم القسم مطلوب.' });
+  }
+  const sections = await loadDigitalCustomSectionsServer();
+  const existing = editId ? sections.find((s) => s.id === editId) : null;
+  const now = Date.now();
+  const nextItem: StoredDigitalCustomSectionServer = {
+    id: existing ? existing.id : `sec-${now.toString(36)}-${crypto.randomBytes(2).toString('hex')}`,
+    nameAr,
+    nameEn: req.body?.nameEn ? String(req.body.nameEn).trim().slice(0, 80) : existing?.nameEn,
+    nameTr: req.body?.nameTr ? String(req.body.nameTr).trim().slice(0, 80) : existing?.nameTr,
+    descriptionAr: req.body?.descriptionAr
+      ? String(req.body.descriptionAr).trim().slice(0, 240)
+      : existing?.descriptionAr,
+    iconUrl:
+      typeof req.body?.iconUrl === 'string'
+        ? req.body.iconUrl.trim().slice(0, 600_000) || undefined
+        : existing?.iconUrl,
+    sortOrder: Number.isFinite(Number(req.body?.sortOrder))
+      ? Math.max(1, Math.floor(Number(req.body.sortOrder)))
+      : existing?.sortOrder || sections.length + 1,
+    isEnabled: typeof req.body?.isEnabled === 'boolean' ? req.body.isEnabled : existing?.isEnabled !== false,
+    createdAt: existing?.createdAt || now,
+    updatedAt: now,
+  };
+  const nextList = existing ? sections.map((s) => (s.id === existing.id ? nextItem : s)) : [...sections, nextItem];
+  await saveDigitalCustomSectionsServer(nextList);
+  res.json({
+    ok: true,
+    section: nextItem,
+    customSections: nextList.sort((a, b) => a.sortOrder - b.sortOrder),
+  });
+});
+
+app.delete('/api/admin/digital/sections/:id', requireAdmin, async (req, res) => {
+  const targetId = String(req.params.id || '').trim();
+  const [sections, manualProducts] = await Promise.all([
+    loadDigitalCustomSectionsServer(),
+    loadDigitalManualProductsServer(),
+  ]);
+  const nextSections = sections.filter((s) => s.id !== targetId);
+  const nextProducts = manualProducts.filter((p) => p.sectionId !== targetId);
+  await Promise.all([
+    saveDigitalCustomSectionsServer(nextSections),
+    saveDigitalManualProductsServer(nextProducts),
+  ]);
+  res.json({ ok: true, customSections: nextSections, manualProducts: nextProducts });
+});
+
+app.post('/api/admin/digital/manual-products', requireAdmin, async (req, res) => {
+  const editId = String(req.body?.id || '').trim();
+  const sectionId = String(req.body?.sectionId || '').trim();
+  const nameAr = String(req.body?.nameAr || '').trim().slice(0, 120);
+  const priceUsd = Number(req.body?.priceUsd ?? 0);
+  if (!sectionId || !nameAr || !Number.isFinite(priceUsd) || priceUsd <= 0) {
+    return res.status(400).json({ error: 'القسم واسم المنتج والسعر بالدولار حقول مطلوبة.' });
+  }
+  const [sections, manualProducts] = await Promise.all([
+    loadDigitalCustomSectionsServer(),
+    loadDigitalManualProductsServer(),
+  ]);
+  if (!sections.some((s) => s.id === sectionId)) {
+    return res.status(404).json({ error: 'القسم المحدد غير موجود.' });
+  }
+  const existing = editId ? manualProducts.find((p) => p.id === editId) : null;
+  const now = Date.now();
+  const nextProd: StoredDigitalManualProductServer = {
+    id: existing ? existing.id : `man-${now.toString(36)}-${crypto.randomBytes(2).toString('hex')}`,
+    sectionId,
+    nameAr,
+    nameEn: req.body?.nameEn ? String(req.body.nameEn).trim().slice(0, 120) : existing?.nameEn,
+    nameTr: req.body?.nameTr ? String(req.body.nameTr).trim().slice(0, 120) : existing?.nameTr,
+    descriptionAr: String(req.body?.descriptionAr || '').trim().slice(0, 2000),
+    descriptionEn: req.body?.descriptionEn
+      ? String(req.body.descriptionEn).trim().slice(0, 2000)
+      : existing?.descriptionEn,
+    descriptionTr: req.body?.descriptionTr
+      ? String(req.body.descriptionTr).trim().slice(0, 2000)
+      : existing?.descriptionTr,
+    iconUrl:
+      typeof req.body?.iconUrl === 'string'
+        ? req.body.iconUrl.trim().slice(0, 600_000) || undefined
+        : existing?.iconUrl,
+    priceUsd: Number(Math.max(0.01, priceUsd).toFixed(2)),
+    stockCount: Number.isFinite(Number(req.body?.stockCount))
+      ? Math.max(0, Math.floor(Number(req.body.stockCount)))
+      : existing?.stockCount ?? 100,
+    soldCount: existing?.soldCount || 0,
+    requireCustomerInput:
+      typeof req.body?.requireCustomerInput === 'boolean'
+        ? req.body.requireCustomerInput
+        : existing?.requireCustomerInput || false,
+    customerInputLabelAr:
+      typeof req.body?.customerInputLabelAr === 'string'
+        ? req.body.customerInputLabelAr.trim().slice(0, 160) || undefined
+        : existing?.customerInputLabelAr,
+    deliveryEtaAr:
+      typeof req.body?.deliveryEtaAr === 'string'
+        ? req.body.deliveryEtaAr.trim().slice(0, 120) || undefined
+        : existing?.deliveryEtaAr,
+    isEnabled: typeof req.body?.isEnabled === 'boolean' ? req.body.isEnabled : existing?.isEnabled !== false,
+    createdAt: existing?.createdAt || now,
+    updatedAt: now,
+  };
+  const nextList = existing
+    ? manualProducts.map((p) => (p.id === existing.id ? nextProd : p))
+    : [nextProd, ...manualProducts];
+  await saveDigitalManualProductsServer(nextList);
+  res.json({ ok: true, product: nextProd, manualProducts: nextList });
+});
+
+app.delete('/api/admin/digital/manual-products/:id', requireAdmin, async (req, res) => {
+  const targetId = String(req.params.id || '').trim();
+  const manualProducts = await loadDigitalManualProductsServer();
+  const nextList = manualProducts.filter((p) => p.id !== targetId);
+  await saveDigitalManualProductsServer(nextList);
+  res.json({ ok: true, manualProducts: nextList });
+});
+
+app.post('/api/admin/digital/orders/:id/fulfill', requireStaff, async (req, res) => {
+  const orderId = String(req.params.id || '').trim();
+  const action = req.body?.action === 'refund' ? 'refund' : 'deliver';
+  const orders = await loadDigitalOrders();
+  const idx = orders.findIndex((o: any) => String(o?.id) === orderId);
+  if (idx === -1) {
+    return res.status(404).json({ error: 'الطلب غير موجود.' });
+  }
+  const targetOrder = orders[idx];
+  if (targetOrder.status !== 'PENDING_DELIVERY') {
+    return res.status(400).json({ error: 'تمت معالجة هذا الطلب مسبقاً.' });
+  }
+
+  const now = Date.now();
+  if (action === 'deliver') {
+    const accountUser = String(req.body?.accountUser || '').trim();
+    const accountPassword = String(req.body?.accountPassword || '').trim();
+    const deliveryNote = String(req.body?.deliveryNote || '').trim();
+    const accounts =
+      accountUser || accountPassword || deliveryNote
+        ? [
+            {
+              ...(accountUser ? { user: accountUser } : {}),
+              ...(accountPassword ? { password: accountPassword } : {}),
+              ...(deliveryNote ? { otherInfo: deliveryNote } : {}),
+            },
+          ]
+        : [];
+    orders[idx] = {
+      ...targetOrder,
+      status: 'DELIVERED',
+      upstreamStatus: 'completed',
+      fulfillmentStatus: 'completed',
+      manualDeliveryNote: deliveryNote || undefined,
+      accounts,
+      deliveredAt: now,
+      updatedAt: now,
+    };
+    await Promise.all([
+      saveDigitalOrders(orders),
+      targetOrder.userId
+        ? pushAccountNotificationToDb(
+            String(targetOrder.userId),
+            'order',
+            `تم تسليم طلبك (${targetOrder.productName}) ✓`,
+            deliveryNote || 'تم تنفيذ طلبك اليدوي بنجاح ويمكنك مراجعة التفاصيل من سجل الطلبات.',
+            { tag: `manual-del-${targetOrder.id}` }
+          )
+        : Promise.resolve(),
+    ]);
+    return res.json({ ok: true, order: orders[idx], orders: orders.slice(0, 150) });
+  } else {
+    const refundReason = String(req.body?.refundReason || 'تم إلغاء الطلب من الإدارة واسترداد المبلغ.').trim();
+    const refundUsd = Number(targetOrder.priceUsd || 0);
+    orders[idx] = {
+      ...targetOrder,
+      status: 'CANCELLED',
+      upstreamStatus: 'cancelled',
+      fulfillmentStatus: 'cancelled',
+      manualDeliveryNote: refundReason,
+      refundedAt: now,
+      updatedAt: now,
+    };
+    const sideTasks: Promise<unknown>[] = [saveDigitalOrders(orders)];
+    if (targetOrder.userId && refundUsd > 0) {
+      const [walletRows, userRows] = await Promise.all([
+        supabaseSelect<any>('user_wallets', `?user_id=eq.${encodeURIComponent(targetOrder.userId)}&limit=1`),
+        supabaseSelect<any>('auth_users', `?id=eq.${encodeURIComponent(targetOrder.userId)}&limit=1`),
+      ]);
+      const curBal = Number(walletRows[0]?.balance_usd ?? userRows[0]?.balance_usd ?? 0);
+      const nextBal = Number((curBal + refundUsd).toFixed(2));
+      sideTasks.push(
+        supabaseSyncWallet(
+          targetOrder.userId,
+          userRows[0]?.name_ar || walletRows[0]?.user_name_ar || 'عميل المنصة',
+          userRows[0]?.email || walletRows[0]?.email_or_phone || targetOrder.userId,
+          nextBal,
+          userRows[0]?.role || walletRows[0]?.role || 'USER'
+        ),
+        supabasePatch('auth_users', `id=eq.${encodeURIComponent(targetOrder.userId)}`, { balance_usd: nextBal }),
+        pushAccountNotificationToDb(
+          String(targetOrder.userId),
+          'wallet',
+          `تم إلغاء الطلب (${targetOrder.productName}) واسترداد الرصيد`,
+          `${refundReason} — تم إعادة $${refundUsd.toFixed(2)} إلى محفظتك.`,
+          { tag: `manual-ref-${targetOrder.id}` }
+        )
+      );
+    }
+    if (targetOrder.deliveryMode === 'manual' || targetOrder.providerId === 'manual_store') {
+      const manualProducts = await loadDigitalManualProductsServer();
+      const restored = manualProducts.map((m) =>
+        m.id === targetOrder.productId
+          ? {
+              ...m,
+              stockCount: m.stockCount + Number(targetOrder.quantity || 1),
+              soldCount: Math.max(0, (m.soldCount || 0) - Number(targetOrder.quantity || 1)),
+              updatedAt: now,
+            }
+          : m
+      );
+      sideTasks.push(saveDigitalManualProductsServer(restored));
+    }
+    await Promise.all(sideTasks);
+    return res.json({ ok: true, order: orders[idx], orders: orders.slice(0, 150) });
+  }
+});
+
 app.post('/api/admin/settings', requireAdmin, async (req, res) => {
   const {
     smsMarkupPercent,
@@ -11557,7 +14258,10 @@ app.post('/api/admin/settings', requireAdmin, async (req, res) => {
     `تحديث إعدادات المنصة (هامش SMS ${serverConfig.smsMarkupPercent}%، حد تنبيه المزود $${serverConfig.lowProviderBalanceThresholdUsd})`
   );
 
-  const syncStatus = await syncProviderBalance();
+  const [syncStatus, grizzlyEsimSession] = await Promise.all([
+    syncProviderBalance(),
+    loadGrizzlyEsimSession(),
+  ]);
   const balanceUsd =
     syncStatus.balanceRub !== null
       ? Number(syncStatus.balanceRub.toFixed(2))
@@ -11597,6 +14301,17 @@ app.post('/api/admin/settings', requireAdmin, async (req, res) => {
       lowProviderBalanceThresholdUsd: serverConfig.lowProviderBalanceThresholdUsd,
       isProviderBalanceLow:
         balanceUsd !== null && balanceUsd < serverConfig.lowProviderBalanceThresholdUsd,
+      hasGrizzlyEsimSession: Boolean(grizzlyEsimSession && (grizzlyEsimSession.accessToken || grizzlyEsimSession.refreshToken)),
+      grizzlyEsimSessionMode:
+        grizzlyEsimSession && grizzlyEsimSession.refreshToken
+          ? 'AUTO_REFRESH'
+          : grizzlyEsimSession && grizzlyEsimSession.accessToken
+          ? 'TOKEN_ONLY'
+          : 'DISCONNECTED',
+      grizzlyEsimLastError: grizzlyEsimSession?.lastError || null,
+      grizzlyEsimLastSyncAt: grizzlyEsimSession?.lastSyncAt || null,
+      grizzlyEsimAccountLabel: grizzlyEsimSession?.accountLabel || null,
+      grizzlyEsimBalanceUsd: grizzlyEsimSession?.balanceUsd ?? null,
     },
   });
 });
@@ -12210,23 +14925,35 @@ function scheduleTranslationCacheFlush() {
   }, 1500);
 }
 
-async function translateSingleArabicText(text: string, targetLang: 'tr' | 'en'): Promise<string> {
+async function translateSingleUniversalText(
+  text: string,
+  targetLang: 'ar' | 'tr' | 'en',
+  sourceLang: 'auto' | 'ar' | 'tr' | 'en' = 'auto'
+): Promise<string> {
   const clean = text.trim();
   if (!clean) return text;
-  // Skip if text has no Arabic characters at all
-  if (!/[\u0600-\u06FF]/.test(clean)) return clean;
+  if (targetLang === 'ar' && /[\u0600-\u06FF]/.test(clean) && !/[A-Za-z]{3,}/.test(clean)) {
+    return clean;
+  }
+  if (
+    targetLang === 'en' &&
+    !/[\u0600-\u06FF\u011E\u011F\u0130\u0131\u015E\u015F\u00C7\u00E7\u00D6\u00F6\u00DC\u00FC\u00C0-\u024F\u1E00-\u1EFF]/.test(
+      clean
+    )
+  ) {
+    return clean;
+  }
 
-  const cacheKey = `${targetLang}::${clean}`;
+  const cacheKey = `${targetLang}::${sourceLang}::${clean}`;
   const hit = translationCache.get(cacheKey);
   if (hit) return hit;
 
-  // Primary: public translate endpoint
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
-    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=ar&tl=${encodeURIComponent(
-      targetLang
-    )}&dt=t&q=${encodeURIComponent(clean)}`;
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(
+      sourceLang
+    )}&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(clean)}`;
     const resp = await fetch(url, { signal: controller.signal });
     clearTimeout(timer);
     if (resp.ok) {
@@ -12247,33 +14974,46 @@ async function translateSingleArabicText(text: string, targetLang: 'tr' | 'en'):
     // Fallback below
   }
 
-  // Secondary fallback: MyMemory API
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
-    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(
-      clean.slice(0, 480)
-    )}&langpair=ar|${encodeURIComponent(targetLang)}`;
-    const resp = await fetch(url, { signal: controller.signal });
-    clearTimeout(timer);
-    if (resp.ok) {
-      const data: any = await resp.json();
-      const translated = String(data?.responseData?.translatedText || '').trim();
-      if (translated && translated.toLowerCase() !== clean.toLowerCase()) {
-        translationCache.set(cacheKey, translated);
-        scheduleTranslationCacheFlush();
-        return translated;
+  const fallbackSl =
+    sourceLang !== 'auto'
+      ? sourceLang
+      : /[\u0600-\u06FF]/.test(clean)
+      ? 'ar'
+      : /[ğĞşŞıİöÖüÜçÇ]/.test(clean)
+      ? 'tr'
+      : 'en';
+  if (fallbackSl !== targetLang) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(
+        clean.slice(0, 480)
+      )}&langpair=${encodeURIComponent(fallbackSl)}|${encodeURIComponent(targetLang)}`;
+      const resp = await fetch(url, { signal: controller.signal });
+      clearTimeout(timer);
+      if (resp.ok) {
+        const data: any = await resp.json();
+        const translated = String(data?.responseData?.translatedText || '').trim();
+        if (translated && translated.toLowerCase() !== clean.toLowerCase()) {
+          translationCache.set(cacheKey, translated);
+          scheduleTranslationCacheFlush();
+          return translated;
+        }
       }
+    } catch {
+      // Ignore network failure
     }
-  } catch {
-    // Ignore network failure
   }
 
   return clean;
 }
 
 app.post('/api/translate', async (req, res) => {
-  const targetLang = req.body?.targetLang === 'tr' ? 'tr' : req.body?.targetLang === 'en' ? 'en' : null;
+  const targetLang =
+    req.body?.targetLang === 'tr' ? 'tr' : req.body?.targetLang === 'ar' ? 'ar' : req.body?.targetLang === 'en' ? 'en' : null;
+  const rawSource = String(req.body?.sourceLang || 'auto').toLowerCase();
+  const sourceLang: 'auto' | 'ar' | 'tr' | 'en' =
+    rawSource === 'ar' || rawSource === 'tr' || rawSource === 'en' ? rawSource : 'auto';
   const texts: unknown = req.body?.texts;
   if (!targetLang || !Array.isArray(texts)) {
     return res.status(400).json({ error: 'Invalid translation request' });
@@ -12291,7 +15031,7 @@ app.post('/api/translate', async (req, res) => {
   const translations: Record<string, string> = {};
   await Promise.all(
     uniqueTexts.map(async (src) => {
-      translations[src] = await translateSingleArabicText(src, targetLang);
+      translations[src] = await translateSingleUniversalText(src, targetLang, sourceLang);
     })
   );
 
@@ -12418,6 +15158,8 @@ async function startServer() {
     syncProviderBalance().catch(() => {});
     ensureVapidKeys().catch(() => {});
     startBackgroundOtpWatcher();
+    startBackgroundEsimWatcher();
+    startBackgroundDigitalWatcher();
   });
 }
 

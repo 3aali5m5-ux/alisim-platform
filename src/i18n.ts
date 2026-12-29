@@ -57,6 +57,7 @@ export const TRANSLATIONS: Record<AppLanguage, Record<string, string>> = {
   ar: {
     nav_sms: 'أرقام SMS',
     nav_esim: 'شرائح eSIM',
+    nav_digital: 'منتجات رقمية',
     nav_wallet: 'المحفظة',
     nav_wallet_full: 'شحن الرصيد',
     nav_history: 'الطلبات',
@@ -139,6 +140,7 @@ export const TRANSLATIONS: Record<AppLanguage, Record<string, string>> = {
   tr: {
     nav_sms: 'SMS Numaralar',
     nav_esim: 'eSIM Paketleri',
+    nav_digital: 'Dijital Ürünler',
     nav_wallet: 'Cüzdan',
     nav_wallet_full: 'Bakiye Yükle',
     nav_history: 'Siparişler',
@@ -221,6 +223,7 @@ export const TRANSLATIONS: Record<AppLanguage, Record<string, string>> = {
   en: {
     nav_sms: 'SMS Numbers',
     nav_esim: 'eSIM Plans',
+    nav_digital: 'Digital Products',
     nav_wallet: 'Wallet',
     nav_wallet_full: 'Top Up',
     nav_history: 'Orders',

@@ -16,10 +16,13 @@ import {
   ShoppingCart,
   Loader2,
   Filter,
+  ShoppingBag,
+  KeyRound,
 } from 'lucide-react';
 import {
   ActiveSmsOrder,
   ActiveESimOrder,
+  DigitalOrderRecord,
   PaymentTransaction,
   TopUpOrderRequest,
   SupportedCurrency,
@@ -30,6 +33,9 @@ import {
   ExchangeRatesConfig,
 } from '../services/hybridSyncEngine';
 import { CountryFlagSvg, ServiceBrandIcon } from './BrandVisuals';
+import { DigitalBrandIcon } from './DigitalBrandIcon';
+import { cleanDigitalProductTitle } from '../utils/digitalFormatters';
+import { useDigitalTranslations } from '../services/digitalTranslator';
 import { getAllCodesForOrder, getSyncedNowMs } from './LiveOtpPanel';
 import { AdminPagination } from './AdminPagination';
 import { getLocalizedServiceName } from '../i18n';
@@ -42,6 +48,7 @@ interface OrdersHistoryWorkspaceProps {
   lang?: AppLanguage;
   smsOrders: ActiveSmsOrder[];
   esimOrders: ActiveESimOrder[];
+  digitalOrders?: DigitalOrderRecord[];
   paymentHistory: PaymentTransaction[];
   topUpRequests?: TopUpOrderRequest[];
   currency: SupportedCurrency;
@@ -55,7 +62,7 @@ interface OrdersHistoryWorkspaceProps {
   buyingAgainOrderId?: string | null;
 }
 
-type OrdersMainCategory = 'sms' | 'esim' | 'payments';
+type OrdersMainCategory = 'sms' | 'esim' | 'digital' | 'payments';
 type SmsFilterStatus = 'all' | 'active' | 'completed' | 'cancelled';
 type ESimFilterStatus = 'all' | 'active' | 'cancelled';
 type TopUpFilterStatus = 'all' | 'APPROVED' | 'PENDING' | 'REJECTED';
@@ -69,7 +76,22 @@ const ORDERS_COPY: Record<
     searchPlaceholder: string;
     catSms: string;
     catEsim: string;
+    catDigital: string;
     catPayments: string;
+    emptyDigital: string;
+    digDelivered: string;
+    digPending: string;
+    digPendingNote: string;
+    digManualPending: string;
+    digManualPendingNote: string;
+    digManualNoteLabel: string;
+    digCancelled: string;
+    digCopyAll: string;
+    digUser: string;
+    digPass: string;
+    digVerify: string;
+    digExpiry: string;
+    digQty: string;
     smsAll: string;
     smsActive: string;
     smsCompleted: string;
@@ -130,7 +152,22 @@ const ORDERS_COPY: Record<
     searchPlaceholder: 'ابحث بالرقم، الخدمة، الكود، المرجع...',
     catSms: 'الأرقام SMS',
     catEsim: 'شرائح eSIM',
+    catDigital: 'المنتجات الرقمية',
     catPayments: 'الشحن',
+    emptyDigital: 'لا توجد طلبات منتجات رقمية ضمن البحث الحالي.',
+    digDelivered: 'تم التسليم بنجاح',
+    digPending: 'قيد التنفيذ الآلي',
+    digPendingNote: 'جاري تجهيز الحساب أو تفعيل الترقية تلقائياً من المزود، وسيتم إشعارك فور التسليم.',
+    digManualPending: 'قيد التنفيذ والتسليم اليدوي',
+    digManualPendingNote: 'تم استلام طلبك بنجاح وسيقوم فريق المتجر بتجهيزه وتسليمه لك في أقرب وقت.',
+    digManualNoteLabel: 'ملاحظة الإدارة:',
+    digCancelled: 'ملغي ومسترد',
+    digCopyAll: 'نسخ كامل البيانات',
+    digUser: 'الحساب / الإيميل:',
+    digPass: 'كلمة المرور:',
+    digVerify: 'إيميل التحقق:',
+    digExpiry: 'الصلاحية:',
+    digQty: 'الكمية',
     smsAll: 'كل الأرقام',
     smsActive: 'جاري التفعيل',
     smsCompleted: 'مفعّل ومكتمل',
@@ -162,7 +199,7 @@ const ORDERS_COPY: Record<
     days: 'يوم',
     esimCancelledLabel: 'ملغاة ومستردة',
     esimPendingLabel: 'قيد التجهيز والتفعيل',
-    esimPendingNote: 'جاري تجهيز كود التفعيل ورمز QR من الإدارة، سيظهر هنا فور الجهوزية.',
+    esimPendingNote: 'جاري استلام كود التفعيل ورمز QR تلقائياً من المزود، سيظهر هنا فور جهوزيته.',
     esimReadyLabel: 'فعالة وجاهزة للتثبيت',
     hideInstallData: 'إخفاء بيانات التثبيت',
     showInstallData: 'عرض SM-DP+ وكود التفعيل',
@@ -190,7 +227,22 @@ const ORDERS_COPY: Record<
     searchPlaceholder: 'Numara, servis, kod veya referans ara...',
     catSms: 'SMS Numaraları',
     catEsim: 'eSIM Kartlar',
+    catDigital: 'Dijital Ürünler',
     catPayments: 'Yüklemeler',
+    emptyDigital: 'Henüz dijital ürün siparişiniz yok.',
+    digDelivered: 'Teslim Edildi',
+    digPending: 'Otomatik İşleniyor',
+    digPendingNote: 'Hesap bilgileri sağlayıcıdan otomatik alınıyor, hazır olduğunda burada görünecektir.',
+    digManualPending: 'Manuel Teslimat Bekliyor',
+    digManualPendingNote: 'Siparişiniz alındı; ekibimiz en kısa sürede manuel olarak teslim edecektir.',
+    digManualNoteLabel: 'Yönetici Notu:',
+    digCancelled: 'İptal & İade Edildi',
+    digCopyAll: 'Tüm Bilgileri Kopyala',
+    digUser: 'Kullanıcı / E-posta:',
+    digPass: 'Şifre:',
+    digVerify: 'Doğrulama E-postası:',
+    digExpiry: 'Bitiş:',
+    digQty: 'Adet',
     smsAll: 'Tüm Numaralar',
     smsActive: 'Aktive Ediliyor',
     smsCompleted: 'Tamamlandı',
@@ -222,7 +274,7 @@ const ORDERS_COPY: Record<
     days: 'gün',
     esimCancelledLabel: 'İptal & İade Edildi',
     esimPendingLabel: 'Hazırlanıyor',
-    esimPendingNote: 'QR kodu ve kurulum bilgileri hazırlanıyor, hazır olduğunda burada görünecektir.',
+    esimPendingNote: 'QR kodu ve kurulum bilgileri sağlayıcıdan otomatik olarak alınıyor, hazır olduğunda burada görünecektir.',
     esimReadyLabel: 'Aktif ve Kuruluma Hazır',
     hideInstallData: 'Kurulum Bilgilerini Gizle',
     showInstallData: 'SM-DP+ ve Aktivasyon Kodunu Göster',
@@ -250,7 +302,22 @@ const ORDERS_COPY: Record<
     searchPlaceholder: 'Search by number, service, code, reference...',
     catSms: 'SMS Numbers',
     catEsim: 'eSIM Profiles',
+    catDigital: 'Digital Products',
     catPayments: 'Top-Ups',
+    emptyDigital: 'No digital product orders found.',
+    digDelivered: 'Delivered',
+    digPending: 'Auto-Delivering',
+    digPendingNote: 'Your order is being processed automatically and will appear here as soon as ready.',
+    digManualPending: 'Manual Delivery Pending',
+    digManualPendingNote: 'Your order has been received and our store team will deliver it manually shortly.',
+    digManualNoteLabel: 'Store Note:',
+    digCancelled: 'Cancelled & Refunded',
+    digCopyAll: 'Copy All Credentials',
+    digUser: 'User/Email:',
+    digPass: 'Password:',
+    digVerify: 'Verify Email:',
+    digExpiry: 'Expiry:',
+    digQty: 'Qty',
     smsAll: 'All Numbers',
     smsActive: 'Activating',
     smsCompleted: 'Activated',
@@ -282,7 +349,7 @@ const ORDERS_COPY: Record<
     days: 'days',
     esimCancelledLabel: 'Cancelled & Refunded',
     esimPendingLabel: 'Provisioning',
-    esimPendingNote: 'Your QR code and installation credentials are being prepared and will appear here shortly.',
+    esimPendingNote: 'Your QR code and installation credentials are being fetched automatically from the provider and will appear here shortly.',
     esimReadyLabel: 'Active & Ready to Install',
     hideInstallData: 'Hide Installation Details',
     showInstallData: 'Show SM-DP+ & Activation Code',
@@ -310,6 +377,7 @@ export const OrdersHistoryWorkspace: React.FC<OrdersHistoryWorkspaceProps> = ({
   lang = 'ar',
   smsOrders,
   esimOrders,
+  digitalOrders = [],
   paymentHistory,
   topUpRequests = [],
   currency,
@@ -337,6 +405,7 @@ export const OrdersHistoryWorkspace: React.FC<OrdersHistoryWorkspaceProps> = ({
 
   const [smsVisible, setSmsVisible] = useState(10);
   const [esimVisible, setEsimVisible] = useState(10);
+  const [digitalVisible, setDigitalVisible] = useState(10);
   const [nowTs, setNowTs] = useState(() => Date.now());
   const [busyCancelId, setBusyCancelId] = useState<string | null>(null);
 
@@ -480,9 +549,19 @@ export const OrdersHistoryWorkspace: React.FC<OrdersHistoryWorkspaceProps> = ({
 
   const translateDynamic = useAutoTranslateBatch(dynamicTexts, lang);
 
+  const digitalTextsToTranslate = useMemo(() => {
+    const arr: (string | undefined)[] = [];
+    digitalOrders.slice(0, digitalVisible).forEach((d) => {
+      arr.push(cleanDigitalProductTitle(d.productName), d.manualDeliveryNote);
+    });
+    return arr;
+  }, [digitalOrders, digitalVisible]);
+  const translateDigital = useDigitalTranslations(digitalTextsToTranslate, lang);
+
   useEffect(() => {
     setSmsVisible(10);
     setEsimVisible(10);
+    setDigitalVisible(10);
     setPaymentsPage(1);
   }, [category, smsFilter, esimFilter, topUpStatusFilter, topUpGatewayFilter, topUpDateFilter, searchQuery, paymentsPageSize]);
 
@@ -570,6 +649,18 @@ export const OrdersHistoryWorkspace: React.FC<OrdersHistoryWorkspaceProps> = ({
     );
   }, [esimOrders, esimClassified, esimFilter, searchQuery]);
 
+  const filteredDigitalOrders = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return digitalOrders;
+    return digitalOrders.filter(
+      (d) =>
+        d.productName.toLowerCase().includes(q) ||
+        d.id.toLowerCase().includes(q) ||
+        (d.customerEmail && d.customerEmail.toLowerCase().includes(q)) ||
+        (d.upstreamOrderCode && d.upstreamOrderCode.toLowerCase().includes(q))
+    );
+  }, [digitalOrders, searchQuery]);
+
   return (
     <div className="space-y-4">
       <div className="cyber-glass rounded-2xl p-4 space-y-4">
@@ -597,7 +688,7 @@ export const OrdersHistoryWorkspace: React.FC<OrdersHistoryWorkspaceProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-3 gap-2 p-1.5 rounded-xl bg-[#070A12] border border-white/10">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-1.5 rounded-xl bg-[#070A12] border border-white/10">
           <button
             type="button"
             onClick={() => setCategory('sms')}
@@ -625,6 +716,21 @@ export const OrdersHistoryWorkspace: React.FC<OrdersHistoryWorkspaceProps> = ({
             <Wifi className="w-4 h-4 shrink-0" />
             <span>
               {c.catEsim} ({esimOrders.length})
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setCategory('digital')}
+            className={`py-2.5 px-3 rounded-lg text-xs font-extrabold transition-all flex items-center justify-center gap-2 cursor-pointer ${
+              category === 'digital'
+                ? 'bg-gradient-to-l from-indigo-600 to-cyan-600 text-white btn-solid-white'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <ShoppingBag className="w-4 h-4 shrink-0" />
+            <span>
+              {c.catDigital} ({digitalOrders.length})
             </span>
           </button>
 
@@ -1093,6 +1199,198 @@ export const OrdersHistoryWorkspace: React.FC<OrdersHistoryWorkspaceProps> = ({
                   className="w-full py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-extrabold text-cyan-300 cursor-pointer"
                 >
                   {c.showMoreEsims} ({filteredESimOrders.length - esimVisible})
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Digital Accounts & Subscriptions Orders */}
+      {category === 'digital' && (
+        <div className="cyber-glass rounded-2xl p-4 space-y-3">
+          {filteredDigitalOrders.length === 0 ? (
+            <div className="py-12 text-center text-xs text-slate-400">{c.emptyDigital}</div>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {filteredDigitalOrders.slice(0, digitalVisible).map((d) => {
+                  const isDelivered = d.status === 'DELIVERED';
+                  const isPending = d.status === 'PENDING_DELIVERY';
+                  const isManual = d.deliveryMode === 'manual' || d.productType === 'manual';
+                  const allCredsText = (d.accounts || [])
+                    .map((acc, idx) => {
+                      const parts = [
+                        acc.user ? `${c.digUser} ${acc.user}` : '',
+                        acc.password ? `${c.digPass} ${acc.password}` : '',
+                        acc.verifyEmail ? `${c.digVerify} ${acc.verifyEmail}` : '',
+                        acc.expiryText ? `${c.digExpiry} ${acc.expiryText}` : '',
+                        acc.otherInfo ? `${acc.otherInfo}` : '',
+                      ].filter(Boolean);
+                      return (d.accounts?.length || 0) > 1 ? `#${idx + 1} | ${parts.join(' | ')}` : parts.join('\n');
+                    })
+                    .join('\n\n');
+
+                  return (
+                    <div
+                      key={d.id}
+                      className={`p-4 rounded-xl bg-[#070A12] border space-y-3 ${
+                        isPending
+                          ? 'border-amber-500/40'
+                          : isDelivered
+                          ? 'border-emerald-500/35'
+                          : 'border-rose-500/30'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2.5">
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <DigitalBrandIcon name={d.productName} size="sm" className="mt-0.5" />
+                          <div className="min-w-0">
+                            <div className="text-xs sm:text-sm font-black text-white truncate">
+                              {translateDigital(cleanDigitalProductTitle(d.productName))}
+                            </div>
+                            <div className="text-[11px] text-slate-400 font-mono mt-0.5 tabular-nums">
+                              {d.id} · {c.digQty} {d.finalQuantity} · {new Date(d.createdAt).toLocaleString(locale)}
+                            </div>
+                            {(d.customerInput || d.customerEmail) && (
+                              <div className="text-[11px] text-cyan-300 font-mono mt-0.5" dir="ltr">
+                                {d.customerInput || d.customerEmail}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                        <div className="text-end shrink-0">
+                          <div className="text-xs font-mono font-black text-white tabular-nums" dir="ltr">
+                            {formatPrice(d.priceUsd)}
+                          </div>
+                          <span
+                            className={`inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                              isDelivered
+                                ? 'bg-emerald-500/20 text-emerald-300'
+                                : isPending
+                                ? 'bg-amber-500/20 text-amber-300'
+                                : 'bg-rose-500/20 text-rose-300'
+                            }`}
+                          >
+                            {isDelivered
+                              ? c.digDelivered
+                              : isPending
+                              ? isManual
+                                ? c.digManualPending
+                                : c.digPending
+                              : c.digCancelled}
+                          </span>
+                        </div>
+                      </div>
+
+                      {isPending && (
+                        <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 flex items-center gap-2">
+                          <Loader2 className="w-4 h-4 shrink-0 animate-spin text-amber-300" />
+                          <span>{isManual ? c.digManualPendingNote : c.digPendingNote}</span>
+                        </div>
+                      )}
+
+                      {d.manualDeliveryNote && (!d.accounts || d.accounts.length === 0) && (
+                        <div className="p-2.5 rounded-lg bg-[#0B0F1A] border border-white/10 text-xs text-slate-200">
+                          <span className="text-cyan-300 font-bold">{c.digManualNoteLabel} </span>
+                          <span>{translateDigital(d.manualDeliveryNote)}</span>
+                        </div>
+                      )}
+
+                      {d.accounts && d.accounts.length > 0 && (
+                        <div className="space-y-2">
+                          {d.accounts.map((acc, idx) => (
+                            <div
+                              key={`${d.id}-acc-${idx}`}
+                              className="p-2.5 rounded-lg bg-[#0B0F1A] border border-cyan-500/25 space-y-1.5 text-xs"
+                            >
+                              {acc.user && (
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-slate-400">{c.digUser}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopy(acc.user!, `dig-u-${d.id}-${idx}`)}
+                                    className="font-mono text-cyan-300 hover:underline flex items-center gap-1 cursor-pointer"
+                                    dir="ltr"
+                                  >
+                                    <span>{acc.user}</span>
+                                    {copiedKey === `dig-u-${d.id}-${idx}` ? (
+                                      <Check className="w-3 h-3 text-emerald-400" />
+                                    ) : (
+                                      <Copy className="w-3 h-3" />
+                                    )}
+                                  </button>
+                                </div>
+                              )}
+                              {acc.password && (
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-slate-400">{c.digPass}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopy(acc.password!, `dig-p-${d.id}-${idx}`)}
+                                    className="font-mono text-emerald-300 hover:underline flex items-center gap-1 cursor-pointer"
+                                    dir="ltr"
+                                  >
+                                    <span>{acc.password}</span>
+                                    {copiedKey === `dig-p-${d.id}-${idx}` ? (
+                                      <Check className="w-3 h-3 text-emerald-400" />
+                                    ) : (
+                                      <Copy className="w-3 h-3" />
+                                    )}
+                                  </button>
+                                </div>
+                              )}
+                              {acc.verifyEmail && (
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-slate-400">{c.digVerify}</span>
+                                  <span className="font-mono text-slate-200" dir="ltr">
+                                    {acc.verifyEmail}
+                                  </span>
+                                </div>
+                              )}
+                              {acc.expiryText && (
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-slate-400">{c.digExpiry}</span>
+                                  <span className="font-mono text-amber-300" dir="ltr">
+                                    {acc.expiryText}
+                                  </span>
+                                </div>
+                              )}
+                              {acc.otherInfo && (
+                                <div className="text-[11px] text-slate-300 break-words pt-1 border-t border-white/5">
+                                  {acc.otherInfo}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                          {allCredsText && (
+                            <button
+                              type="button"
+                              onClick={() => handleCopy(allCredsText, `dig-all-${d.id}`)}
+                              className="w-full py-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-xs font-bold text-emerald-300 flex items-center justify-center gap-1.5 cursor-pointer"
+                            >
+                              {copiedKey === `dig-all-${d.id}` ? (
+                                <Check className="w-3.5 h-3.5" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                              <span>{copiedKey === `dig-all-${d.id}` ? c.copied : c.digCopyAll}</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {filteredDigitalOrders.length > digitalVisible && (
+                <button
+                  type="button"
+                  onClick={() => setDigitalVisible((v) => v + 10)}
+                  className="w-full py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-extrabold text-cyan-300 cursor-pointer"
+                >
+                  {c.showMoreOrders} ({filteredDigitalOrders.length - digitalVisible})
                 </button>
               )}
             </>

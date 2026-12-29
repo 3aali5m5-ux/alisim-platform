@@ -65,6 +65,13 @@ import {
   Mail,
   Filter,
   Clock,
+  Bot,
+  KeyRound,
+  Edit3,
+  Loader2,
+  Layers,
+  FolderPlus,
+  Hand,
 } from 'lucide-react';
 import {
   PlatformSettings,
@@ -100,10 +107,17 @@ import {
   ShamCashTransferLogItem,
   ShamCashWebhookDebugLogItem,
   BroadcastNotificationRecord,
+  DigitalBotProviderView,
+  DigitalCatalogProduct,
+  DigitalCustomSection,
+  DigitalManualProduct,
+  DigitalOrderRecord,
+  DigitalStoreConfig,
 } from '../types';
 import { SupabaseSqlHubModal } from './SupabaseSqlHubModal';
 import { AdminPagination } from './AdminPagination';
 import { FullPlatformBackupPayload } from '../services/hybridSyncEngine';
+import { DigitalBrandIcon, DIGITAL_ICON_PRESETS } from './DigitalBrandIcon';
 
 interface AdminWorkspaceProps {
   authToken: string;
@@ -149,6 +163,7 @@ interface AdminWorkspaceProps {
   syncingSupabase: boolean;
   onExportBackup: () => void;
   onImportBackup: (data: FullPlatformBackupPayload) => void;
+  onRefreshBootstrap?: () => Promise<void> | void;
 }
 
 type AdminSectionId =
@@ -165,6 +180,7 @@ type AdminSectionId =
   | 'vouchers'
   | 'audit'
   | 'cms_esim'
+  | 'bots_store'
   | 'api_cloud';
 
 const OFFICIAL_GRIZZLY_METHODS = [
@@ -227,6 +243,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   syncingSupabase,
   onExportBackup,
   onImportBackup,
+  onRefreshBootstrap,
 }) => {
   const isSuperAdmin = userRole === 'ADMIN';
   const [activeSection, setActiveSection] = useState<AdminSectionId>('analytics');
@@ -261,6 +278,67 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [riskPage, setRiskPage] = useState(1);
   const [fraudPage, setFraudPage] = useState(1);
   const [kycPage, setKycPage] = useState(1);
+
+  // Digital Multi-Bot Store Management State
+  const [digitalProviders, setDigitalProviders] = useState<DigitalBotProviderView[]>([]);
+  const [digitalStoreConfig, setDigitalStoreConfig] = useState<DigitalStoreConfig>({
+    enabled: true,
+    smartCheapestRouting: true,
+    defaultMarkupPercent: 20,
+    vndToUsdRate: 25500,
+  });
+  const [digitalCatalogAdmin, setDigitalCatalogAdmin] = useState<DigitalCatalogProduct[]>([]);
+  const [digitalOrdersAdmin, setDigitalOrdersAdmin] = useState<DigitalOrderRecord[]>([]);
+  const [loadingDigitalAdmin, setLoadingDigitalAdmin] = useState(false);
+  const [digitalProviderFilter, setDigitalProviderFilter] = useState<string>('all');
+  const [digitalCatalogSearch, setDigitalCatalogSearch] = useState('');
+  const [digitalCatalogPage, setDigitalCatalogPage] = useState(1);
+  const [editingBotId, setEditingBotId] = useState<string | null>(null);
+  const [botFormName, setBotFormName] = useState('');
+  const [botFormBaseUrl, setBotFormBaseUrl] = useState('https://canboso.com');
+  const [botFormApiKey, setBotFormApiKey] = useState('');
+  const [botFormPriority, setBotFormPriority] = useState('1');
+  const [botFormMarkup, setBotFormMarkup] = useState('');
+  const [botFormEnabled, setBotFormEnabled] = useState(true);
+  const [savingBot, setSavingBot] = useState(false);
+  const [syncingBotId, setSyncingBotId] = useState<string | null>(null);
+  const [savingDigitalConfig, setSavingDigitalConfig] = useState(false);
+  const [syncingDigitalOrders, setSyncingDigitalOrders] = useState(false);
+
+  // Custom Manual Sections & Manual Products inside Digital Products
+  const [digitalCustomSections, setDigitalCustomSections] = useState<DigitalCustomSection[]>([]);
+  const [digitalManualProducts, setDigitalManualProducts] = useState<DigitalManualProduct[]>([]);
+  const [editingSectionId, setEditingSectionId] = useState<string | null>(null);
+  const [secNameAr, setSecNameAr] = useState('');
+  const [secNameEn, setSecNameEn] = useState('');
+  const [secNameTr, setSecNameTr] = useState('');
+  const [secDescAr, setSecDescAr] = useState('');
+  const [secIconUrl, setSecIconUrl] = useState('lucide:crown');
+  const [secSortOrder, setSecSortOrder] = useState('1');
+  const [secIsEnabled, setSecIsEnabled] = useState(true);
+  const [savingSection, setSavingSection] = useState(false);
+
+  const [editingManualProdId, setEditingManualProdId] = useState<string | null>(null);
+  const [manSectionId, setManSectionId] = useState('');
+  const [manNameAr, setManNameAr] = useState('');
+  const [manNameEn, setManNameEn] = useState('');
+  const [manNameTr, setManNameTr] = useState('');
+  const [manDescAr, setManDescAr] = useState('');
+  const [manIconUrl, setManIconUrl] = useState('');
+  const [manPriceUsd, setManPriceUsd] = useState('5');
+  const [manStockCount, setManStockCount] = useState('50');
+  const [manDeliveryEta, setManDeliveryEta] = useState('خلال 5 - 30 دقيقة');
+  const [manRequireInput, setManRequireInput] = useState(true);
+  const [manInputLabelAr, setManInputLabelAr] = useState('البريد الإلكتروني أو معرّف الحساب');
+  const [manIsEnabled, setManIsEnabled] = useState(true);
+  const [savingManualProd, setSavingManualProd] = useState(false);
+
+  // Inline Manual Order Fulfillment
+  const [fulfillOrderId, setFulfillOrderId] = useState<string | null>(null);
+  const [fulfillAccountUser, setFulfillAccountUser] = useState('');
+  const [fulfillAccountPass, setFulfillAccountPass] = useState('');
+  const [fulfillDeliveryNote, setFulfillDeliveryNote] = useState('');
+  const [fulfillingOrderId, setFulfillingOrderId] = useState<string | null>(null);
 
   const topupGatewayOptions = useMemo(() => {
     const set = new Set<string>();
@@ -420,6 +498,19 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [savingGatewaysDb, setSavingGatewaysDb] = useState(false);
   const [syncingSyriaToday, setSyncingSyriaToday] = useState(false);
   const [pricingSaveFeedback, setPricingSaveFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  // Grizzly Web eSIM Automatic Fulfillment Session State
+  const [grizzlyRawSessionInput, setGrizzlyRawSessionInput] = useState('');
+  const [grizzlyAccessTokenInput, setGrizzlyAccessTokenInput] = useState('');
+  const [grizzlyRefreshTokenInput, setGrizzlyRefreshTokenInput] = useState('');
+  const [savingGrizzlyEsimSession, setSavingGrizzlyEsimSession] = useState(false);
+  const [syncingGrizzlyEsimNow, setSyncingGrizzlyEsimNow] = useState(false);
+  const [copiedGrizzlySnippet, setCopiedGrizzlySnippet] = useState(false);
+  const [copiedGrizzlyBookmarklet, setCopiedGrizzlyBookmarklet] = useState(false);
+  const [grizzlyEsimFeedback, setGrizzlyEsimFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
   } | null>(null);
@@ -1348,6 +1439,436 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     }
   };
 
+  const fetchDigitalAdminOverview = useCallback(
+    async (providerId = digitalProviderFilter, force = false) => {
+      if (!authToken || !isSuperAdmin) return;
+      setLoadingDigitalAdmin(true);
+      try {
+        const qs = new URLSearchParams();
+        if (providerId && providerId !== 'all') qs.set('providerId', providerId);
+        if (force) qs.set('force', '1');
+        const res = await fetch(`/api/admin/digital/overview?${qs.toString()}`, {
+          headers: { Authorization: `Bearer ${authToken}` },
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+          if (Array.isArray(data.providers)) setDigitalProviders(data.providers);
+          if (data.storeConfig) setDigitalStoreConfig(data.storeConfig);
+          if (Array.isArray(data.orders)) setDigitalOrdersAdmin(data.orders);
+          if (Array.isArray(data.catalog)) setDigitalCatalogAdmin(data.catalog);
+          if (Array.isArray(data.customSections)) {
+            setDigitalCustomSections(data.customSections);
+            if (!manSectionId && data.customSections[0]?.id) {
+              setManSectionId(data.customSections[0].id);
+            }
+          }
+          if (Array.isArray(data.manualProducts)) setDigitalManualProducts(data.manualProducts);
+        }
+      } catch {
+        // silent
+      } finally {
+        setLoadingDigitalAdmin(false);
+      }
+    },
+    [authToken, isSuperAdmin, digitalProviderFilter, manSectionId]
+  );
+
+  const resetBotForm = () => {
+    setEditingBotId(null);
+    setBotFormName('');
+    setBotFormBaseUrl('https://canboso.com');
+    setBotFormApiKey('');
+    setBotFormPriority(String((digitalProviders.length || 0) + 1));
+    setBotFormMarkup('');
+    setBotFormEnabled(true);
+  };
+
+  const handleSaveDigitalBot = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!authToken || !isSuperAdmin) return;
+    if (!botFormName.trim()) {
+      showSavedFeedback('يرجى إدخال اسم البوت أو المصدر.');
+      return;
+    }
+    if (!editingBotId && !botFormApiKey.trim()) {
+      showSavedFeedback('يرجى إدخال مفتاح API (tgb_...) للبوت الجديد.');
+      return;
+    }
+    setSavingBot(true);
+    try {
+      const res = await fetch('/api/admin/digital/providers', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          id: editingBotId || undefined,
+          name: botFormName.trim(),
+          baseUrl: botFormBaseUrl.trim() || 'https://canboso.com',
+          apiKey: botFormApiKey.trim() || undefined,
+          priority: Number(botFormPriority) || 1,
+          markupPercent: botFormMarkup.trim() !== '' ? Number(botFormMarkup) : undefined,
+          isEnabled: botFormEnabled,
+          testNow: true,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showSavedFeedback(data.error || 'تعذر حفظ البوت.');
+        return;
+      }
+      if (Array.isArray(data.providers)) setDigitalProviders(data.providers);
+      showSavedFeedback(
+        editingBotId
+          ? `تم تحديث البوت "${botFormName.trim()}" ومزامنته بنجاح.`
+          : `تمت إضافة البوت "${botFormName.trim()}" واختبار اتصاله بنجاح!`
+      );
+      resetBotForm();
+      await fetchDigitalAdminOverview(digitalProviderFilter, true);
+      onRefreshBootstrap?.();
+    } catch {
+      showSavedFeedback('تعذر الاتصال بالخادم لحفظ البوت.');
+    } finally {
+      setSavingBot(false);
+    }
+  };
+
+  const handleToggleDigitalBotEnabled = async (bot: DigitalBotProviderView) => {
+    if (!authToken || !isSuperAdmin) return;
+    setSyncingBotId(bot.id);
+    try {
+      const res = await fetch('/api/admin/digital/providers', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          id: bot.id,
+          name: bot.name,
+          baseUrl: bot.baseUrl,
+          priority: bot.priority,
+          markupPercent: bot.markupPercent,
+          isEnabled: !bot.isEnabled,
+          testNow: false,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && Array.isArray(data.providers)) {
+        setDigitalProviders(data.providers);
+        showSavedFeedback(`تم ${!bot.isEnabled ? 'تفعيل' : 'إيقاف'} البوت "${bot.name}".`);
+        await fetchDigitalAdminOverview(digitalProviderFilter, false);
+        onRefreshBootstrap?.();
+      }
+    } finally {
+      setSyncingBotId(null);
+    }
+  };
+
+  const handleSyncDigitalBot = async (targetId: string) => {
+    if (!authToken || !isSuperAdmin) return;
+    setSyncingBotId(targetId);
+    try {
+      const res = await fetch(`/api/admin/digital/providers/${encodeURIComponent(targetId)}/sync`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && Array.isArray(data.providers)) {
+        setDigitalProviders(data.providers);
+        showSavedFeedback(
+          targetId === 'all'
+            ? 'تمت مزامنة أرصدة ومنتجات جميع البوتات بنجاح.'
+            : 'تمت مزامنة البوت وتحديث الرصيد والمنتجات.'
+        );
+        await fetchDigitalAdminOverview(digitalProviderFilter, true);
+      }
+    } finally {
+      setSyncingBotId(null);
+    }
+  };
+
+  const handleDeleteDigitalBot = async (bot: DigitalBotProviderView) => {
+    if (!authToken || !isSuperAdmin) return;
+    setSyncingBotId(bot.id);
+    try {
+      const res = await fetch(`/api/admin/digital/providers/${encodeURIComponent(bot.id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && Array.isArray(data.providers)) {
+        setDigitalProviders(data.providers);
+        if (editingBotId === bot.id) resetBotForm();
+        showSavedFeedback(`تم حذف البوت "${bot.name}".`);
+        await fetchDigitalAdminOverview('all', false);
+        onRefreshBootstrap?.();
+      }
+    } finally {
+      setSyncingBotId(null);
+    }
+  };
+
+  const handleSaveDigitalStoreConfig = async () => {
+    if (!authToken || !isSuperAdmin) return;
+    setSavingDigitalConfig(true);
+    try {
+      const res = await fetch('/api/admin/digital/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify(digitalStoreConfig),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.storeConfig) {
+        setDigitalStoreConfig(data.storeConfig);
+        showSavedFeedback('تم حفظ إعدادات متجر المنتجات الرقمية والتوجيه الذكي بنجاح.');
+        await fetchDigitalAdminOverview(digitalProviderFilter, true);
+        onRefreshBootstrap?.();
+      }
+    } finally {
+      setSavingDigitalConfig(false);
+    }
+  };
+
+  const handleSyncDigitalOrders = async () => {
+    if (!authToken) return;
+    setSyncingDigitalOrders(true);
+    try {
+      const res = await fetch('/api/admin/digital/sync-orders', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        if (Array.isArray(data.orders)) setDigitalOrdersAdmin(data.orders);
+        const s = data.syncSummary || {};
+        showSavedFeedback(
+          `تم فحص الطلبات المعلقة: تسليم ${s.delivered || 0} · استرداد ${s.refunded || 0} · متبقي ${s.pending || 0}.`
+        );
+        onRefreshBootstrap?.();
+      }
+    } finally {
+      setSyncingDigitalOrders(false);
+    }
+  };
+
+  const resetSectionForm = () => {
+    setEditingSectionId(null);
+    setSecNameAr('');
+    setSecNameEn('');
+    setSecNameTr('');
+    setSecDescAr('');
+    setSecIconUrl('lucide:crown');
+    setSecSortOrder(String((digitalCustomSections.length || 0) + 1));
+    setSecIsEnabled(true);
+  };
+
+  const handleSaveDigitalSection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!authToken || !isSuperAdmin) return;
+    if (!secNameAr.trim()) {
+      showSavedFeedback('يرجى إدخال اسم القسم.');
+      return;
+    }
+    setSavingSection(true);
+    try {
+      const res = await fetch('/api/admin/digital/sections', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          id: editingSectionId || undefined,
+          nameAr: secNameAr.trim(),
+          nameEn: secNameEn.trim() || undefined,
+          nameTr: secNameTr.trim() || undefined,
+          descriptionAr: secDescAr.trim() || undefined,
+          iconUrl: secIconUrl.trim() || 'lucide:layers',
+          sortOrder: Number(secSortOrder) || 1,
+          isEnabled: secIsEnabled,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showSavedFeedback(data.error || 'تعذر حفظ القسم.');
+        return;
+      }
+      if (Array.isArray(data.customSections)) {
+        setDigitalCustomSections(data.customSections);
+      }
+      if (data.section?.id && !manSectionId) {
+        setManSectionId(data.section.id);
+      }
+      showSavedFeedback(editingSectionId ? 'تم تحديث القسم بنجاح.' : 'تمت إضافة القسم بنجاح.');
+      resetSectionForm();
+      await fetchDigitalAdminOverview(digitalProviderFilter, false);
+      onRefreshBootstrap?.();
+    } catch {
+      showSavedFeedback('تعذر الاتصال بالخادم لحفظ القسم.');
+    } finally {
+      setSavingSection(false);
+    }
+  };
+
+  const handleDeleteDigitalSection = async (sec: DigitalCustomSection) => {
+    if (!authToken || !isSuperAdmin) return;
+    try {
+      const res = await fetch(`/api/admin/digital/sections/${encodeURIComponent(sec.id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        if (Array.isArray(data.customSections)) setDigitalCustomSections(data.customSections);
+        if (Array.isArray(data.manualProducts)) setDigitalManualProducts(data.manualProducts);
+        if (editingSectionId === sec.id) resetSectionForm();
+        showSavedFeedback(`تم حذف القسم "${sec.nameAr}".`);
+        await fetchDigitalAdminOverview(digitalProviderFilter, false);
+        onRefreshBootstrap?.();
+      }
+    } catch {
+      showSavedFeedback('تعذر حذف القسم.');
+    }
+  };
+
+  const resetManualProductForm = () => {
+    setEditingManualProdId(null);
+    setManNameAr('');
+    setManNameEn('');
+    setManNameTr('');
+    setManDescAr('');
+    setManIconUrl('');
+    setManPriceUsd('5');
+    setManStockCount('50');
+    setManDeliveryEta('خلال 5 - 30 دقيقة');
+    setManRequireInput(true);
+    setManInputLabelAr('البريد الإلكتروني أو معرّف الحساب');
+    setManIsEnabled(true);
+  };
+
+  const handleSaveManualProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!authToken || !isSuperAdmin) return;
+    const targetSecId = manSectionId || digitalCustomSections[0]?.id || '';
+    if (!targetSecId) {
+      showSavedFeedback('أنشئ قسماً يدوياً أولاً ثم أضف المنتجات داخله.');
+      return;
+    }
+    if (!manNameAr.trim() || !(Number(manPriceUsd) > 0)) {
+      showSavedFeedback('يرجى إدخال اسم المنتج والسعر بالدولار.');
+      return;
+    }
+    setSavingManualProd(true);
+    try {
+      const res = await fetch('/api/admin/digital/manual-products', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          id: editingManualProdId || undefined,
+          sectionId: targetSecId,
+          nameAr: manNameAr.trim(),
+          nameEn: manNameEn.trim() || undefined,
+          nameTr: manNameTr.trim() || undefined,
+          descriptionAr: manDescAr.trim(),
+          iconUrl: manIconUrl.trim() || undefined,
+          priceUsd: Number(manPriceUsd),
+          stockCount: Number(manStockCount) || 0,
+          deliveryEtaAr: manDeliveryEta.trim() || undefined,
+          requireCustomerInput: manRequireInput,
+          customerInputLabelAr: manRequireInput ? manInputLabelAr.trim() || undefined : undefined,
+          isEnabled: manIsEnabled,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showSavedFeedback(data.error || 'تعذر حفظ المنتج اليدوي.');
+        return;
+      }
+      if (Array.isArray(data.manualProducts)) {
+        setDigitalManualProducts(data.manualProducts);
+      }
+      showSavedFeedback(editingManualProdId ? 'تم تحديث المنتج اليدوي بنجاح.' : 'تمت إضافة المنتج اليدوي بنجاح.');
+      resetManualProductForm();
+      await fetchDigitalAdminOverview(digitalProviderFilter, false);
+      onRefreshBootstrap?.();
+    } catch {
+      showSavedFeedback('تعذر الاتصال بالخادم لحفظ المنتج.');
+    } finally {
+      setSavingManualProd(false);
+    }
+  };
+
+  const handleDeleteManualProduct = async (prod: DigitalManualProduct) => {
+    if (!authToken || !isSuperAdmin) return;
+    try {
+      const res = await fetch(`/api/admin/digital/manual-products/${encodeURIComponent(prod.id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        if (Array.isArray(data.manualProducts)) setDigitalManualProducts(data.manualProducts);
+        if (editingManualProdId === prod.id) resetManualProductForm();
+        showSavedFeedback(`تم حذف المنتج "${prod.nameAr}".`);
+        await fetchDigitalAdminOverview(digitalProviderFilter, false);
+        onRefreshBootstrap?.();
+      }
+    } catch {
+      showSavedFeedback('تعذر حذف المنتج اليدوي.');
+    }
+  };
+
+  const handleFulfillManualOrder = async (orderId: string, action: 'deliver' | 'refund') => {
+    if (!authToken) return;
+    setFulfillingOrderId(orderId);
+    try {
+      const res = await fetch(`/api/admin/digital/orders/${encodeURIComponent(orderId)}/fulfill`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify(
+          action === 'deliver'
+            ? {
+                action: 'deliver',
+                accountUser: fulfillAccountUser.trim() || undefined,
+                accountPassword: fulfillAccountPass.trim() || undefined,
+                deliveryNote: fulfillDeliveryNote.trim() || undefined,
+              }
+            : {
+                action: 'refund',
+                refundReason: fulfillDeliveryNote.trim() || 'تم إلغاء الطلب من الإدارة واسترداد المبلغ.',
+              }
+        ),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showSavedFeedback(data.error || 'تعذر تنفيذ الإجراء على الطلب.');
+        return;
+      }
+      if (Array.isArray(data.orders)) setDigitalOrdersAdmin(data.orders);
+      setFulfillOrderId(null);
+      setFulfillAccountUser('');
+      setFulfillAccountPass('');
+      setFulfillDeliveryNote('');
+      showSavedFeedback(action === 'deliver' ? 'تم تسليم الطلب وإشعار العميل بنجاح.' : 'تم إلغاء الطلب واسترداد المبلغ.');
+      onRefreshBootstrap?.();
+    } catch {
+      showSavedFeedback('تعذر الاتصال بالخادم لتحديث الطلب.');
+    } finally {
+      setFulfillingOrderId(null);
+    }
+  };
+
   useEffect(() => {
     if (activeSection === 'kyc') {
       fetchKycRecords();
@@ -1363,6 +1884,8 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       fetchResellersData();
     } else if (activeSection === 'security' && isSuperAdmin) {
       fetchSecurityData();
+    } else if (activeSection === 'bots_store' && isSuperAdmin) {
+      fetchDigitalAdminOverview(digitalProviderFilter, false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSection, isSuperAdmin, authToken]);
@@ -2307,6 +2830,140 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     }
   };
 
+  const handleCopyGrizzlyConsoleSnippet = () => {
+    const snippet = 'copy(document.cookie)';
+    navigator.clipboard.writeText(snippet).catch(() => {});
+    setCopiedGrizzlySnippet(true);
+    setTimeout(() => setCopiedGrizzlySnippet(false), 2000);
+  };
+
+  const handleCopyGrizzlyMobileBookmarklet = () => {
+    const bookmarklet =
+      "javascript:(function(){var v=document.cookie.split('; ').filter(function(x){return/^(authToken|refreshToken)=/.test(x)}).join('; ')||document.cookie;var t=document.createElement('textarea');t.value=v;t.style='position:fixed;top:12%;left:5%;width:90%;height:190px;z-index:2147483647;background:#0b1220;color:#22d3ee;padding:12px;border:3px solid #06b6d4;border-radius:12px;font-size:13px';t.onclick=function(){t.select();if(navigator.clipboard)navigator.clipboard.writeText(v)};document.body.appendChild(t);t.focus();t.select();})()";
+    navigator.clipboard.writeText(bookmarklet).catch(() => {});
+    setCopiedGrizzlyBookmarklet(true);
+    setTimeout(() => setCopiedGrizzlyBookmarklet(false), 2200);
+  };
+
+  const handleSaveGrizzlyEsimSession = async () => {
+    if (
+      !grizzlyRawSessionInput.trim() &&
+      !grizzlyAccessTokenInput.trim() &&
+      !grizzlyRefreshTokenInput.trim()
+    ) {
+      setGrizzlyEsimFeedback({
+        type: 'error',
+        text: 'يرجى لصق نص الكوكيز أو إدخال Access Token / Refresh Token أولاً.',
+      });
+      return;
+    }
+    setSavingGrizzlyEsimSession(true);
+    setGrizzlyEsimFeedback(null);
+    try {
+      const res = await fetch('/api/admin/esim/grizzly-session', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify({
+          rawSession: grizzlyRawSessionInput.trim() || undefined,
+          accessToken: grizzlyAccessTokenInput.trim() || undefined,
+          refreshToken: grizzlyRefreshTokenInput.trim() || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setGrizzlyEsimFeedback({
+          type: 'error',
+          text: data.error || 'تعذر التحقق من جلسة غرزلي.',
+        });
+        await onRefreshBootstrap?.();
+        return;
+      }
+      setGrizzlyRawSessionInput('');
+      setGrizzlyAccessTokenInput('');
+      setGrizzlyRefreshTokenInput('');
+      const deliveredCount = Number(data?.syncSummary?.delivered || 0);
+      const refundedCount = Number(data?.syncSummary?.refunded || 0);
+      const modeLabel =
+        data.grizzlyEsimSessionMode === 'AUTO_REFRESH'
+          ? 'مع تجديد تلقائي مستمر للجلسة ✓'
+          : 'توكن مباشر فقط (يُنصح بإرفاق refreshToken لتفادي انتهاء الصلاحية)';
+      setGrizzlyEsimFeedback({
+        type: 'success',
+        text: `تم ربط حساب غرزلي بنجاح (${modeLabel})${
+          deliveredCount > 0 ? ` — وتم تسليم ${deliveredCount} شريحة معلّقة تلقائياً!` : ''
+        }${refundedCount > 0 ? ` — واسترداد ${refundedCount} طلب ملغى من المصدر.` : ''}`,
+      });
+      showSavedFeedback('تم ربط جلسة eSIM التلقائية مع غرزلي بنجاح!');
+      await onRefreshBootstrap?.();
+    } catch {
+      setGrizzlyEsimFeedback({
+        type: 'error',
+        text: 'حدث خطأ في الاتصال أثناء فحص الجلسة.',
+      });
+    } finally {
+      setSavingGrizzlyEsimSession(false);
+    }
+  };
+
+  const handleDisconnectGrizzlyEsimSession = async () => {
+    setSavingGrizzlyEsimSession(true);
+    setGrizzlyEsimFeedback(null);
+    try {
+      const res = await fetch('/api/admin/esim/grizzly-session', {
+        method: 'DELETE',
+        headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+      });
+      if (res.ok) {
+        setGrizzlyEsimFeedback({
+          type: 'success',
+          text: 'تم فصل جلسة غرزلي التلقائية من الخادم.',
+        });
+        await onRefreshBootstrap?.();
+      }
+    } finally {
+      setSavingGrizzlyEsimSession(false);
+    }
+  };
+
+  const handleSyncGrizzlyEsimNow = async () => {
+    setSyncingGrizzlyEsimNow(true);
+    setGrizzlyEsimFeedback(null);
+    try {
+      const res = await fetch('/api/admin/esim/sync-now', {
+        method: 'POST',
+        headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setGrizzlyEsimFeedback({
+          type: 'error',
+          text: data.error || 'تعذرت المزامنة مع غرزلي.',
+        });
+        return;
+      }
+      const sum = data?.syncSummary || {};
+      const msg = `اكتملت المزامنة من غرزلي: ${Number(sum.delivered || 0)} جاهزة ومُسلّمة، ${Number(
+        sum.pending || 0
+      )} قيد المعالجة، ${Number(sum.refunded || 0)} مستردة.`;
+      setGrizzlyEsimFeedback({
+        type: sum.error ? 'error' : 'success',
+        text: sum.error ? `${msg} (${sum.error})` : msg,
+      });
+      showSavedFeedback(msg);
+      await onRefreshBootstrap?.();
+    } catch {
+      setGrizzlyEsimFeedback({
+        type: 'error',
+        text: 'حدث خطأ أثناء المزامنة مع غرزلي.',
+      });
+    } finally {
+      setSyncingGrizzlyEsimNow(false);
+    }
+  };
+
   const handleRunApiTest = async () => {
     setTestingApi(true);
     try {
@@ -2457,6 +3114,13 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       moderatorAllowed: false,
     },
     { id: 'cms_esim', label: 'الإعلانات والروابط وeSIM', icon: Layout, moderatorAllowed: false },
+    {
+      id: 'bots_store',
+      label: 'المنتجات الرقمية والبوتات',
+      icon: Bot,
+      badge: digitalProviders.length > 0 ? digitalProviders.length : undefined,
+      moderatorAllowed: false,
+    },
     { id: 'api_cloud', label: 'الربط السحابي والنسخ', icon: Database, moderatorAllowed: false },
   ];
 
@@ -3448,6 +4112,48 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                 </div>
               ) : (
                 <div className="space-y-2.5">
+                  <div className="p-3 rounded-xl bg-[#070A12] border border-cyan-500/25 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span
+                        className={`px-2 py-0.5 rounded-lg text-[10px] font-black ${
+                          settings.hasGrizzlyEsimSession
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : 'bg-rose-500/20 text-rose-300'
+                        }`}
+                      >
+                        {settings.hasGrizzlyEsimSession
+                          ? 'التسليم التلقائي من غرزلي نشط ✓'
+                          : 'جلسة غرزلي التلقائية غير مربوطة'}
+                      </span>
+                      {settings.grizzlyEsimLastError && (
+                        <span className="text-[10px] text-amber-300 font-mono truncate max-w-xs">
+                          {settings.grizzlyEsimLastError}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleSyncGrizzlyEsimNow}
+                        disabled={syncingGrizzlyEsimNow}
+                        className="px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/35 border border-cyan-500/40 text-cyan-200 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 ${syncingGrizzlyEsimNow ? 'animate-spin' : ''}`}
+                        />
+                        <span>مزامنة الآن من غرزلي</span>
+                      </button>
+                      {!settings.hasGrizzlyEsimSession && isSuperAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveSection('api_cloud')}
+                          className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-[11px] font-bold cursor-pointer"
+                        >
+                          ربط الجلسة
+                        </button>
+                      )}
+                    </div>
+                  </div>
                   {filteredAdminESim.length === 0 ? (
                     <p className="py-10 text-center text-xs text-slate-400">لا توجد طلبات eSIM.</p>
                   ) : (
@@ -3473,7 +4179,8 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                                     <span className="font-mono text-cyan-300">{e.iccid}</span>
                                   </div>
                                   <div className="text-[10px] font-mono text-slate-400 mt-0.5">
-                                    #{e.id} · الحالة:{' '}
+                                    #{e.id}
+                                    {e.upstreamOrderId ? ` · Grizzly #${e.upstreamOrderId}` : ''} · الحالة:{' '}
                                     <span
                                       className={
                                         e.status === 'CANCELLED'
@@ -6336,6 +7043,239 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                 </div>
               </div>
 
+              {/* Automated GrizzlySMS Web eSIM Direct Ordering & Auto-Delivery Session */}
+              <div className="cyber-glass rounded-2xl p-4 space-y-3 border border-cyan-500/30">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-black text-white flex items-center gap-2">
+                      <Wifi className="w-4 h-4 text-cyan-400" />
+                      <span>ربط التسليم التلقائي لـ eSIM من حساب غرزلي</span>
+                    </h3>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      شراء تلقائي مباشر من رصيدك في غرزلي وسحب رمز QR وبيانات التثبيت للعميل فور جهوزيتها بدون تدخل يدوي
+                    </p>
+                  </div>
+                  <span
+                    className={`px-2.5 py-1 rounded-xl text-[11px] font-extrabold border ${
+                      settings.hasGrizzlyEsimSession
+                        ? settings.grizzlyEsimSessionMode === 'AUTO_REFRESH'
+                          ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                          : 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300'
+                        : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                    }`}
+                  >
+                    {settings.hasGrizzlyEsimSession
+                      ? settings.grizzlyEsimSessionMode === 'AUTO_REFRESH'
+                        ? 'متصل بتجديد تلقائي مستمر ✓'
+                        : 'متصل (توكن فقط)'
+                      : 'غير مربوط'}
+                  </span>
+                </div>
+
+                {settings.hasGrizzlyEsimSession && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+                    <div className="p-2.5 rounded-xl bg-[#070A12] border border-white/10">
+                      <div className="text-slate-400 text-[10px]">حساب غرزلي المرتبط</div>
+                      <div className="font-mono font-bold text-white truncate mt-0.5" dir="ltr">
+                        {settings.grizzlyEsimAccountLabel || 'Active Web Session'}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-[#070A12] border border-white/10">
+                      <div className="text-slate-400 text-[10px]">رصيد غرزلي (eSIM)</div>
+                      <div className="font-mono font-bold text-emerald-300 mt-0.5">
+                        {typeof settings.grizzlyEsimBalanceUsd === 'number'
+                          ? `$${settings.grizzlyEsimBalanceUsd.toFixed(2)}`
+                          : '—'}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-[#070A12] border border-white/10">
+                      <div className="text-slate-400 text-[10px]">آخر فحص تلقائي</div>
+                      <div className="font-mono text-cyan-300 mt-0.5">
+                        {settings.grizzlyEsimLastSyncAt
+                          ? new Date(settings.grizzlyEsimLastSyncAt).toLocaleString('ar-EG')
+                          : 'الآن'}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {settings.grizzlyEsimLastError && (
+                  <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-[11px] text-rose-200 font-mono">
+                    آخر تنبيه: {settings.grizzlyEsimLastError}
+                  </div>
+                )}
+
+                <div className="p-3 rounded-xl bg-[#070A12] border border-white/10 space-y-2.5 text-[11px] text-slate-300">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-cyan-300">
+                      طريقة الربط السريعة (مرة واحدة فقط — يُحفظ في الخادم ويتجدد تلقائياً):
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleCopyGrizzlyMobileBookmarklet}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-200 text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        {copiedGrizzlyBookmarklet ? (
+                          <Check className="w-3 h-3" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        <span>
+                          {copiedGrizzlyBookmarklet
+                            ? 'تم نسخ كود التابلت/الهاتف!'
+                            : 'نسخ كود التابلت والهاتف (Android Chrome)'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCopyGrizzlyConsoleSnippet}
+                        className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        {copiedGrizzlySnippet ? (
+                          <Check className="w-3 h-3" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        <span>
+                          {copiedGrizzlySnippet
+                            ? 'تم نسخ الأمر!'
+                            : 'كمبيوتر: copy(document.cookie)'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-slate-400 leading-relaxed">
+                    <div className="p-2.5 rounded-lg bg-white/[0.03] border border-white/5 space-y-1">
+                      <div className="text-[10px] font-extrabold text-emerald-300">
+                        من التابلت أو الهاتف (Chrome Android بدون Console):
+                      </div>
+                      <ol className="list-decimal list-inside space-y-1">
+                        <li>اضغط «نسخ كود التابلت والهاتف» بالأعلى.</li>
+                        <li>
+                          في Chrome افتح <span className="font-mono text-slate-200">grizzlysms.com/esim</span> واحفظ الصفحة في المفضلة (★)، ثم عدّل رابط المفضلة والصق الكود المنسوخ مكان الرابط.
+                        </li>
+                        <li>اكتب اسم المفضلة في شريط العنوان واضغط على نتيجتها (★) ليظهر مربع الجلسة جاهزاً للنسخ، ثم الصقه بالأسفل.</li>
+                      </ol>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-white/[0.03] border border-white/5 space-y-1">
+                      <div className="text-[10px] font-extrabold text-cyan-300">
+                        من الكمبيوتر (أو متصفح Kiwi):
+                      </div>
+                      <ol className="list-decimal list-inside space-y-1">
+                        <li>
+                          افتح <span className="font-mono text-slate-200">grizzlysms.com/esim</span> واضغط{' '}
+                          <span className="font-mono text-slate-200">F12</span> (Console أو Cookies).
+                        </li>
+                        <li>
+                          شغّل <span className="font-mono text-cyan-300">copy(document.cookie)</span> أو انسخ{' '}
+                          <span className="font-mono text-emerald-300">authToken</span> و{' '}
+                          <span className="font-mono text-emerald-300">refreshToken</span>.
+                        </li>
+                        <li>الصق الناتج في الحقل أدناه واضغط «ربط واختبار الجلسة الآن».</li>
+                      </ol>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="space-y-2.5">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                      لصق ذكي للجلسة (Cookie كامل أو JSON أو Token)
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={grizzlyRawSessionInput}
+                      onChange={(e) => setGrizzlyRawSessionInput(e.target.value)}
+                      placeholder="authToken=eyJ...; refreshToken=..."
+                      dir="ltr"
+                      className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-[#070A12] border border-white/10 text-white placeholder:text-slate-600"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-400 mb-1">
+                        أو authToken (Access Token) منفرداً
+                      </label>
+                      <input
+                        type="password"
+                        value={grizzlyAccessTokenInput}
+                        onChange={(e) => setGrizzlyAccessTokenInput(e.target.value)}
+                        placeholder="eyJhbGci..."
+                        dir="ltr"
+                        className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-[#070A12] border border-white/10 text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-400 mb-1">
+                        مع refreshToken للتجديد التلقائي الدائم
+                      </label>
+                      <input
+                        type="password"
+                        value={grizzlyRefreshTokenInput}
+                        onChange={(e) => setGrizzlyRefreshTokenInput(e.target.value)}
+                        placeholder="refresh_token..."
+                        dir="ltr"
+                        className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-[#070A12] border border-white/10 text-white"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {grizzlyEsimFeedback && (
+                  <div
+                    className={`p-2.5 rounded-xl text-xs font-bold border ${
+                      grizzlyEsimFeedback.type === 'success'
+                        ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                        : 'bg-rose-500/15 border-rose-500/35 text-rose-300'
+                    }`}
+                  >
+                    {grizzlyEsimFeedback.text}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleSaveGrizzlyEsimSession}
+                    disabled={savingGrizzlyEsimSession}
+                    className="flex-1 min-w-[180px] py-2.5 px-4 rounded-xl bg-gradient-to-l from-cyan-600 to-indigo-600 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <Zap className="w-4 h-4" />
+                    <span>
+                      {savingGrizzlyEsimSession
+                        ? 'جاري التحقق والربط...'
+                        : 'ربط واختبار الجلسة الآن'}
+                    </span>
+                  </button>
+
+                  {settings.hasGrizzlyEsimSession && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleSyncGrizzlyEsimNow}
+                        disabled={syncingGrizzlyEsimNow}
+                        className="py-2.5 px-3.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/40 text-emerald-200 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw
+                          className={`w-4 h-4 ${syncingGrizzlyEsimNow ? 'animate-spin' : ''}`}
+                        />
+                        <span>مزامنة الطلبات الآن</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleDisconnectGrizzlyEsimSession}
+                        disabled={savingGrizzlyEsimSession}
+                        className="py-2.5 px-3.5 rounded-xl bg-rose-600/20 hover:bg-rose-600/35 border border-rose-500/40 text-rose-300 text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                      >
+                        فصل الجلسة
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+
               {/* Automated Binance Pay & Digital Network Receiving Addresses */}
               <div className="cyber-glass rounded-2xl p-4 space-y-3 border border-amber-500/25">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -8239,6 +9179,1142 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
               </div>
             </div>
           )}
+
+          {/* DIGITAL ACCOUNTS MULTI-BOT PROVIDERS & STORE MANAGEMENT */}
+          {activeSection === 'bots_store' && isSuperAdmin && (() => {
+            const filteredAdminCatalog = digitalCatalogAdmin.filter((item) => {
+              const q = digitalCatalogSearch.trim().toLowerCase();
+              if (!q) return true;
+              return `${item.name} ${item.productId} ${item.cheapestProviderName || ''}`.toLowerCase().includes(q);
+            });
+            const totalCatPages = Math.max(1, Math.ceil(filteredAdminCatalog.length / PAGE_SIZE));
+            const safeCatPage = Math.min(digitalCatalogPage, totalCatPages);
+            const pagedAdminCatalog = filteredAdminCatalog.slice(
+              (safeCatPage - 1) * PAGE_SIZE,
+              safeCatPage * PAGE_SIZE
+            );
+            const activeBotsCount = digitalProviders.filter((p) => p.isEnabled).length;
+            const totalBotCatalogCount = digitalProviders.reduce((s, p) => s + (p.productsCount || 0), 0);
+            const pendingDigitalCount = digitalOrdersAdmin.filter((o) => o.status === 'PENDING_DELIVERY').length;
+
+            return (
+              <div className="space-y-4">
+                {/* Summary KPI Row */}
+                <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
+                  <div className="cyber-glass rounded-2xl p-4">
+                    <div className="text-[11px] text-slate-400">البوتات المربوطة</div>
+                    <div className="text-xl font-black font-mono text-cyan-300 mt-1 tabular-nums">
+                      {digitalProviders.length}{' '}
+                      <span className="text-xs text-emerald-400 font-bold">({activeBotsCount} نشط)</span>
+                    </div>
+                  </div>
+                  <div className="cyber-glass rounded-2xl p-4">
+                    <div className="text-[11px] text-slate-400">إجمالي منتجات المصادر</div>
+                    <div className="text-xl font-black font-mono text-white mt-1 tabular-nums">
+                      {totalBotCatalogCount.toLocaleString('en-US')}
+                    </div>
+                  </div>
+                  <div className="cyber-glass rounded-2xl p-4">
+                    <div className="text-[11px] text-slate-400">المنتجات المعروضة للعملاء</div>
+                    <div className="text-xl font-black font-mono text-emerald-300 mt-1 tabular-nums">
+                      {digitalCatalogAdmin.length.toLocaleString('en-US')}
+                    </div>
+                  </div>
+                  <div className="cyber-glass rounded-2xl p-4">
+                    <div className="text-[11px] text-slate-400">الطلبات الرقمية (معلقة)</div>
+                    <div className="text-xl font-black font-mono text-amber-300 mt-1 tabular-nums">
+                      {digitalOrdersAdmin.length}{' '}
+                      <span className="text-xs text-amber-400">({pendingDigitalCount})</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Add / Edit Bot Form */}
+                <div className="cyber-glass rounded-2xl p-4 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-black text-white flex items-center gap-2">
+                        <Bot className="w-4 h-4 text-cyan-400" />
+                        <span>
+                          {editingBotId ? `تعديل البوت: ${botFormName}` : 'إضافة بوت تلغرام جديد يدوياً (بدون برمجة)'}
+                        </span>
+                      </h3>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        أضف أي بوت جديد بمفتاح الـ API واسمه المخصص وسيتم فحص رصيده ومقارنة أسعاره وجلب منتجاته فوراً.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleSyncDigitalBot('all')}
+                      disabled={syncingBotId !== null}
+                      className="px-3.5 py-2 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-cyan-400/40 text-xs font-extrabold text-cyan-300 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${syncingBotId === 'all' ? 'animate-spin' : ''}`} />
+                      <span>مزامنة جميع البوتات الآن</span>
+                    </button>
+                  </div>
+
+                  <form onSubmit={handleSaveDigitalBot} className="grid grid-cols-1 md:grid-cols-12 gap-3">
+                    <div className="md:col-span-4 space-y-1">
+                      <label className="text-[11px] font-bold text-slate-300">اسم البوت / المصدر *</label>
+                      <input
+                        type="text"
+                        required
+                        value={botFormName}
+                        onChange={(e) => setBotFormName(e.target.value)}
+                        placeholder="مثال: MITA SHOP 98 PREMIUM"
+                        className="w-full px-3 py-2 rounded-xl bg-[#070A12] border border-white/15 text-xs text-white focus:outline-none focus:border-cyan-400"
+                      />
+                    </div>
+
+                    <div className="md:col-span-4 space-y-1">
+                      <label className="text-[11px] font-bold text-slate-300">
+                        مفتاح API {editingBotId ? '(اتركه فارغاً للإبقاء على المفتاح الحالي)' : '*'}
+                      </label>
+                      <input
+                        type="text"
+                        required={!editingBotId}
+                        value={botFormApiKey}
+                        onChange={(e) => setBotFormApiKey(e.target.value)}
+                        placeholder="tgb_xxxxxxxxxxxxxxxx..."
+                        dir="ltr"
+                        className="w-full px-3 py-2 rounded-xl bg-[#070A12] border border-white/15 text-xs font-mono text-cyan-300 focus:outline-none focus:border-cyan-400"
+                      />
+                    </div>
+
+                    <div className="md:col-span-4 space-y-1">
+                      <label className="text-[11px] font-bold text-slate-300">رابط المنصة (API Base URL)</label>
+                      <input
+                        type="text"
+                        value={botFormBaseUrl}
+                        onChange={(e) => setBotFormBaseUrl(e.target.value)}
+                        placeholder="https://canboso.com"
+                        dir="ltr"
+                        className="w-full px-3 py-2 rounded-xl bg-[#070A12] border border-white/15 text-xs font-mono text-white focus:outline-none focus:border-cyan-400"
+                      />
+                    </div>
+
+                    <div className="md:col-span-3 space-y-1">
+                      <label className="text-[11px] font-bold text-slate-300">الأولوية (1 = الأعلى)</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={99}
+                        value={botFormPriority}
+                        onChange={(e) => setBotFormPriority(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl bg-[#070A12] border border-white/15 text-xs font-mono text-white focus:outline-none focus:border-cyan-400"
+                      />
+                    </div>
+
+                    <div className="md:col-span-3 space-y-1">
+                      <label className="text-[11px] font-bold text-slate-300">هامش ربح مخصص % (اختياري)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={200}
+                        value={botFormMarkup}
+                        onChange={(e) => setBotFormMarkup(e.target.value)}
+                        placeholder={`الافتراضي (${digitalStoreConfig.defaultMarkupPercent}%)`}
+                        className="w-full px-3 py-2 rounded-xl bg-[#070A12] border border-white/15 text-xs font-mono text-white focus:outline-none focus:border-cyan-400"
+                      />
+                    </div>
+
+                    <div className="md:col-span-3 flex items-end pb-1">
+                      <label className="flex items-center gap-2 text-xs font-bold text-slate-200 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={botFormEnabled}
+                          onChange={(e) => setBotFormEnabled(e.target.checked)}
+                          className="w-4 h-4 accent-cyan-500"
+                        />
+                        <span>مفعّل للعرض والشراء</span>
+                      </label>
+                    </div>
+
+                    <div className="md:col-span-3 flex items-end justify-end gap-2">
+                      {editingBotId && (
+                        <button
+                          type="button"
+                          onClick={resetBotForm}
+                          className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-bold text-slate-300 cursor-pointer"
+                        >
+                          إلغاء
+                        </button>
+                      )}
+                      <button
+                        type="submit"
+                        disabled={savingBot}
+                        className="flex-1 md:flex-none px-4 py-2 rounded-xl bg-gradient-to-l from-indigo-600 to-cyan-600 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 btn-solid-white"
+                      >
+                        {savingBot ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                        <span>{editingBotId ? 'حفظ التعديلات' : 'حفظ واختبار البوت'}</span>
+                      </button>
+                    </div>
+                  </form>
+                </div>
+
+                {/* Connected Bots Table */}
+                <div className="cyber-glass rounded-2xl p-4 space-y-3">
+                  <h3 className="text-sm font-black text-white flex items-center gap-2">
+                    <KeyRound className="w-4 h-4 text-emerald-400" />
+                    <span>البوتات المتصلة والمصادر المسماة</span>
+                  </h3>
+
+                  {digitalProviders.length === 0 ? (
+                    <div className="py-8 text-center text-xs text-slate-400">
+                      لا توجد بوتات مربوطة بعد — أضف أول بوت من النموذج أعلاه.
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs text-start">
+                        <thead>
+                          <tr className="border-b border-white/10 text-[11px] text-slate-400">
+                            <th className="py-2.5 px-2 text-start">اسم المصدر</th>
+                            <th className="py-2.5 px-2 text-start">المفتاح</th>
+                            <th className="py-2.5 px-2 text-start">رصيد البوت</th>
+                            <th className="py-2.5 px-2 text-start">المنتجات</th>
+                            <th className="py-2.5 px-2 text-start">الحالة</th>
+                            <th className="py-2.5 px-2 text-end">تحكم</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-white/5">
+                          {digitalProviders.map((bot) => (
+                            <tr key={bot.id} className="hover:bg-white/[0.02]">
+                              <td className="py-3 px-2">
+                                <div className="font-black text-white">{bot.name}</div>
+                                <div className="text-[10px] text-slate-400 font-mono">
+                                  أولوية #{bot.priority} · ربح:{' '}
+                                  {typeof bot.markupPercent === 'number'
+                                    ? `${bot.markupPercent}%`
+                                    : `${digitalStoreConfig.defaultMarkupPercent}% (افتراضي)`}
+                                </div>
+                              </td>
+                              <td className="py-3 px-2 font-mono text-[11px] text-cyan-300" dir="ltr">
+                                {bot.maskedApiKey || '—'}
+                              </td>
+                              <td className="py-3 px-2 font-mono font-black text-emerald-300 tabular-nums" dir="ltr">
+                                {bot.cachedBalance !== null
+                                  ? `${bot.cachedCurrency === 'USD' ? '$' : ''}${bot.cachedBalance.toLocaleString('en-US', {
+                                      maximumFractionDigits: 2,
+                                    })} ${bot.cachedCurrency}`
+                                  : '—'}
+                              </td>
+                              <td className="py-3 px-2 font-mono font-bold text-white tabular-nums">
+                                {bot.productsCount}
+                              </td>
+                              <td className="py-3 px-2">
+                                <div className="flex flex-col gap-1">
+                                  <span
+                                    className={`inline-flex w-fit px-2 py-0.5 rounded-md text-[10px] font-extrabold ${
+                                      !bot.isEnabled
+                                        ? 'bg-slate-500/20 text-slate-300'
+                                        : bot.lastError
+                                        ? 'bg-rose-500/20 text-rose-300'
+                                        : 'bg-emerald-500/20 text-emerald-300'
+                                    }`}
+                                  >
+                                    {!bot.isEnabled ? 'متوقف مؤقتاً' : bot.lastError ? bot.lastError : 'متصل ✓'}
+                                  </span>
+                                  {bot.lastSyncAt && (
+                                    <span className="text-[10px] text-slate-500 font-mono">
+                                      {new Date(bot.lastSyncAt).toLocaleTimeString('ar-SY')}
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="py-3 px-2">
+                                <div className="flex items-center justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={syncingBotId === bot.id}
+                                    onClick={() => handleSyncDigitalBot(bot.id)}
+                                    title="مزامنة الرصيد والمنتجات"
+                                    className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-cyan-300 cursor-pointer"
+                                  >
+                                    <RefreshCw className={`w-3.5 h-3.5 ${syncingBotId === bot.id ? 'animate-spin' : ''}`} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleDigitalBotEnabled(bot)}
+                                    title={bot.isEnabled ? 'إيقاف البوت' : 'تفعيل البوت'}
+                                    className={`p-1.5 rounded-lg cursor-pointer ${
+                                      bot.isEnabled
+                                        ? 'bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                                        : 'bg-slate-500/20 text-slate-400 hover:bg-slate-500/30'
+                                    }`}
+                                  >
+                                    <Power className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingBotId(bot.id);
+                                      setBotFormName(bot.name);
+                                      setBotFormBaseUrl(bot.baseUrl || 'https://canboso.com');
+                                      setBotFormApiKey('');
+                                      setBotFormPriority(String(bot.priority || 1));
+                                      setBotFormMarkup(
+                                        typeof bot.markupPercent === 'number' ? String(bot.markupPercent) : ''
+                                      );
+                                      setBotFormEnabled(bot.isEnabled);
+                                    }}
+                                    title="تعديل"
+                                    className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-amber-300 cursor-pointer"
+                                  >
+                                    <Edit3 className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteDigitalBot(bot)}
+                                    title="حذف البوت"
+                                    className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+
+                {/* Store Routing & Markup Settings */}
+                <div className="cyber-glass rounded-2xl p-4 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-black text-white flex items-center gap-2">
+                      <Sliders className="w-4 h-4 text-cyan-400" />
+                      <span>إعدادات المتجر والتوجيه الذكي للأرخص</span>
+                    </h3>
+                    <button
+                      type="button"
+                      disabled={savingDigitalConfig}
+                      onClick={handleSaveDigitalStoreConfig}
+                      className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 btn-solid-white"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>{savingDigitalConfig ? 'جاري الحفظ...' : 'حفظ إعدادات المتجر'}</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    <label className="p-3 rounded-xl bg-[#070A12] border border-white/10 flex items-center justify-between gap-2 cursor-pointer">
+                      <span className="text-xs font-bold text-white">تفعيل قسم المنتجات الرقمية بالواجهة</span>
+                      <input
+                        type="checkbox"
+                        checked={digitalStoreConfig.enabled}
+                        onChange={(e) =>
+                          setDigitalStoreConfig((prev) => ({ ...prev, enabled: e.target.checked }))
+                        }
+                        className="w-4 h-4 accent-cyan-500"
+                      />
+                    </label>
+
+                    <label className="p-3 rounded-xl bg-[#070A12] border border-white/10 flex items-center justify-between gap-2 cursor-pointer">
+                      <span className="text-xs font-bold text-white">دمج وتوجيه ذكي للأرخص تلقائياً</span>
+                      <input
+                        type="checkbox"
+                        checked={digitalStoreConfig.smartCheapestRouting}
+                        onChange={(e) =>
+                          setDigitalStoreConfig((prev) => ({ ...prev, smartCheapestRouting: e.target.checked }))
+                        }
+                        className="w-4 h-4 accent-cyan-500"
+                      />
+                    </label>
+
+                    <div className="p-3 rounded-xl bg-[#070A12] border border-white/10 space-y-1">
+                      <label className="text-[11px] font-bold text-slate-400 block">هامش الربح الافتراضي %</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={200}
+                        value={digitalStoreConfig.defaultMarkupPercent}
+                        onChange={(e) =>
+                          setDigitalStoreConfig((prev) => ({
+                            ...prev,
+                            defaultMarkupPercent: Math.max(0, Math.min(200, Number(e.target.value) || 0)),
+                          }))
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-[#0B0F1A] border border-white/15 text-xs font-mono text-cyan-300 focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="p-3 rounded-xl bg-[#070A12] border border-white/10 space-y-1">
+                      <label className="text-[11px] font-bold text-slate-400 block">سعر صرف VND مقابل 1 USD</label>
+                      <input
+                        type="number"
+                        min={1000}
+                        value={digitalStoreConfig.vndToUsdRate}
+                        onChange={(e) =>
+                          setDigitalStoreConfig((prev) => ({
+                            ...prev,
+                            vndToUsdRate: Math.max(1000, Number(e.target.value) || 25500),
+                          }))
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-[#0B0F1A] border border-white/15 text-xs font-mono text-white focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Custom Manual Sections & Section Icons inside Digital Products */}
+                <div className="cyber-glass rounded-2xl p-4 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-black text-white flex items-center gap-2">
+                        <FolderPlus className="w-4 h-4 text-cyan-400" />
+                        <span>أقسام التسليم اليدوي داخل المنتجات الرقمية</span>
+                      </h3>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        أضف أقساماً مخصصة (مثل: بطاقات هدايا، شحن ألعاب، تفعيلات خاصة) مع أيقونة مخصصة لكل قسم.
+                      </p>
+                    </div>
+                  </div>
+
+                  <form onSubmit={handleSaveDigitalSection} className="grid grid-cols-1 md:grid-cols-12 gap-3 p-3.5 rounded-xl bg-[#070A12] border border-white/10">
+                    <div className="md:col-span-4 space-y-1">
+                      <label className="text-[11px] font-bold text-slate-300">اسم القسم (عربي) *</label>
+                      <input
+                        type="text"
+                        required
+                        value={secNameAr}
+                        onChange={(e) => setSecNameAr(e.target.value)}
+                        placeholder="مثال: بطاقات هدايا وشحن ألعاب"
+                        className="w-full px-3 py-2 rounded-xl bg-[#0B0F1A] border border-white/15 text-xs text-white focus:outline-none focus:border-cyan-400"
+                      />
+                    </div>
+                    <div className="md:col-span-3 space-y-1">
+                      <label className="text-[11px] font-bold text-slate-300">الاسم بالإنجليزية (اختياري)</label>
+                      <input
+                        type="text"
+                        value={secNameEn}
+                        onChange={(e) => setSecNameEn(e.target.value)}
+                        placeholder="تُترجم تلقائياً إن تُرك فارغاً"
+                        className="w-full px-3 py-2 rounded-xl bg-[#0B0F1A] border border-white/15 text-xs text-white focus:outline-none focus:border-cyan-400"
+                      />
+                    </div>
+                    <div className="md:col-span-3 space-y-1">
+                      <label className="text-[11px] font-bold text-slate-300">الاسم بالتركية (اختياري)</label>
+                      <input
+                        type="text"
+                        value={secNameTr}
+                        onChange={(e) => setSecNameTr(e.target.value)}
+                        placeholder="تُترجم تلقائياً إن تُرك فارغاً"
+                        className="w-full px-3 py-2 rounded-xl bg-[#0B0F1A] border border-white/15 text-xs text-white focus:outline-none focus:border-cyan-400"
+                      />
+                    </div>
+                    <div className="md:col-span-2 space-y-1">
+                      <label className="text-[11px] font-bold text-slate-300">الترتيب</label>
+                      <input
+                        type="number"
+                        min={1}
+                        value={secSortOrder}
+                        onChange={(e) => setSecSortOrder(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl bg-[#0B0F1A] border border-white/15 text-xs font-mono text-white focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="md:col-span-6 space-y-1">
+                      <label className="text-[11px] font-bold text-slate-300">وصف مختصر للقسم (اختياري)</label>
+                      <input
+                        type="text"
+                        value={secDescAr}
+                        onChange={(e) => setSecDescAr(e.target.value)}
+                        placeholder="يظهر أعلى القسم عند اختياره في المتجر"
+                        className="w-full px-3 py-2 rounded-xl bg-[#0B0F1A] border border-white/15 text-xs text-white focus:outline-none focus:border-cyan-400"
+                      />
+                    </div>
+
+                    <div className="md:col-span-6 space-y-1">
+                      <label className="text-[11px] font-bold text-slate-300">رابط أيقونة القسم أو رفع صورة</label>
+                      <div className="flex items-center gap-2">
+                        <DigitalBrandIcon
+                          name={secNameAr || 'القسم'}
+                          iconUrl={secIconUrl}
+                          size="sm"
+                        />
+                        <input
+                          type="text"
+                          value={secIconUrl}
+                          onChange={(e) => setSecIconUrl(e.target.value)}
+                          placeholder="lucide:crown أو رابط https://..."
+                          dir="ltr"
+                          className="flex-1 px-3 py-2 rounded-xl bg-[#0B0F1A] border border-white/15 text-xs font-mono text-cyan-300 focus:outline-none focus:border-cyan-400"
+                        />
+                        <label className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white cursor-pointer shrink-0 flex items-center gap-1">
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>رفع</span>
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp"
+                            className="hidden"
+                            onChange={(e) => {
+                              handleImageFileToDataUrl(e.target.files?.[0], 450_000, (url) => {
+                                setSecIconUrl(url);
+                              });
+                              e.target.value = '';
+                            }}
+                          />
+                        </label>
+                      </div>
+                    </div>
+
+                    <div className="md:col-span-12 space-y-1.5">
+                      <span className="text-[10px] font-bold text-slate-400 block">أو اختر أيقونة جاهزة للقسم:</span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {DIGITAL_ICON_PRESETS.map((preset) => {
+                          const PresetIcon = preset.Icon;
+                          const token = `lucide:${preset.key}`;
+                          const active = secIconUrl === token;
+                          return (
+                            <button
+                              key={preset.key}
+                              type="button"
+                              onClick={() => setSecIconUrl(token)}
+                              title={preset.labelAr}
+                              className={`p-2 rounded-lg border transition-colors cursor-pointer ${
+                                active
+                                  ? 'bg-cyan-500/20 border-cyan-400'
+                                  : 'bg-[#0B0F1A] border-white/10 hover:border-white/25'
+                              }`}
+                            >
+                              <span style={{ color: preset.accentHex }}>
+                                <PresetIcon className="w-4 h-4" />
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="md:col-span-6 flex items-center">
+                      <label className="flex items-center gap-2 text-xs font-bold text-slate-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={secIsEnabled}
+                          onChange={(e) => setSecIsEnabled(e.target.checked)}
+                          className="w-4 h-4 accent-cyan-500"
+                        />
+                        <span>القسم مفعّل وظاهر للعملاء</span>
+                      </label>
+                    </div>
+
+                    <div className="md:col-span-6 flex items-center justify-end gap-2">
+                      {editingSectionId && (
+                        <button
+                          type="button"
+                          onClick={resetSectionForm}
+                          className="px-3 py-2 rounded-xl bg-white/5 text-xs font-bold text-slate-300 cursor-pointer"
+                        >
+                          إلغاء
+                        </button>
+                      )}
+                      <button
+                        type="submit"
+                        disabled={savingSection}
+                        className="px-4 py-2 rounded-xl bg-gradient-to-l from-indigo-600 to-cyan-600 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 btn-solid-white"
+                      >
+                        {savingSection ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                        <span>{editingSectionId ? 'حفظ تعديل القسم' : 'إضافة القسم'}</span>
+                      </button>
+                    </div>
+                  </form>
+
+                  {digitalCustomSections.length > 0 && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                      {digitalCustomSections.map((sec) => {
+                        const prodCount = digitalManualProducts.filter((p) => p.sectionId === sec.id).length;
+                        return (
+                          <div
+                            key={sec.id}
+                            className="p-3 rounded-xl bg-[#070A12] border border-white/10 flex items-center justify-between gap-2.5"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <DigitalBrandIcon name={sec.nameAr} iconUrl={sec.iconUrl} size="sm" />
+                              <div className="min-w-0">
+                                <div className="text-xs font-black text-white truncate">{sec.nameAr}</div>
+                                <div className="text-[10px] text-slate-400">
+                                  {prodCount} منتج · {sec.isEnabled ? 'مفعّل' : 'مخفي'}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingSectionId(sec.id);
+                                  setSecNameAr(sec.nameAr);
+                                  setSecNameEn(sec.nameEn || '');
+                                  setSecNameTr(sec.nameTr || '');
+                                  setSecDescAr(sec.descriptionAr || '');
+                                  setSecIconUrl(sec.iconUrl || 'lucide:crown');
+                                  setSecSortOrder(String(sec.sortOrder || 1));
+                                  setSecIsEnabled(sec.isEnabled !== false);
+                                }}
+                                className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-amber-300 cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteDigitalSection(sec)}
+                                className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Manual-Delivery Products inside Custom Sections */}
+                <div className="cyber-glass rounded-2xl p-4 space-y-4">
+                  <div>
+                    <h3 className="text-sm font-black text-white flex items-center gap-2">
+                      <Hand className="w-4 h-4 text-amber-300" />
+                      <span>إدارة منتجات التسليم اليدوي داخل الأقسام</span>
+                    </h3>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      أضف منتجات بتسليم يدوي داخل أي قسم مخصص، وتصل طلباتها فوراً للوحة الإدارة لتسليمها للعميل يدوياً.
+                    </p>
+                  </div>
+
+                  {digitalCustomSections.length === 0 ? (
+                    <div className="p-4 rounded-xl bg-[#070A12] border border-white/10 text-xs text-slate-400 text-center">
+                      أنشئ قسماً مخصصاً أولاً من البطاقة أعلاه لتتمكن من إضافة منتجات تسليم يدوي داخله.
+                    </div>
+                  ) : (
+                    <form onSubmit={handleSaveManualProduct} className="grid grid-cols-1 md:grid-cols-12 gap-3 p-3.5 rounded-xl bg-[#070A12] border border-white/10">
+                      <div className="md:col-span-4 space-y-1">
+                        <label className="text-[11px] font-bold text-slate-300">القسم *</label>
+                        <select
+                          required
+                          value={manSectionId || digitalCustomSections[0]?.id || ''}
+                          onChange={(e) => setManSectionId(e.target.value)}
+                          className="w-full px-3 py-2 rounded-xl bg-[#0B0F1A] border border-white/15 text-xs text-white focus:outline-none focus:border-cyan-400 cursor-pointer"
+                        >
+                          {digitalCustomSections.map((sec) => (
+                            <option key={sec.id} value={sec.id}>
+                              {sec.nameAr}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="md:col-span-4 space-y-1">
+                        <label className="text-[11px] font-bold text-slate-300">اسم المنتج (عربي) *</label>
+                        <input
+                          type="text"
+                          required
+                          value={manNameAr}
+                          onChange={(e) => setManNameAr(e.target.value)}
+                          placeholder="مثال: شدات ببجي 660 UC"
+                          className="w-full px-3 py-2 rounded-xl bg-[#0B0F1A] border border-white/15 text-xs text-white focus:outline-none focus:border-cyan-400"
+                        />
+                      </div>
+
+                      <div className="md:col-span-2 space-y-1">
+                        <label className="text-[11px] font-bold text-slate-300">السعر ($) *</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0.01"
+                          required
+                          value={manPriceUsd}
+                          onChange={(e) => setManPriceUsd(e.target.value)}
+                          className="w-full px-3 py-2 rounded-xl bg-[#0B0F1A] border border-white/15 text-xs font-mono text-emerald-300 focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="md:col-span-2 space-y-1">
+                        <label className="text-[11px] font-bold text-slate-300">المخزون المتاح</label>
+                        <input
+                          type="number"
+                          min="0"
+                          value={manStockCount}
+                          onChange={(e) => setManStockCount(e.target.value)}
+                          className="w-full px-3 py-2 rounded-xl bg-[#0B0F1A] border border-white/15 text-xs font-mono text-white focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="md:col-span-4 space-y-1">
+                        <label className="text-[11px] font-bold text-slate-300">اسم إنجليزي (اختياري)</label>
+                        <input
+                          type="text"
+                          value={manNameEn}
+                          onChange={(e) => setManNameEn(e.target.value)}
+                          placeholder="يُترجم تلقائياً إن تُرك فارغاً"
+                          className="w-full px-3 py-2 rounded-xl bg-[#0B0F1A] border border-white/15 text-xs text-white focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="md:col-span-4 space-y-1">
+                        <label className="text-[11px] font-bold text-slate-300">اسم تركي (اختياري)</label>
+                        <input
+                          type="text"
+                          value={manNameTr}
+                          onChange={(e) => setManNameTr(e.target.value)}
+                          placeholder="يُترجم تلقائياً إن تُرك فارغاً"
+                          className="w-full px-3 py-2 rounded-xl bg-[#0B0F1A] border border-white/15 text-xs text-white focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="md:col-span-4 space-y-1">
+                        <label className="text-[11px] font-bold text-slate-300">مدة التسليم المتوقعة</label>
+                        <input
+                          type="text"
+                          value={manDeliveryEta}
+                          onChange={(e) => setManDeliveryEta(e.target.value)}
+                          placeholder="مثال: خلال 10 دقائق"
+                          className="w-full px-3 py-2 rounded-xl bg-[#0B0F1A] border border-white/15 text-xs text-white focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="md:col-span-6 space-y-1">
+                        <label className="text-[11px] font-bold text-slate-300">وصف المنتج وشروط التفعيل</label>
+                        <textarea
+                          rows={2}
+                          value={manDescAr}
+                          onChange={(e) => setManDescAr(e.target.value)}
+                          placeholder="اكتب كل سطر كمعلومة منفصلة ليظهر منظماً للعميل..."
+                          className="w-full px-3 py-2 rounded-xl bg-[#0B0F1A] border border-white/15 text-xs text-white focus:outline-none focus:border-cyan-400"
+                        />
+                      </div>
+
+                      <div className="md:col-span-6 space-y-2">
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-bold text-slate-300">أيقونة المنتج (اختياري — وإلا يستخدم أيقونة القسم)</label>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              value={manIconUrl}
+                              onChange={(e) => setManIconUrl(e.target.value)}
+                              placeholder="رابط الصورة أو ارفع ملف"
+                              dir="ltr"
+                              className="flex-1 px-3 py-2 rounded-xl bg-[#0B0F1A] border border-white/15 text-xs font-mono text-cyan-300 focus:outline-none"
+                            />
+                            <label className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white cursor-pointer shrink-0 flex items-center gap-1">
+                              <Upload className="w-3.5 h-3.5" />
+                              <span>رفع</span>
+                              <input
+                                type="file"
+                                accept="image/png,image/jpeg,image/webp"
+                                className="hidden"
+                                onChange={(e) => {
+                                  handleImageFileToDataUrl(e.target.files?.[0], 450_000, (url) => {
+                                    setManIconUrl(url);
+                                  });
+                                  e.target.value = '';
+                                }}
+                              />
+                            </label>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-3">
+                          <label className="flex items-center gap-2 text-xs font-bold text-slate-200 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={manRequireInput}
+                              onChange={(e) => setManRequireInput(e.target.checked)}
+                              className="w-4 h-4 accent-cyan-500"
+                            />
+                            <span>طلب حقل من العميل عند الشراء</span>
+                          </label>
+                          <label className="flex items-center gap-2 text-xs font-bold text-slate-200 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={manIsEnabled}
+                              onChange={(e) => setManIsEnabled(e.target.checked)}
+                              className="w-4 h-4 accent-cyan-500"
+                            />
+                            <span>متاح للبيع</span>
+                          </label>
+                        </div>
+                      </div>
+
+                      {manRequireInput && (
+                        <div className="md:col-span-8 space-y-1">
+                          <label className="text-[11px] font-bold text-slate-300">عنوان الحقل المطلوب من العميل</label>
+                          <input
+                            type="text"
+                            value={manInputLabelAr}
+                            onChange={(e) => setManInputLabelAr(e.target.value)}
+                            placeholder="مثال: رقم الـ ID في اللعبة أو بريد الحساب"
+                            className="w-full px-3 py-2 rounded-xl bg-[#0B0F1A] border border-white/15 text-xs text-white focus:outline-none"
+                          />
+                        </div>
+                      )}
+
+                      <div className={`${manRequireInput ? 'md:col-span-4' : 'md:col-span-12'} flex items-end justify-end gap-2`}>
+                        {editingManualProdId && (
+                          <button
+                            type="button"
+                            onClick={resetManualProductForm}
+                            className="px-3 py-2 rounded-xl bg-white/5 text-xs font-bold text-slate-300 cursor-pointer"
+                          >
+                            إلغاء
+                          </button>
+                        )}
+                        <button
+                          type="submit"
+                          disabled={savingManualProd}
+                          className="px-4 py-2 rounded-xl bg-gradient-to-l from-indigo-600 to-cyan-600 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 btn-solid-white"
+                        >
+                          {savingManualProd ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                          <span>{editingManualProdId ? 'حفظ المنتج' : 'إضافة المنتج اليدوي'}</span>
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {digitalManualProducts.length > 0 && (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs text-start">
+                        <thead>
+                          <tr className="border-b border-white/10 text-[11px] text-slate-400">
+                            <th className="py-2 px-2 text-start">المنتج</th>
+                            <th className="py-2 px-2 text-start">القسم</th>
+                            <th className="py-2 px-2 text-start">السعر ($)</th>
+                            <th className="py-2 px-2 text-start">المخزون</th>
+                            <th className="py-2 px-2 text-end">تحكم</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-white/5">
+                          {digitalManualProducts.map((mp) => {
+                            const sec = digitalCustomSections.find((s) => s.id === mp.sectionId);
+                            return (
+                              <tr key={mp.id} className="hover:bg-white/[0.02]">
+                                <td className="py-2.5 px-2">
+                                  <div className="flex items-center gap-2">
+                                    <DigitalBrandIcon
+                                      name={mp.nameAr}
+                                      iconUrl={mp.iconUrl || sec?.iconUrl}
+                                      size="sm"
+                                    />
+                                    <div className="min-w-0">
+                                      <div className="font-bold text-white truncate">{mp.nameAr}</div>
+                                      <div className="text-[10px] text-slate-400">
+                                        {mp.deliveryEtaAr || 'تسليم يدوي'} · {mp.isEnabled ? 'مفعّل' : 'مخفي'}
+                                      </div>
+                                    </div>
+                                  </div>
+                                </td>
+                                <td className="py-2.5 px-2 text-slate-300">{sec?.nameAr || '—'}</td>
+                                <td className="py-2.5 px-2 font-mono font-bold text-emerald-300" dir="ltr">
+                                  ${mp.priceUsd.toFixed(2)}
+                                </td>
+                                <td className="py-2.5 px-2 font-mono text-white">{mp.stockCount}</td>
+                                <td className="py-2.5 px-2">
+                                  <div className="flex items-center justify-end gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingManualProdId(mp.id);
+                                        setManSectionId(mp.sectionId);
+                                        setManNameAr(mp.nameAr);
+                                        setManNameEn(mp.nameEn || '');
+                                        setManNameTr(mp.nameTr || '');
+                                        setManDescAr(mp.descriptionAr || '');
+                                        setManIconUrl(mp.iconUrl || '');
+                                        setManPriceUsd(String(mp.priceUsd));
+                                        setManStockCount(String(mp.stockCount));
+                                        setManDeliveryEta(mp.deliveryEtaAr || '');
+                                        setManRequireInput(Boolean(mp.requireCustomerInput));
+                                        setManInputLabelAr(mp.customerInputLabelAr || '');
+                                        setManIsEnabled(mp.isEnabled !== false);
+                                      }}
+                                      className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-amber-300 cursor-pointer"
+                                    >
+                                      <Edit3 className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteManualProduct(mp)}
+                                      className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+
+                {/* Source Price Comparison & Catalog Explorer (Admin Only) */}
+                <div className="cyber-glass rounded-2xl p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm font-black text-white flex items-center gap-2">
+                        <Layers className="w-4 h-4 text-cyan-400" />
+                        <span>مقارنة أسعار المصادر وكشف البوت الأرخص</span>
+                      </h3>
+                      <p className="text-[11px] text-slate-400">
+                        اعرض كل المنتجات الموحدة بدون تكرار، ويتم اختيار السعر الأرخص تلقائياً للعملاء.
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={digitalProviderFilter}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setDigitalProviderFilter(val);
+                          setDigitalCatalogPage(1);
+                          fetchDigitalAdminOverview(val, false);
+                        }}
+                        className="px-3 py-2 rounded-xl bg-[#070A12] border border-white/15 text-xs font-bold text-white focus:outline-none focus:border-cyan-400 cursor-pointer"
+                      >
+                        <option value="all">جميع المصادر (مقارنة الأرخص)</option>
+                        <option value="manual_store">منتجات التسليم اليدوي ({digitalManualProducts.length})</option>
+                        {digitalProviders.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} ({p.productsCount})
+                          </option>
+                        ))}
+                      </select>
+
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          value={digitalCatalogSearch}
+                          onChange={(e) => {
+                            setDigitalCatalogSearch(e.target.value);
+                            setDigitalCatalogPage(1);
+                          }}
+                          placeholder="ابحث في المنتجات والمصادر..."
+                          className="pr-8 pl-3 py-2 rounded-xl bg-[#070A12] border border-white/15 text-xs text-white focus:outline-none focus:border-cyan-400"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {loadingDigitalAdmin ? (
+                    <div className="py-8 text-center text-xs text-cyan-300 flex items-center justify-center gap-2">
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>جاري تحليل ومقارنة الأسعار بين البوتات...</span>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-xs text-start">
+                          <thead>
+                            <tr className="border-b border-white/10 text-[11px] text-slate-400">
+                              <th className="py-2 px-2 text-start">المنتج</th>
+                              <th className="py-2 px-2 text-start">المصدر الأرخص</th>
+                              <th className="py-2 px-2 text-start">مقارنة التكلفة ($)</th>
+                              <th className="py-2 px-2 text-start">سعر البيع ($)</th>
+                              <th className="py-2 px-2 text-end">المتوفر</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-white/5">
+                            {pagedAdminCatalog.map((item) => (
+                              <tr key={item.key} className="hover:bg-white/[0.02]">
+                                <td className="py-2.5 px-2 max-w-[240px]">
+                                  <div className="font-bold text-white truncate">{item.name}</div>
+                                  <div className="text-[10px] font-mono text-slate-500">
+                                    {item.productType} · {item.productId}
+                                  </div>
+                                </td>
+                                <td className="py-2.5 px-2">
+                                  <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 font-bold text-[11px]">
+                                    {item.cheapestProviderName || '—'}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-2">
+                                  <div className="flex flex-wrap gap-1">
+                                    {item.allOffers && item.allOffers.length > 0 ? (
+                                      item.allOffers.slice(0, 4).map((off, idx) => (
+                                        <span
+                                          key={`${off.providerId}-${idx}`}
+                                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
+                                            idx === 0
+                                              ? 'bg-cyan-500/20 text-cyan-200 font-bold'
+                                              : 'bg-white/5 text-slate-400'
+                                          }`}
+                                          dir="ltr"
+                                        >
+                                          {off.providerName}: ${off.baseCostUsd.toFixed(2)} ({off.available})
+                                        </span>
+                                      ))
+                                    ) : (
+                                      <span className="font-mono text-cyan-300" dir="ltr">
+                                        ${item.baseCostUsd.toFixed(2)}
+                                      </span>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="py-2.5 px-2 font-mono font-black text-white tabular-nums" dir="ltr">
+                                  ${item.finalPriceUsd.toFixed(2)}
+                                </td>
+                                <td className="py-2.5 px-2 text-end font-mono font-bold text-slate-200 tabular-nums">
+                                  {item.available}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      <AdminPagination
+                        currentPage={safeCatPage}
+                        totalItems={filteredAdminCatalog.length}
+                        pageSize={PAGE_SIZE}
+                        onPageChange={setDigitalCatalogPage}
+                        itemLabel="منتج"
+                      />
+                    </>
+                  )}
+                </div>
+
+                {/* Digital Orders Ledger + Manual Delivery Fulfillment */}
+                <div className="cyber-glass rounded-2xl p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-black text-white flex items-center gap-2">
+                      <ShoppingBag className="w-4 h-4 text-cyan-400" />
+                      <span>سجل الطلبات الرقمية والتسليم التلقائي واليدوي</span>
+                    </h3>
+                    <button
+                      type="button"
+                      disabled={syncingDigitalOrders}
+                      onClick={handleSyncDigitalOrders}
+                      className="px-3.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-xs font-extrabold text-amber-300 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${syncingDigitalOrders ? 'animate-spin' : ''}`} />
+                      <span>مزامنة الطلبات المعلقة الآن</span>
+                    </button>
+                  </div>
+
+                  {digitalOrdersAdmin.length === 0 ? (
+                    <div className="py-6 text-center text-xs text-slate-400">لا توجد طلبات منتجات رقمية مسجلة بعد.</div>
+                  ) : (
+                    <div className="space-y-2">
+                      {digitalOrdersAdmin.slice(0, 25).map((ord) => {
+                        const isFulfillOpen = fulfillOrderId === ord.id;
+                        const isBusy = fulfillingOrderId === ord.id;
+                        return (
+                          <div
+                            key={ord.id}
+                            className="p-3 rounded-xl bg-[#070A12] border border-white/10 space-y-2.5 text-xs"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="font-black text-white truncate">{ord.productName}</div>
+                                <div className="text-[11px] font-mono text-slate-400">
+                                  {ord.id} · المصدر: {ord.providerName || ord.providerId} · كود #{ord.upstreamOrderCode}
+                                </div>
+                                {(ord.customerInput || ord.customerEmail) && (
+                                  <div className="text-[11px] text-cyan-300 font-mono mt-0.5" dir="ltr">
+                                    المُدخل: {ord.customerInput || ord.customerEmail}
+                                  </div>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span className="font-mono font-bold text-cyan-300" dir="ltr">
+                                  ${ord.priceUsd.toFixed(2)}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold ${
+                                    ord.status === 'DELIVERED'
+                                      ? 'bg-emerald-500/20 text-emerald-300'
+                                      : ord.status === 'PENDING_DELIVERY'
+                                      ? 'bg-amber-500/20 text-amber-300'
+                                      : 'bg-rose-500/20 text-rose-300'
+                                  }`}
+                                >
+                                  {ord.status === 'DELIVERED'
+                                    ? 'مسلّم ✓'
+                                    : ord.status === 'PENDING_DELIVERY'
+                                    ? 'قيد الانتظار'
+                                    : 'ملغي ومسترد'}
+                                </span>
+                                {ord.status === 'PENDING_DELIVERY' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (isFulfillOpen) {
+                                        setFulfillOrderId(null);
+                                      } else {
+                                        setFulfillOrderId(ord.id);
+                                        setFulfillAccountUser('');
+                                        setFulfillAccountPass('');
+                                        setFulfillDeliveryNote('');
+                                      }
+                                    }}
+                                    className="px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-[11px] font-bold text-cyan-200 cursor-pointer"
+                                  >
+                                    {isFulfillOpen ? 'إغلاق' : 'تسليم / معالجة'}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            {isFulfillOpen && ord.status === 'PENDING_DELIVERY' && (
+                              <div className="p-3 rounded-xl bg-[#0B0F1A] border border-cyan-500/30 grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                <input
+                                  type="text"
+                                  value={fulfillAccountUser}
+                                  onChange={(e) => setFulfillAccountUser(e.target.value)}
+                                  placeholder="الحساب / الكود / الإيميل (اختياري)"
+                                  dir="ltr"
+                                  className="px-2.5 py-2 rounded-lg bg-[#070A12] border border-white/15 text-xs font-mono text-white"
+                                />
+                                <input
+                                  type="text"
+                                  value={fulfillAccountPass}
+                                  onChange={(e) => setFulfillAccountPass(e.target.value)}
+                                  placeholder="كلمة المرور أو رمز التفعيل (اختياري)"
+                                  dir="ltr"
+                                  className="px-2.5 py-2 rounded-lg bg-[#070A12] border border-white/15 text-xs font-mono text-white"
+                                />
+                                <input
+                                  type="text"
+                                  value={fulfillDeliveryNote}
+                                  onChange={(e) => setFulfillDeliveryNote(e.target.value)}
+                                  placeholder="ملاحظة التسليم أو سبب الإلغاء"
+                                  className="px-2.5 py-2 rounded-lg bg-[#070A12] border border-white/15 text-xs text-white"
+                                />
+                                <div className="sm:col-span-3 flex items-center justify-end gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => handleFulfillManualOrder(ord.id, 'refund')}
+                                    className="px-3 py-1.5 rounded-lg bg-rose-600/80 hover:bg-rose-500 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                                  >
+                                    إلغاء واسترداد المبلغ
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => handleFulfillManualOrder(ord.id, 'deliver')}
+                                    className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 btn-solid-white"
+                                  >
+                                    {isBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                                    <span>تأكيد التسليم للعميل</span>
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
         </div>
       </div>
 

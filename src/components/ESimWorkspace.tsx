@@ -157,10 +157,10 @@ const ESIM_COPY: Record<
     emptyDesc: 'اختر أي باقة بيانات من المتجر ليتم توليد رمز QR Code وبيانات SM-DP+ فوراً.',
     cancelled: 'ملغاة',
     pendingProvisioning: 'قيد التجهيز والتفعيل',
-    pendingTitle: 'تم استلام طلبك — جاري تجهيز شريحة eSIM',
-    pendingDesc: 'يقوم فريقنا الآن بإصدار كود التفعيل ورمز QR المخصص لباقتك، وسيظهر هنا تلقائياً ويصلك إشعار فوري.',
+    pendingTitle: 'تم تأكيد الطلب لدى المزود — جاري الاستلام التلقائي',
+    pendingDesc: 'يقوم النظام الآن باستلام رمز QR وبيانات التثبيت تلقائياً من حساب المزود غرزلي، وسيظهر هنا فور جهوزيته ويصلك إشعار مباشر.',
     instantReadyTag: 'تسليم فوري ✓',
-    onDemandTag: 'تجهيز وتفعيل سريع',
+    onDemandTag: 'تسليم تلقائي مباشر',
     readyToInstall: 'جاهزة للتثبيت',
     planValidity: 'الباقة والصلاحية:',
     scanQrNote: 'امسح الرمز عبر كاميرا الهاتف أو من إعدادات (إضافة شريحة eSIM)',
@@ -245,10 +245,10 @@ const ESIM_COPY: Record<
     emptyDesc: 'Anında QR kod ve SM-DP+ kurulum bilgisi oluşturmak için bir veri paketi seçin.',
     cancelled: 'İptal Edildi',
     pendingProvisioning: 'Hazırlanıyor',
-    pendingTitle: 'Siparişiniz Alındı — eSIM Hazırlanıyor',
-    pendingDesc: 'Ekibimiz paketiniz için QR kodu ve aktivasyon bilgilerini hazırlıyor. Hazır olduğunda bildirim alacaksınız.',
+    pendingTitle: 'Sipariş Sağlayıcıya İletildi — Otomatik Teslimat Bekleniyor',
+    pendingDesc: 'Sistem, eSIM kurulum bilgilerini ve QR kodunu sağlayıcıdan otomatik olarak çekmektedir. Hazır olur olmaz burada görünecek ve bildirim alacaksınız.',
     instantReadyTag: 'Anında Teslimat ✓',
-    onDemandTag: 'Hızlı Aktivasyon',
+    onDemandTag: 'Otomatik Teslimat',
     readyToInstall: 'Kuruluma Hazır',
     planValidity: 'Paket ve Süre:',
     scanQrNote: 'Telefon kamerasıyla veya Ayarlar > eSIM Ekle bölümünden QR kodu tarayın',
@@ -333,10 +333,10 @@ const ESIM_COPY: Record<
     emptyDesc: 'Pick any data plan from the store to generate your QR code and SM-DP+ credentials immediately.',
     cancelled: 'Cancelled',
     pendingProvisioning: 'Provisioning',
-    pendingTitle: 'Order Received — Provisioning Your eSIM',
-    pendingDesc: 'Our team is preparing your official QR code & installation details. You will be notified as soon as it is ready.',
+    pendingTitle: 'Upstream Order Confirmed — Fetching QR Automatically',
+    pendingDesc: 'Our system is automatically syncing your QR code & SM-DP+ credentials directly from the upstream provider. It will appear live right here.',
     instantReadyTag: 'Instant Delivery ✓',
-    onDemandTag: 'Fast Activation',
+    onDemandTag: 'Auto Delivery',
     readyToInstall: 'Ready to Install',
     planValidity: 'Plan & Validity:',
     scanQrNote: 'Scan with your camera or go to Settings > Add eSIM',
@@ -477,6 +477,11 @@ export const ESimWorkspace: React.FC<ESimWorkspaceProps> = ({
   const activeSelectedESim = useMemo(() => {
     return activeESims.find((e) => e.id === selectedESimId) || activeESims[0] || null;
   }, [activeESims, selectedESimId]);
+
+  const liveProvisioningOrder = useMemo(() => {
+    if (!provisioningOrder) return null;
+    return activeESims.find((e) => e.id === provisioningOrder.id) || provisioningOrder;
+  }, [provisioningOrder, activeESims]);
 
   const handleCopy = (value: string, key: string) => {
     navigator.clipboard.writeText(value);
@@ -1006,18 +1011,18 @@ export const ESimWorkspace: React.FC<ESimWorkspaceProps> = ({
       </div>
 
       {/* Instant eSIM Provisioning Modal */}
-      {provisioningOrder && (
+      {liveProvisioningOrder && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4 overflow-y-auto">
           <div className="w-full max-w-2xl rounded-2xl cyber-glass border border-cyan-500/40 shadow-2xl overflow-hidden my-8">
             <div className="px-5 py-4 bg-[#070A12] border-b border-white/10 flex items-center justify-between">
               <div className="flex items-center gap-3">
-                <CountryFlagSvg iso2={provisioningOrder.iso2} className="w-8 h-6 rounded-[3px]" />
+                <CountryFlagSvg iso2={liveProvisioningOrder.iso2} className="w-8 h-6 rounded-[3px]" />
                 <div>
                   <h3 className="text-sm sm:text-base font-extrabold text-white">
-                    {c.modalTitle} ({provisioningOrder.countryNameAr})
+                    {c.modalTitle} ({liveProvisioningOrder.countryNameAr})
                   </h3>
                   <p className="text-xs text-cyan-400 font-mono">
-                    {provisioningOrder.dataLabelAr} · {provisioningOrder.validityDays} {c.daysUnit}{' '}
+                    {liveProvisioningOrder.dataLabelAr} · {liveProvisioningOrder.validityDays} {c.daysUnit}{' '}
                     · 5G/LTE
                   </p>
                 </div>
@@ -1033,8 +1038,8 @@ export const ESimWorkspace: React.FC<ESimWorkspaceProps> = ({
 
             <div className="p-5 grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
               <div className="md:col-span-6 space-y-3">
-                {provisioningOrder.status === 'PENDING_PROVISIONING' ||
-                !provisioningOrder.lpaString ? (
+                {liveProvisioningOrder.status === 'PENDING_PROVISIONING' ||
+                !liveProvisioningOrder.lpaString ? (
                   <div className="p-5 rounded-xl bg-amber-500/10 border border-amber-500/35 text-center space-y-3">
                     <WaitingSignalOrb
                       size="sm"
@@ -1044,14 +1049,14 @@ export const ESimWorkspace: React.FC<ESimWorkspaceProps> = ({
                     />
                     <p className="text-xs text-slate-200 leading-relaxed">{c.pendingDesc}</p>
                     <div className="text-[11px] font-mono text-amber-300">
-                      Order ID: {provisioningOrder.id}
+                      Order ID: {liveProvisioningOrder.id}
                     </div>
                   </div>
                 ) : (
                   <>
                     <div className="p-4 rounded-xl bg-white flex flex-col items-center justify-center text-center space-y-2">
                       <QRCodeSVG
-                        value={provisioningOrder.lpaString}
+                        value={liveProvisioningOrder.lpaString}
                         size={160}
                         level="M"
                         includeMargin={false}
@@ -1064,11 +1069,11 @@ export const ESimWorkspace: React.FC<ESimWorkspaceProps> = ({
                         <div className="min-w-0">
                           <div className="text-[10px] text-slate-400">{c.smdpLabel}</div>
                           <div className="text-xs font-mono font-bold text-cyan-300 truncate" dir="ltr">
-                            {provisioningOrder.smdpAddress}
+                            {liveProvisioningOrder.smdpAddress}
                           </div>
                         </div>
                         <button
-                          onClick={() => handleCopy(provisioningOrder.smdpAddress, 'modal-smdp')}
+                          onClick={() => handleCopy(liveProvisioningOrder.smdpAddress, 'modal-smdp')}
                           className="px-2.5 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-bold shrink-0 cursor-pointer flex items-center gap-1 btn-solid-white"
                         >
                           {copiedField === 'modal-smdp' ? (
@@ -1087,11 +1092,11 @@ export const ESimWorkspace: React.FC<ESimWorkspaceProps> = ({
                             className="text-xs font-mono font-bold text-emerald-300 truncate"
                             dir="ltr"
                           >
-                            {provisioningOrder.activationCode}
+                            {liveProvisioningOrder.activationCode}
                           </div>
                         </div>
                         <button
-                          onClick={() => handleCopy(provisioningOrder.activationCode, 'modal-act')}
+                          onClick={() => handleCopy(liveProvisioningOrder.activationCode, 'modal-act')}
                           className="px-2.5 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-bold shrink-0 cursor-pointer flex items-center gap-1 btn-solid-white"
                         >
                           {copiedField === 'modal-act' ? (
@@ -1107,11 +1112,11 @@ export const ESimWorkspace: React.FC<ESimWorkspaceProps> = ({
                         <div className="min-w-0">
                           <div className="text-[10px] text-slate-400">{c.lpaLabel}</div>
                           <div className="text-xs font-mono text-white truncate" dir="ltr">
-                            {provisioningOrder.lpaString}
+                            {liveProvisioningOrder.lpaString}
                           </div>
                         </div>
                         <button
-                          onClick={() => handleCopy(provisioningOrder.lpaString, 'modal-lpa')}
+                          onClick={() => handleCopy(liveProvisioningOrder.lpaString, 'modal-lpa')}
                           className="px-2.5 py-1.5 rounded-lg bg-cyan-600 text-white text-xs font-bold shrink-0 cursor-pointer flex items-center gap-1 btn-solid-white"
                         >
                           {copiedField === 'modal-lpa' ? (

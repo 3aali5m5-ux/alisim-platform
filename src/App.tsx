@@ -34,6 +34,7 @@ import {
   Store,
   Copy,
   KeyRound,
+  ShoppingBag,
 } from 'lucide-react';
 import {
   AppLanguage,
@@ -42,6 +43,10 @@ import {
   ESimPlan,
   ActiveSmsOrder,
   ActiveESimOrder,
+  DigitalCatalogProduct,
+  DigitalCustomSection,
+  DigitalOrderRecord,
+  DigitalStoreConfig,
   PaymentTransaction,
   PlatformSettings,
   GrizzlyBuyOptions,
@@ -63,6 +68,7 @@ import {
 import { LANGUAGE_META, getDirForLang, t } from './i18n';
 import { SmsWorkspace } from './components/SmsWorkspace';
 import { ESimWorkspace } from './components/ESimWorkspace';
+import { DigitalStoreWorkspace } from './components/DigitalStoreWorkspace';
 import { WalletWorkspace } from './components/WalletWorkspace';
 import { AdminWorkspace } from './components/AdminWorkspace';
 import { OrdersHistoryWorkspace } from './components/OrdersHistoryWorkspace';
@@ -143,7 +149,7 @@ import {
   disableWebPush,
 } from './services/webPushService';
 
-type ActiveSection = 'sms' | 'esim' | 'wallet' | 'history' | 'admin';
+type ActiveSection = 'sms' | 'esim' | 'digital' | 'wallet' | 'history' | 'admin';
 
 const PUBLIC_BOOTSTRAP_CACHE_KEY = 'alisms_public_bootstrap_cache_v1';
 const PUBLIC_BOOTSTRAP_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -231,6 +237,16 @@ export default function App() {
 
   const [activeSmsOrders, setActiveSmsOrders] = useState<ActiveSmsOrder[]>([]);
   const [activeESimOrders, setActiveESimOrders] = useState<ActiveESimOrder[]>([]);
+  const [digitalProducts, setDigitalProducts] = useState<DigitalCatalogProduct[]>([]);
+  const [digitalCustomSections, setDigitalCustomSections] = useState<DigitalCustomSection[]>([]);
+  const [loadingDigitalCatalog, setLoadingDigitalCatalog] = useState<boolean>(false);
+  const [digitalStoreConfig, setDigitalStoreConfig] = useState<DigitalStoreConfig>({
+    enabled: true,
+    smartCheapestRouting: true,
+    defaultMarkupPercent: 20,
+    vndToUsdRate: 25500,
+  });
+  const [activeDigitalOrders, setActiveDigitalOrders] = useState<DigitalOrderRecord[]>([]);
   const [paymentHistory, setPaymentHistory] = useState<PaymentTransaction[]>([]);
   const [settings, setSettings] = useState<PlatformSettings & { apiStatusError?: string | null }>(() => ({
     hasApiKey: false,
@@ -347,6 +363,10 @@ export default function App() {
   const smsCatalogCacheRef = useRef<Record<string, { ts: number; services: GrizzlyServiceItem[] }>>({});
   const smsCatalogSeqRef = useRef<number>(0);
   const inFlightSmsPollRef = useRef<boolean>(false);
+  const inFlightEsimPollRef = useRef<boolean>(false);
+  const notifiedReadyEsimIdsRef = useRef<Set<string>>(new Set());
+  const inFlightDigitalPollRef = useRef<boolean>(false);
+  const notifiedReadyDigitalIdsRef = useRef<Set<string>>(new Set());
   const runImmediateSmsPollRef = useRef<((forceSyncCancel?: boolean) => void) | null>(null);
   const [pendingCopyOtpChip, setPendingCopyOtpChip] = useState<string | null>(null);
   const [buyAgainModal, setBuyAgainModal] = useState<{
@@ -1072,6 +1092,15 @@ export default function App() {
           ...data.cmsConfig,
         }));
       }
+      if (data.digitalStoreConfig && typeof data.digitalStoreConfig === 'object') {
+        setDigitalStoreConfig((prev) => ({
+          ...prev,
+          ...data.digitalStoreConfig,
+        }));
+      }
+      if (Array.isArray(data.digitalCustomSections)) {
+        setDigitalCustomSections(data.digitalCustomSections);
+      }
       if (Array.isArray(data.paymentGateways)) {
         setPaymentGateways(data.paymentGateways);
       }
@@ -1144,7 +1173,28 @@ export default function App() {
           });
         }
         setActiveSmsOrders(loadedSmsOrders);
-        setActiveESimOrders(Array.isArray(data.activeESimOrders) ? data.activeESimOrders : []);
+        const loadedEsims: ActiveESimOrder[] = Array.isArray(data.activeESimOrders)
+          ? data.activeESimOrders
+          : [];
+        for (const esimOrd of loadedEsims) {
+          if (
+            esimOrd.status === 'READY_TO_INSTALL' ||
+            esimOrd.status === 'ACTIVE' ||
+            esimOrd.status === 'CANCELLED'
+          ) {
+            notifiedReadyEsimIdsRef.current.add(`${esimOrd.id}:${esimOrd.status}`);
+          }
+        }
+        setActiveESimOrders(loadedEsims);
+        const loadedDigitalOrders: DigitalOrderRecord[] = Array.isArray(data.activeDigitalOrders)
+          ? data.activeDigitalOrders
+          : [];
+        for (const digOrd of loadedDigitalOrders) {
+          if (digOrd.status === 'DELIVERED' || digOrd.status === 'CANCELLED') {
+            notifiedReadyDigitalIdsRef.current.add(`${digOrd.id}:${digOrd.status}`);
+          }
+        }
+        setActiveDigitalOrders(loadedDigitalOrders);
         setPaymentHistory(Array.isArray(data.paymentHistory) ? data.paymentHistory : []);
         if (Array.isArray(data.topUpRequests)) {
           setTopUpRequests(data.topUpRequests);
@@ -1160,6 +1210,8 @@ export default function App() {
         setWalletUsd(0);
         setActiveSmsOrders([]);
         setActiveESimOrders([]);
+        setActiveDigitalOrders([]);
+        notifiedReadyDigitalIdsRef.current.clear();
         setPaymentHistory([]);
         setTopUpRequests([]);
         setNotifications([]);
@@ -1262,6 +1314,31 @@ export default function App() {
     [authToken]
   );
 
+  const fetchDigitalCatalog = useCallback(
+    async (forceFresh = false) => {
+      setLoadingDigitalCatalog(true);
+      try {
+        const res = await fetch(`/api/digital/catalog${forceFresh ? '?force=1' : ''}`, {
+          headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        setDigitalProducts(Array.isArray(data.products) ? data.products : []);
+        if (Array.isArray(data.customSections)) {
+          setDigitalCustomSections(data.customSections);
+        }
+        if (data.storeConfig && typeof data.storeConfig === 'object') {
+          setDigitalStoreConfig((prev) => ({ ...prev, ...data.storeConfig }));
+        }
+      } catch {
+        // Ignore
+      } finally {
+        setLoadingDigitalCatalog(false);
+      }
+    },
+    [authToken]
+  );
+
   // Silently restore active HttpOnly persistent login session on page reload / browser reopen
   useEffect(() => {
     let cancelled = false;
@@ -1327,6 +1404,11 @@ export default function App() {
     if (!authBootChecked) return;
     fetchESimCatalog(esimCountryFilter, esimValidityFilter);
   }, [authBootChecked, esimCountryFilter, esimValidityFilter, fetchESimCatalog]);
+
+  useEffect(() => {
+    if (!authBootChecked) return;
+    fetchDigitalCatalog();
+  }, [authBootChecked, fetchDigitalCatalog]);
 
   // Auto-sync real W3C Web Push subscription while signed in (enables background push even when browser tab is closed)
   useEffect(() => {
@@ -1596,6 +1678,206 @@ export default function App() {
     };
   }, [authToken, authUser, hasPollableSmsOrder, showToast, pushNotification]);
 
+  const hasPendingESimOrder = activeESimOrders.some((e) => e.status === 'PENDING_PROVISIONING');
+
+  // Automatic 3s Grizzly eSIM delivery & refund sync while user has pending eSIM orders
+  useEffect(() => {
+    if (!authToken || !authUser || !hasPendingESimOrder) return;
+
+    let cancelled = false;
+    const runEsimPoll = async () => {
+      if (cancelled || !authTokenRef.current || inFlightEsimPollRef.current) return;
+      inFlightEsimPollRef.current = true;
+      try {
+        const res = await fetch('/api/grizzly/esim/poll', {
+          credentials: 'include',
+          cache: 'no-store',
+          headers: { Authorization: `Bearer ${authTokenRef.current}` },
+        });
+        if (!res.ok || cancelled || !authTokenRef.current) return;
+        const data = await res.json();
+        if (cancelled || !authTokenRef.current) return;
+        const nextEsims: ActiveESimOrder[] = Array.isArray(data.activeESimOrders)
+          ? data.activeESimOrders
+          : [];
+        if (nextEsims.length > 0) {
+          setActiveESimOrders(nextEsims);
+        }
+        if (typeof data.walletUsd === 'number' && Number.isFinite(data.walletUsd)) {
+          setWalletUsd(data.walletUsd);
+        }
+
+        for (const ord of nextEsims) {
+          if (
+            (ord.status === 'READY_TO_INSTALL' || ord.status === 'ACTIVE') &&
+            ord.lpaString &&
+            !notifiedReadyEsimIdsRef.current.has(`${ord.id}:${ord.status}`)
+          ) {
+            notifiedReadyEsimIdsRef.current.add(`${ord.id}:${ord.status}`);
+            pushNotification(
+              'order',
+              `وصلت بيانات eSIM تلقائياً (${ord.countryNameAr})`,
+              `باقة ${ord.dataLabelAr} أصبحت جاهزة للتثبيت — رمز QR وبيانات SM-DP+ متاحة الآن.`,
+              'otp',
+              {
+                tag: `alisim-esim-ready-${ord.id}`,
+                url: './?section=esim',
+                skipServerPersist: true,
+              }
+            );
+            showToast(
+              'success',
+              `وصلت شريحة eSIM (${ord.countryNameAr}) تلقائياً! رمز QR جاهز للتثبيت.`
+            );
+          } else if (
+            ord.status === 'CANCELLED' &&
+            !notifiedReadyEsimIdsRef.current.has(`${ord.id}:CANCELLED`)
+          ) {
+            notifiedReadyEsimIdsRef.current.add(`${ord.id}:CANCELLED`);
+            pushNotification(
+              'order',
+              `تعذر إصدار eSIM (${ord.countryNameAr}) وتم استرداد الرصيد`,
+              `تم إعادة مبلغ $${Number(ord.priceUsd || 0).toFixed(2)} إلى محفظتك تلقائياً لعدم توفر التفعيل من المزود.`,
+              'alert',
+              {
+                tag: `alisim-esim-refund-${ord.id}`,
+                skipServerPersist: true,
+              }
+            );
+            showToast(
+              'error',
+              `تعذر إصدار باقة ${ord.countryNameAr} من المزود وتم استرداد المبلغ لمحفظتك تلقائياً.`
+            );
+          }
+        }
+      } catch {
+        // Ignore transient poll errors
+      } finally {
+        inFlightEsimPollRef.current = false;
+      }
+    };
+
+    void runEsimPoll();
+    const timer = window.setInterval(() => {
+      void runEsimPoll();
+    }, 3000);
+
+    const onVisibleOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void runEsimPoll();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibleOrFocus);
+    window.addEventListener('focus', onVisibleOrFocus);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibleOrFocus);
+      window.removeEventListener('focus', onVisibleOrFocus);
+    };
+  }, [authToken, authUser, hasPendingESimOrder, showToast, pushNotification]);
+
+  const hasPendingDigitalOrder = activeDigitalOrders.some((o) => o.status === 'PENDING_DELIVERY');
+
+  // Automatic 6s Digital Store order delivery & refund sync while user has pending digital orders
+  useEffect(() => {
+    if (!authToken || !authUser || !hasPendingDigitalOrder) return;
+
+    let cancelled = false;
+    const runDigitalPoll = async () => {
+      if (cancelled || !authTokenRef.current || inFlightDigitalPollRef.current) return;
+      inFlightDigitalPollRef.current = true;
+      try {
+        const res = await fetch('/api/digital/poll', {
+          credentials: 'include',
+          cache: 'no-store',
+          headers: { Authorization: `Bearer ${authTokenRef.current}` },
+        });
+        if (!res.ok || cancelled || !authTokenRef.current) return;
+        const data = await res.json();
+        if (cancelled || !authTokenRef.current) return;
+        const nextOrders: DigitalOrderRecord[] = Array.isArray(data.activeDigitalOrders)
+          ? data.activeDigitalOrders
+          : [];
+        if (nextOrders.length > 0) {
+          setActiveDigitalOrders(nextOrders);
+        }
+        if (typeof data.walletUsd === 'number' && Number.isFinite(data.walletUsd)) {
+          setWalletUsd(data.walletUsd);
+        }
+
+        for (const ord of nextOrders) {
+          if (
+            ord.status === 'DELIVERED' &&
+            !notifiedReadyDigitalIdsRef.current.has(`${ord.id}:DELIVERED`)
+          ) {
+            notifiedReadyDigitalIdsRef.current.add(`${ord.id}:DELIVERED`);
+            playCyberChime('success');
+            pushNotification(
+              'order',
+              `تم تسليم طلبك (${ord.productName}) تلقائياً`,
+              `بيانات الحساب أصبحت جاهزة الآن للنسخ الفوري في سجل الطلبات.`,
+              'otp',
+              {
+                tag: `alisim-digital-ready-${ord.id}`,
+                url: './?section=digital',
+                skipServerPersist: true,
+              }
+            );
+            showToast(
+              'success',
+              `تم تسليم طلب (${ord.productName}) تلقائياً! البيانات جاهزة الآن.`
+            );
+          } else if (
+            ord.status === 'CANCELLED' &&
+            !notifiedReadyDigitalIdsRef.current.has(`${ord.id}:CANCELLED`)
+          ) {
+            notifiedReadyDigitalIdsRef.current.add(`${ord.id}:CANCELLED`);
+            pushNotification(
+              'order',
+              `تم إلغاء طلب (${ord.productName}) واسترداد الرصيد`,
+              `تعذر إتمام الطلب من المزود، وتمت إعادة $${Number(ord.priceUsd || 0).toFixed(2)} لمحفظتك تلقائياً.`,
+              'alert',
+              {
+                tag: `alisim-digital-refund-${ord.id}`,
+                skipServerPersist: true,
+              }
+            );
+            showToast(
+              'error',
+              `تعذر إتمام طلب (${ord.productName}) من المزود وتم استرداد المبلغ لمحفظتك تلقائياً.`
+            );
+          }
+        }
+      } catch {
+        // Ignore transient poll errors
+      } finally {
+        inFlightDigitalPollRef.current = false;
+      }
+    };
+
+    void runDigitalPoll();
+    const timer = window.setInterval(() => {
+      void runDigitalPoll();
+    }, 6000);
+
+    const onVisibleOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void runDigitalPoll();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibleOrFocus);
+    window.addEventListener('focus', onVisibleOrFocus);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibleOrFocus);
+      window.removeEventListener('focus', onVisibleOrFocus);
+    };
+  }, [authToken, authUser, hasPendingDigitalOrder, showToast, pushNotification]);
+
   // Auth Handlers
   const handleAuthSuccess = (token: string, user: ManagedUserAccount) => {
     authTokenRef.current = token;
@@ -1696,6 +1978,7 @@ export default function App() {
     setNotifications([]);
     setActiveSmsOrders([]);
     setActiveESimOrders([]);
+    setActiveDigitalOrders([]);
     setPaymentHistory([]);
     setTopUpRequests([]);
     setManagedUsers([]);
@@ -1706,6 +1989,7 @@ export default function App() {
     setSupportUnreadCount(0);
     setPendingCopyOtpChip(null);
     notifiedOtpIdsRef.current.clear();
+    notifiedReadyDigitalIdsRef.current.clear();
     seenServerNotifIdsRef.current.clear();
     recentPushFingerprintsRef.current.clear();
     notifPollingInitializedRef.current = false;
@@ -2020,16 +2304,20 @@ export default function App() {
         void fetchBootstrap();
       }
 
+      if (!isPendingProvisioning && esimOrder.status) {
+        notifiedReadyEsimIdsRef.current.add(`${esimOrder.id}:${esimOrder.status}`);
+      }
+
       if (isPendingProvisioning) {
         pushNotification(
           'order',
-          `تم حجز طلب eSIM (${esimOrder.countryNameAr})`,
-          `باقة ${esimOrder.dataLabelAr} قيد التجهيز والتفعيل من الإدارة، وستصلك بيانات QR فور جهوزيتها.`,
+          `جاري إصدار eSIM تلقائياً (${esimOrder.countryNameAr})`,
+          `تم إرسال طلب باقة ${esimOrder.dataLabelAr} للمزود تلقائياً، وستصلك بيانات QR خلال لحظات.`,
           'success'
         );
         showToast(
           'success',
-          `تم حجز باقة ${esimOrder.countryNameAr} بنجاح! جاري التفعيل السريع وإرسال بيانات التثبيت.`
+          `تم تأكيد طلب ${esimOrder.countryNameAr} لدى المزود! جاري استلام بيانات QR تلقائياً...`
         );
       } else {
         pushNotification(
@@ -2054,6 +2342,77 @@ export default function App() {
       return null;
     } finally {
       setBuyingPlanId(null);
+    }
+  };
+
+  const handleBuyDigitalProduct = async (payload: {
+    productId: string;
+    providerId?: string;
+    quantity: number;
+    customerEmail?: string;
+    customerAccounts?: string[];
+    slotMonths?: number;
+  }): Promise<{ ok: boolean; order?: DigitalOrderRecord; isDeliveredNow?: boolean; error?: string }> => {
+    try {
+      const res = await fetch('/api/digital/buy', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        const errMsg = data?.error || 'تعذر إتمام شراء المنتج حالياً.';
+        showToast('error', errMsg);
+        return { ok: false, error: errMsg };
+      }
+
+      const order = data.order as DigitalOrderRecord;
+      const isDeliveredNow = Boolean(data.isDeliveredNow) || order.status === 'DELIVERED';
+      setActiveDigitalOrders((prev) => [order, ...prev]);
+      updateCurrentUserWallet(data.walletUsd, order.priceUsd);
+      void fetchDigitalCatalog(true);
+      if (isStaff) {
+        void fetchBootstrap();
+      }
+
+      if (isDeliveredNow) {
+        notifiedReadyDigitalIdsRef.current.add(`${order.id}:DELIVERED`);
+        playCyberChime('success');
+        pushNotification(
+          'order',
+          `تم تسليم طلبك (${order.productName}) فوراً!`,
+          `بيانات الحساب أصبحت جاهزة للنسخ الفوري داخل سجل الطلبات.`,
+          'otp'
+        );
+        showToast('success', `تم تسليم (${order.productName}) بنجاح!`);
+      } else {
+        pushNotification(
+          'order',
+          `جاري تجهيز طلبك (${order.productName}) آلياً`,
+          `تم إرسال الطلب للمزود بنجاح، وستصلك بيانات التفعيل فور انتهاء المعالجة.`,
+          'success'
+        );
+        showToast('success', `تم تأكيد الطلب (${order.productName}) وجاري التسليم التلقائي...`);
+      }
+
+      appendActivityLog({
+        type: 'DIGITAL_BUY',
+        titleAr: isDeliveredNow
+          ? `شراء وتسليم فوري (${order.productName})`
+          : `طلب حساب قيد التسليم الآلي (${order.productName})`,
+        detailsAr: `الكمية: ${order.finalQuantity || order.quantity} · الكود: ${order.upstreamOrderCode}`,
+        amountUsd: order.priceUsd,
+      });
+
+      return { ok: true, order, isDeliveredNow };
+    } catch {
+      const errMsg = 'حدث خطأ أثناء الاتصال بالخادم.';
+      showToast('error', errMsg);
+      return { ok: false, error: errMsg };
     }
   };
 
@@ -3199,6 +3558,7 @@ export default function App() {
           {[
             { id: 'sms', label: t(lang, 'nav_sms'), icon: MessageSquare },
             { id: 'esim', label: t(lang, 'nav_esim'), icon: Wifi },
+            { id: 'digital', label: t(lang, 'nav_digital'), icon: ShoppingBag },
             { id: 'wallet', label: t(lang, 'nav_wallet_full'), icon: Wallet },
             { id: 'history', label: t(lang, 'nav_history'), icon: History },
           ].map((navItem) => {
@@ -3812,6 +4172,26 @@ export default function App() {
               />
             )}
 
+            {activeSection === 'digital' && (
+              <DigitalStoreWorkspace
+                lang={lang}
+                products={digitalProducts}
+                customSections={digitalCustomSections}
+                loading={loadingDigitalCatalog}
+                storeConfig={digitalStoreConfig}
+                activeOrders={authUser && authToken ? activeDigitalOrders : []}
+                walletUsd={walletUsd}
+                currency={currency}
+                rates={exchangeRates}
+                isAuthenticated={Boolean(authUser && authToken)}
+                onRefreshCatalog={fetchDigitalCatalog}
+                onBuyProduct={handleBuyDigitalProduct}
+                onRequireAuth={() => setAuthModalOpen(true)}
+                onOpenWallet={() => setActiveSection('wallet')}
+                onOpenHistory={() => setActiveSection('history')}
+              />
+            )}
+
             {activeSection === 'wallet' && (
               <WalletWorkspace
                 lang={lang}
@@ -3886,6 +4266,7 @@ export default function App() {
                 lang={lang}
                 smsOrders={activeSmsOrders}
                 esimOrders={activeESimOrders}
+                digitalOrders={activeDigitalOrders}
                 paymentHistory={paymentHistory}
                 topUpRequests={topUpRequests}
                 currency={currency}
@@ -3943,6 +4324,7 @@ export default function App() {
                 syncingSupabase={syncingSupabase}
                 onExportBackup={handleExportFullBackup}
                 onImportBackup={handleImportFullBackup}
+                onRefreshBootstrap={fetchBootstrap}
               />
             )}
           </>
@@ -4114,7 +4496,11 @@ export default function App() {
       />
 
       {/* Luxury Native Android Material 3 Bottom Navigation Bar (Mobile / Installed PWA) */}
-      <nav className="app-bottom-nav android-bottom-nav lg:hidden fixed bottom-0 left-0 right-0 z-40 min-h-[68px] bg-[#070B14]/95 backdrop-blur-2xl border-t border-white/10 grid grid-cols-5 items-center px-1.5">
+      <nav
+        className={`app-bottom-nav android-bottom-nav lg:hidden fixed bottom-0 left-0 right-0 z-40 min-h-[68px] bg-[#070B14]/95 backdrop-blur-2xl border-t border-white/10 grid ${
+          isStaff ? 'grid-cols-6' : 'grid-cols-5'
+        } items-center px-1`}
+      >
         {[
           {
             id: 'sms',
@@ -4132,6 +4518,13 @@ export default function App() {
             active: activeSection === 'esim',
           },
           {
+            id: 'digital',
+            label: lang === 'ar' ? 'منتجات رقمية' : lang === 'tr' ? 'Dijital' : 'Digital',
+            icon: ShoppingBag,
+            onClick: () => setActiveSection('digital'),
+            active: activeSection === 'digital',
+          },
+          {
             id: 'wallet',
             label: t(lang, 'nav_wallet'),
             icon: Wallet,
@@ -4145,21 +4538,17 @@ export default function App() {
             onClick: () => setActiveSection('history'),
             active: activeSection === 'history',
           },
-          isStaff
-            ? {
-                id: 'admin',
-                label: isAdmin ? t(lang, 'nav_admin') : t(lang, 'nav_moderator'),
-                icon: isAdmin ? Shield : ShieldCheck,
-                onClick: () => setActiveSection('admin'),
-                active: activeSection === 'admin',
-              }
-            : {
-                id: 'profile',
-                label: t(lang, 'nav_profile'),
-                icon: User,
-                onClick: openEditProfileModal,
-                active: false,
-              },
+          ...(isStaff
+            ? [
+                {
+                  id: 'admin',
+                  label: isAdmin ? t(lang, 'nav_admin') : t(lang, 'nav_moderator'),
+                  icon: isAdmin ? Shield : ShieldCheck,
+                  onClick: () => setActiveSection('admin'),
+                  active: activeSection === 'admin',
+                },
+              ]
+            : []),
         ].map((item) => {
           const Icon = item.icon;
           return (
@@ -4172,7 +4561,9 @@ export default function App() {
               }`}
             >
               <span
-                className={`android-nav-pill relative w-14 h-7 rounded-2xl flex items-center justify-center transition-all ${
+                className={`android-nav-pill relative ${
+                  isStaff ? 'w-11' : 'w-14'
+                } h-7 rounded-2xl flex items-center justify-center transition-all ${
                   item.active
                     ? 'bg-gradient-to-l from-indigo-500/25 to-cyan-500/25 text-cyan-300 shadow-inner'
                     : 'bg-transparent'
@@ -4180,12 +4571,16 @@ export default function App() {
               >
                 <Icon className={`w-[19px] h-[19px] transition-transform ${item.active ? 'scale-110' : ''}`} />
                 {item.badge !== undefined && (
-                  <span className="absolute -top-1 right-2 min-w-[16px] h-[16px] px-1 rounded-full bg-amber-400 text-slate-950 font-mono text-[9px] font-black flex items-center justify-center">
+                  <span className="absolute -top-1 right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-amber-400 text-slate-950 font-mono text-[9px] font-black flex items-center justify-center">
                     {item.badge}
                   </span>
                 )}
               </span>
-              <span className="text-[10px] mt-0.5 leading-tight whitespace-nowrap truncate max-w-[66px]">
+              <span
+                className={`text-[10px] mt-0.5 leading-tight whitespace-nowrap truncate ${
+                  isStaff ? 'max-w-[56px]' : 'max-w-[66px]'
+                }`}
+              >
                 {item.label}
               </span>
             </button>
