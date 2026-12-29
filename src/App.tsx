@@ -344,6 +344,10 @@ export default function App() {
   const profileMenuRef = useRef<HTMLDivElement>(null);
   const notifiedOtpIdsRef = useRef<Set<string>>(new Set());
   const recentPushFingerprintsRef = useRef<Map<string, number>>(new Map());
+  const smsCatalogCacheRef = useRef<Record<string, { ts: number; services: GrizzlyServiceItem[] }>>({});
+  const smsCatalogSeqRef = useRef<number>(0);
+  const inFlightSmsPollRef = useRef<boolean>(false);
+  const runImmediateSmsPollRef = useRef<((forceSyncCancel?: boolean) => void) | null>(null);
   const [pendingCopyOtpChip, setPendingCopyOtpChip] = useState<string | null>(null);
   const [buyAgainModal, setBuyAgainModal] = useState<{
     isOpen: boolean;
@@ -795,7 +799,7 @@ export default function App() {
       titleAr: string,
       bodyAr: string,
       chime: 'otp' | 'success' | 'alert' | 'notification' | 'none' = 'notification',
-      meta?: { tag?: string; otpCode?: string; url?: string }
+      meta?: { tag?: string; otpCode?: string; url?: string; skipServerPersist?: boolean }
     ) => {
       const token = authTokenRef.current;
       // Strict privacy rule: never show or store notifications while logged out
@@ -830,6 +834,10 @@ export default function App() {
           otpCode: meta?.otpCode,
           url: meta?.url,
         });
+      }
+
+      if (meta?.skipServerPersist) {
+        return;
       }
 
       fetch('/api/notifications', {
@@ -1166,18 +1174,63 @@ export default function App() {
   }, [authToken]);
 
   const fetchSmsCatalog = useCallback(
-    async (countryId: string) => {
-      setLoadingSmsCatalog(true);
+    async (countryId: string, forceFresh = false) => {
+      const seq = ++smsCatalogSeqRef.current;
+      let cached = smsCatalogCacheRef.current[countryId];
+      if (!cached && typeof sessionStorage !== 'undefined') {
+        try {
+          const rawSession = sessionStorage.getItem(`alisms_sms_cat_v1_${countryId}`);
+          if (rawSession) {
+            const parsed = JSON.parse(rawSession);
+            if (Array.isArray(parsed?.services) && parsed.services.length > 0 && typeof parsed?.ts === 'number') {
+              cached = parsed;
+              smsCatalogCacheRef.current[countryId] = parsed;
+            }
+          }
+        } catch {
+          // ignore session cache errors
+        }
+      }
+
+      const cacheAgeMs = cached ? Date.now() - cached.ts : Number.POSITIVE_INFINITY;
+      const hasWarmCache = Boolean(cached && cached.services.length > 0 && cacheAgeMs < 180_000);
+      if (hasWarmCache && cached) {
+        setSmsServices(cached.services);
+        setSmsSourceMode('LIVE_GRIZZLY_API');
+        setLoadingSmsCatalog(false);
+        // If fresh (< 20s) and not forced, no need to re-fetch immediately
+        if (!forceFresh && cacheAgeMs < 20_000) {
+          return;
+        }
+      } else {
+        setLoadingSmsCatalog(true);
+      }
+
       try {
         const res = await fetch(`/api/grizzly/sms/catalog?country=${encodeURIComponent(countryId)}`, {
           headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
         });
-        if (!res.ok) return;
+        if (!res.ok || seq !== smsCatalogSeqRef.current) return;
         const data = await res.json();
-        setSmsServices(data.services || []);
-        setSmsSourceMode('LIVE_GRIZZLY_API');
+        if (seq !== smsCatalogSeqRef.current) return;
+        const services: GrizzlyServiceItem[] = Array.isArray(data.services) ? data.services : [];
+        if (services.length > 0 || !hasWarmCache) {
+          setSmsServices(services);
+          setSmsSourceMode('LIVE_GRIZZLY_API');
+        }
+        if (services.length > 0) {
+          const entry = { ts: Date.now(), services };
+          smsCatalogCacheRef.current[countryId] = entry;
+          try {
+            sessionStorage.setItem(`alisms_sms_cat_v1_${countryId}`, JSON.stringify(entry));
+          } catch {
+            // ignore storage quota errors
+          }
+        }
       } finally {
-        setLoadingSmsCatalog(false);
+        if (seq === smsCatalogSeqRef.current) {
+          setLoadingSmsCatalog(false);
+        }
       }
     },
     [authToken]
@@ -1430,27 +1483,39 @@ export default function App() {
     };
   }, [authToken, showToast]);
 
-  // Background polling for active & multi-code SMS orders (strictly while signed in)
+  const hasPollableSmsOrder = activeSmsOrders.some((o) => {
+    const notExpired = o.expiresAt > Date.now();
+    if (!notExpired) return false;
+    if (['WAITING_SMS', 'READY_SENT', 'WAIT_RETRY', 'WAIT_RESEND'].includes(o.status)) {
+      return true;
+    }
+    return o.status === 'SMS_RECEIVED' && o.canGetAnotherSms !== false;
+  });
+
+  // High-speed 1.5s parallel polling for active & multi-code SMS orders (never resets interval on state ticks)
   useEffect(() => {
-    if (!authToken || !authUser) return;
-    const hasPollableOrder = activeSmsOrders.some((o) => {
-      const notExpired = o.expiresAt > Date.now();
-      if (!notExpired) return false;
-      if (['WAITING_SMS', 'READY_SENT', 'WAIT_RETRY', 'WAIT_RESEND'].includes(o.status)) {
-        return true;
-      }
-      return o.status === 'SMS_RECEIVED' && o.canGetAnotherSms !== false;
-    });
-    if (!hasPollableOrder) return;
+    if (!authToken || !authUser || !hasPollableSmsOrder) {
+      runImmediateSmsPollRef.current = null;
+      return;
+    }
 
     let cancelled = false;
-    const timer = setInterval(async () => {
-      if (cancelled || !authTokenRef.current) return;
+    let pollCounter = 0;
+
+    const runPollPass = async (forceSyncCancel = false) => {
+      if (cancelled || !authTokenRef.current || inFlightSmsPollRef.current) return;
+      inFlightSmsPollRef.current = true;
       try {
-        const res = await fetch('/api/grizzly/sms/poll', {
-          credentials: 'include',
-          headers: { Authorization: `Bearer ${authTokenRef.current}` },
-        });
+        pollCounter += 1;
+        const shouldSyncCancel = forceSyncCancel || pollCounter % 8 === 1;
+        const res = await fetch(
+          `/api/grizzly/sms/poll${shouldSyncCancel ? '?syncCancel=1' : '?fast=1'}`,
+          {
+            credentials: 'include',
+            cache: 'no-store',
+            headers: { Authorization: `Bearer ${authTokenRef.current}` },
+          }
+        );
         if (!res.ok || cancelled || !authTokenRef.current) return;
         const data = await res.json();
         if (cancelled || !authTokenRef.current) return;
@@ -1489,6 +1554,8 @@ export default function App() {
                 {
                   tag: `alisim-otp-${ord.id}-${entry.code}`,
                   otpCode: entry.code,
+                  url: './?open_otp=1',
+                  skipServerPersist: true,
                 }
               );
               showToast('success', `${label} على الرقم ${ord.phoneNumber}!`);
@@ -1496,15 +1563,38 @@ export default function App() {
           });
         }
       } catch {
-        // Ignore
+        // Ignore transient poll errors
+      } finally {
+        inFlightSmsPollRef.current = false;
       }
-    }, 3500);
+    };
+
+    runImmediateSmsPollRef.current = (forceSyncCancel = false) => {
+      void runPollPass(forceSyncCancel);
+    };
+
+    // Immediate first poll + fast 1.5s interval + instant re-poll when tab/PWA regains focus
+    void runPollPass(false);
+    const timer = window.setInterval(() => {
+      void runPollPass(false);
+    }, 1500);
+
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void runPollPass(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    window.addEventListener('focus', onFocusOrVisible);
 
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      runImmediateSmsPollRef.current = null;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      window.removeEventListener('focus', onFocusOrVisible);
     };
-  }, [authToken, authUser, activeSmsOrders, showToast, pushNotification]);
+  }, [authToken, authUser, hasPollableSmsOrder, showToast, pushNotification]);
 
   // Auth Handlers
   const handleAuthSuccess = (token: string, user: ManagedUserAccount) => {
@@ -1650,6 +1740,12 @@ export default function App() {
       const order: ActiveSmsOrder = data.order;
       setActiveSmsOrders((prev) => [order, ...prev]);
       updateCurrentUserWallet(data.walletUsd, order.priceUsd);
+      if (authToken) {
+        ensureWebPushSubscriptionSynced(authToken).catch(() => {});
+      }
+      window.setTimeout(() => {
+        runImmediateSmsPollRef.current?.(false);
+      }, 900);
       pushNotification(
         'order',
         `تم شراء رقم ${order.serviceNameAr} (${order.countryNameAr})`,
@@ -2534,7 +2630,7 @@ export default function App() {
         );
         await Promise.all([
           fetchBootstrap(),
-          fetchSmsCatalog(selectedCountryId),
+          fetchSmsCatalog(selectedCountryId, true),
           fetchESimCatalog(esimCountryFilter, esimValidityFilter),
         ]);
         return true;
@@ -3670,7 +3766,7 @@ export default function App() {
                 sourceMode={smsSourceMode}
                 loadingCountries={loadingBootstrap}
                 loadingCatalog={loadingSmsCatalog}
-                onRefreshCatalog={() => fetchSmsCatalog(selectedCountryId)}
+                onRefreshCatalog={() => fetchSmsCatalog(selectedCountryId, true)}
                 currency={currency}
                 rates={exchangeRates}
                 globalSmsMarkupPercent={settings.smsMarkupPercent}

@@ -2303,7 +2303,7 @@ app.get('/api/grizzly/sms/catalog', async (req, res) => {
       return rankA - rankB;
     });
 
-  // Fetch authentic real-time GrizzlySMS delivery rates for top priority services in parallel (cached 2m)
+  // Read already-cached authentic GrizzlySMS delivery rates synchronously (0ms) and warm missing ones in background without blocking
   const priorityForDelivery = allServiceCodes
     .filter((code) => {
       const m = liveServicesMap.get(code);
@@ -2312,14 +2312,23 @@ app.get('/api/grizzly/sms/catalog', async (req, res) => {
     .slice(0, 18);
 
   const deliveryByServiceCode = new Map<string, GrizzlyCountryDeliveryEntry | undefined>();
-  await Promise.all(
-    priorityForDelivery.map(async (code) => {
-      const internalId = liveServicesMap.get(code)?.grizzlyInternalId;
-      if (!internalId) return;
-      const byCountry = await fetchGrizzlyDeliveryByServiceId(internalId);
-      deliveryByServiceCode.set(code, byCountry.get(String(countryId)));
-    })
-  );
+  const missingDeliveryIds: number[] = [];
+  for (const code of priorityForDelivery) {
+    const internalId = liveServicesMap.get(code)?.grizzlyInternalId;
+    if (!internalId) continue;
+    const cachedDeliv = cachedGrizzlyDeliveryByServiceId.get(internalId);
+    if (cachedDeliv && Date.now() - cachedDeliv.timestamp < 120_000) {
+      deliveryByServiceCode.set(code, cachedDeliv.byCountry.get(String(countryId)));
+    } else {
+      if (cachedDeliv) {
+        deliveryByServiceCode.set(code, cachedDeliv.byCountry.get(String(countryId)));
+      }
+      missingDeliveryIds.push(internalId);
+    }
+  }
+  if (missingDeliveryIds.length > 0) {
+    void Promise.allSettled(missingDeliveryIds.map((id) => fetchGrizzlyDeliveryByServiceId(id)));
+  }
 
   const services = allServiceCodes.map((code) => {
     const meta = liveServicesMap.get(code) || {
@@ -2837,18 +2846,10 @@ app.get('/api/grizzly/sms/poll', requireAuth, async (req, res) => {
       ['WAITING_SMS', 'READY_SENT', 'WAIT_RETRY', 'WAIT_RESEND'].includes(o.status) &&
       Date.now() < o.expiresAt
   );
-  const liveActs =
-    waitingOrders.length > 0 && serverConfig.grizzlyApiKey.trim()
-      ? await fetchGrizzlyActiveActivations(false)
-      : [];
-  const actById = new Map<string, any>();
-  for (const item of liveActs) {
-    const idStr = String(item?.activationId || item?.id || '');
-    if (idStr) actById.set(idStr, item);
-  }
 
+  // Hydrate saved meta & resolve orders to poll in parallel
+  const ordersToPoll: typeof activeSmsOrders = [];
   for (const order of activeSmsOrders) {
-    // Hydrate persisted smsHistory & monotonic cancelAvailableAt from KV if present
     const savedMeta = smsMetaMap[order.id];
     if (savedMeta?.smsHistory && Array.isArray(savedMeta.smsHistory) && savedMeta.smsHistory.length > 0) {
       for (const h of savedMeta.smsHistory) {
@@ -2862,12 +2863,133 @@ app.get('/api/grizzly/sms/poll', requireAuth, async (req, res) => {
     const canKeepPolling =
       ['WAITING_SMS', 'READY_SENT', 'WAIT_RETRY', 'WAIT_RESEND'].includes(order.status) ||
       (order.status === 'SMS_RECEIVED' && order.canGetAnotherSms !== false && Date.now() < order.expiresAt);
+    if (!canKeepPolling) continue;
 
-    if (!canKeepPolling) {
+    if (Date.now() > order.expiresAt) {
+      if (order.status !== 'SMS_RECEIVED') {
+        order.status = 'EXPIRED';
+        userWalletUsd = Number((userWalletUsd + order.priceUsd).toFixed(2));
+        recordOtpOutcome(order.countryId, order.serviceCode, 'failed');
+      } else {
+        order.status = 'COMPLETED';
+      }
       continue;
     }
 
-    // Merge live upstream cancel countdown & canGetAnotherSms capability from getActiveActivations
+    if (order.isLiveApi && serverConfig.grizzlyApiKey.trim()) {
+      ordersToPoll.push(order);
+    }
+  }
+
+  const [liveActs] = await Promise.all([
+    waitingOrders.length > 0 && serverConfig.grizzlyApiKey.trim()
+      ? fetchGrizzlyActiveActivations(false)
+      : Promise.resolve([]),
+    Promise.allSettled(
+      ordersToPoll.map(async (order) => {
+        try {
+          const statusText = await callGrizzlyApi({
+            action: 'getStatus',
+            id: order.activationId,
+          });
+          if (statusText.startsWith('STATUS_OK:')) {
+            let code = statusText.replace('STATUS_OK:', '').trim();
+            let fullText = `كود التفعيل الخاص بك لخدمة ${order.serviceNameAr} هو: ${code}`;
+            const wasFirstReceive = !order.smsHistory || order.smsHistory.length === 0;
+            order.status = 'SMS_RECEIVED';
+            order.smsCode = code;
+            order.fullSmsText = fullText;
+            order.smsDateTime = new Date().toISOString().replace('T', ' ').slice(0, 19);
+
+            try {
+              const v2Raw = await callGrizzlyApi({
+                action: 'getStatusV2',
+                id: order.activationId,
+              });
+              if (v2Raw.startsWith('{')) {
+                const v2Json = JSON.parse(v2Raw);
+                if (v2Json.sms) {
+                  code = v2Json.sms.code || code;
+                  fullText = v2Json.sms.text || fullText;
+                  order.smsCode = code;
+                  order.fullSmsText = fullText;
+                  order.smsDateTime = v2Json.sms.dateTime || order.smsDateTime;
+                  order.verificationType = v2Json.verificationType || 1;
+                }
+              }
+            } catch {}
+
+            const prevCodeCount = Array.isArray(order.smsHistory) ? order.smsHistory.length : 0;
+            appendUniqueSmsCode(order, code, fullText);
+            const newCodeCount = Array.isArray(order.smsHistory) ? order.smsHistory.length : 0;
+            smsMetaMap[order.id] = {
+              ...(smsMetaMap[order.id] || {}),
+              canGetAnotherSms: order.canGetAnotherSms,
+              cancelAvailableAt: order.cancelAvailableAt,
+              cancelLockSec: order.cancelLockSec,
+              smsHistory: Array.isArray(order.smsHistory) ? order.smsHistory : [],
+            };
+            smsMetaDirty = true;
+            if (newCodeCount > prevCodeCount) {
+              const ownerId = smsOwners[String(order.id)] || order.userId || '';
+              const otpDedupeKey = `${order.id}-${code}`;
+              if (ownerId && !serverDispatchedOtpPushKeys.has(otpDedupeKey)) {
+                serverDispatchedOtpPushKeys.add(otpDedupeKey);
+                void pushAccountNotificationToDb(
+                  ownerId,
+                  'otp',
+                  `وصل كود التفعيل (${code}) لخدمة ${order.serviceNameAr}`,
+                  `الرقم ${order.phoneNumber} — ${fullText || 'جاهز للنسخ الفوري'}`,
+                  {
+                    tag: `alisim-otp-${order.id}-${code}`,
+                    otpCode: code,
+                    url: './?open_otp=1',
+                  }
+                ).catch(() => {});
+              }
+            }
+            if (wasFirstReceive) {
+              recordOtpOutcome(order.countryId, order.serviceCode, 'received');
+            }
+          } else if (statusText.startsWith('STATUS_WAIT_RETRY:')) {
+            const prevCode = statusText.replace('STATUS_WAIT_RETRY:', '').trim();
+            if (prevCode) {
+              appendUniqueSmsCode(order, prevCode, `كود التفعيل المستلم: ${prevCode}`);
+              smsMetaMap[order.id] = {
+                ...(smsMetaMap[order.id] || {}),
+                canGetAnotherSms: order.canGetAnotherSms,
+                cancelAvailableAt: order.cancelAvailableAt,
+                cancelLockSec: order.cancelLockSec,
+                smsHistory: Array.isArray(order.smsHistory) ? order.smsHistory : [],
+              };
+              smsMetaDirty = true;
+            }
+            order.status = 'WAIT_RETRY';
+          } else if (statusText === 'STATUS_WAIT_RESEND') {
+            order.status = 'WAIT_RESEND';
+          } else if (statusText === 'STATUS_CANCEL') {
+            order.status = 'CANCELLED';
+            if (!order.smsHistory || order.smsHistory.length === 0) {
+              userWalletUsd = Number((userWalletUsd + order.priceUsd).toFixed(2));
+              recordOtpOutcome(order.countryId, order.serviceCode, 'failed');
+            }
+          }
+          if (statusText.startsWith('STATUS_OK:') || statusText === 'STATUS_CANCEL') {
+            await supabaseSyncSmsOrder(order);
+          }
+        } catch {}
+      })
+    ),
+  ]);
+
+  const actById = new Map<string, any>();
+  for (const item of liveActs) {
+    const idStr = String(item?.activationId || item?.id || '');
+    if (idStr) actById.set(idStr, item);
+  }
+
+  for (const order of ordersToPoll) {
+    const savedMeta = smsMetaMap[order.id];
     const liveActItem = actById.get(String(order.activationId || ''));
     if (liveActItem && liveActItem.canGetAnotherSms !== undefined) {
       order.canGetAnotherSms =
@@ -2895,107 +3017,6 @@ app.get('/api/grizzly/sms/poll', requireAuth, async (req, res) => {
         smsHistory: Array.isArray(order.smsHistory) ? order.smsHistory : [],
       };
       smsMetaDirty = true;
-    }
-
-    if (Date.now() > order.expiresAt) {
-      if (order.status !== 'SMS_RECEIVED') {
-        order.status = 'EXPIRED';
-        userWalletUsd = Number((userWalletUsd + order.priceUsd).toFixed(2));
-        recordOtpOutcome(order.countryId, order.serviceCode, 'failed');
-      } else {
-        order.status = 'COMPLETED';
-      }
-      continue;
-    }
-
-    if (order.isLiveApi && serverConfig.grizzlyApiKey.trim()) {
-      try {
-        const statusText = await callGrizzlyApi({
-          action: 'getStatus',
-          id: order.activationId,
-        });
-        if (statusText.startsWith('STATUS_OK:')) {
-          let code = statusText.replace('STATUS_OK:', '').trim();
-          let fullText = `كود التفعيل الخاص بك لخدمة ${order.serviceNameAr} هو: ${code}`;
-          const wasFirstReceive = !order.smsHistory || order.smsHistory.length === 0;
-          order.status = 'SMS_RECEIVED';
-          order.smsCode = code;
-          order.fullSmsText = fullText;
-          order.smsDateTime = new Date().toISOString().replace('T', ' ').slice(0, 19);
-
-          try {
-            const v2Raw = await callGrizzlyApi({
-              action: 'getStatusV2',
-              id: order.activationId,
-            });
-            if (v2Raw.startsWith('{')) {
-              const v2Json = JSON.parse(v2Raw);
-              if (v2Json.sms) {
-                code = v2Json.sms.code || code;
-                fullText = v2Json.sms.text || fullText;
-                order.smsCode = code;
-                order.fullSmsText = fullText;
-                order.smsDateTime = v2Json.sms.dateTime || order.smsDateTime;
-                order.verificationType = v2Json.verificationType || 1;
-              }
-            }
-          } catch {}
-
-          const prevCodeCount = Array.isArray(order.smsHistory) ? order.smsHistory.length : 0;
-          appendUniqueSmsCode(order, code, fullText);
-          const newCodeCount = Array.isArray(order.smsHistory) ? order.smsHistory.length : 0;
-          smsMetaMap[order.id] = {
-            ...(smsMetaMap[order.id] || {}),
-            canGetAnotherSms: order.canGetAnotherSms,
-            cancelAvailableAt: order.cancelAvailableAt,
-            cancelLockSec: order.cancelLockSec,
-            smsHistory: Array.isArray(order.smsHistory) ? order.smsHistory : [],
-          };
-          smsMetaDirty = true;
-          if (newCodeCount > prevCodeCount) {
-            const ownerId = smsOwners[String(order.id)] || order.userId || '';
-            const otpDedupeKey = `${order.id}-${code}`;
-            if (ownerId && !serverDispatchedOtpPushKeys.has(otpDedupeKey)) {
-              serverDispatchedOtpPushKeys.add(otpDedupeKey);
-              void sendWebPushToUser(ownerId, {
-                title: `وصل كود التفعيل (${code}) لخدمة ${order.serviceNameAr}`,
-                body: `الرقم ${order.phoneNumber} — ${fullText || 'جاهز للنسخ الفوري'}`,
-                tag: `alisim-otp-${order.id}-${code}`,
-                otpCode: code,
-                url: './?open_otp=1',
-              }).catch(() => {});
-            }
-          }
-          if (wasFirstReceive) {
-            recordOtpOutcome(order.countryId, order.serviceCode, 'received');
-          }
-        } else if (statusText.startsWith('STATUS_WAIT_RETRY:')) {
-          const prevCode = statusText.replace('STATUS_WAIT_RETRY:', '').trim();
-          if (prevCode) {
-            appendUniqueSmsCode(order, prevCode, `كود التفعيل المستلم: ${prevCode}`);
-            smsMetaMap[order.id] = {
-              ...(smsMetaMap[order.id] || {}),
-              canGetAnotherSms: order.canGetAnotherSms,
-              cancelAvailableAt: order.cancelAvailableAt,
-              cancelLockSec: order.cancelLockSec,
-              smsHistory: Array.isArray(order.smsHistory) ? order.smsHistory : [],
-            };
-            smsMetaDirty = true;
-          }
-          order.status = 'WAIT_RETRY';
-        } else if (statusText === 'STATUS_WAIT_RESEND') {
-          order.status = 'WAIT_RESEND';
-        } else if (statusText === 'STATUS_CANCEL') {
-          order.status = 'CANCELLED';
-          if (!order.smsHistory || order.smsHistory.length === 0) {
-            userWalletUsd = Number((userWalletUsd + order.priceUsd).toFixed(2));
-            recordOtpOutcome(order.countryId, order.serviceCode, 'failed');
-          }
-        }
-        if (statusText.startsWith('STATUS_OK:') || statusText === 'STATUS_CANCEL') {
-          await supabaseSyncSmsOrder(order);
-        }
-      } catch {}
     }
   }
 
@@ -7185,7 +7206,7 @@ async function sendWebPushToUserIds(
   return total;
 }
 
-// Background OTP watcher: polls GrizzlySMS every 5s for active waiting orders so W3C Web Push delivers OTPs even when browser is closed
+// Background OTP watcher: polls GrizzlySMS every 1.5s in parallel for active waiting orders so W3C Web Push delivers OTPs even when browser is closed
 let bgOtpWatcherRunning = false;
 function startBackgroundOtpWatcher() {
   setInterval(async () => {
@@ -7201,67 +7222,69 @@ function startBackgroundOtpWatcher() {
     bgOtpWatcherRunning = true;
     try {
       const smsOwners = await getKvValue<Record<string, string>>('sms_order_owners', {});
-      for (const order of waiting) {
-        try {
-          const statusText = await callGrizzlyApi({
-            action: 'getStatus',
-            id: order.activationId,
-          });
-          if (statusText.startsWith('STATUS_OK:')) {
-            let code = statusText.replace('STATUS_OK:', '').trim();
-            let fullText = `كود التفعيل الخاص بك لخدمة ${order.serviceNameAr} هو: ${code}`;
-            const prevCount = Array.isArray(order.smsHistory) ? order.smsHistory.length : 0;
-            order.status = 'SMS_RECEIVED';
-            order.smsCode = code;
-            order.fullSmsText = fullText;
-            order.smsDateTime = new Date().toISOString().replace('T', ' ').slice(0, 19);
-            try {
-              const v2Raw = await callGrizzlyApi({
-                action: 'getStatusV2',
-                id: order.activationId,
-              });
-              if (v2Raw.startsWith('{')) {
-                const v2Json = JSON.parse(v2Raw);
-                if (v2Json.sms) {
-                  code = v2Json.sms.code || code;
-                  fullText = v2Json.sms.text || fullText;
-                  order.smsCode = code;
-                  order.fullSmsText = fullText;
-                  order.smsDateTime = v2Json.sms.dateTime || order.smsDateTime;
+      await Promise.allSettled(
+        waiting.map(async (order) => {
+          try {
+            const statusText = await callGrizzlyApi({
+              action: 'getStatus',
+              id: order.activationId,
+            });
+            if (statusText.startsWith('STATUS_OK:')) {
+              let code = statusText.replace('STATUS_OK:', '').trim();
+              let fullText = `كود التفعيل الخاص بك لخدمة ${order.serviceNameAr} هو: ${code}`;
+              const prevCount = Array.isArray(order.smsHistory) ? order.smsHistory.length : 0;
+              order.status = 'SMS_RECEIVED';
+              order.smsCode = code;
+              order.fullSmsText = fullText;
+              order.smsDateTime = new Date().toISOString().replace('T', ' ').slice(0, 19);
+              try {
+                const v2Raw = await callGrizzlyApi({
+                  action: 'getStatusV2',
+                  id: order.activationId,
+                });
+                if (v2Raw.startsWith('{')) {
+                  const v2Json = JSON.parse(v2Raw);
+                  if (v2Json.sms) {
+                    code = v2Json.sms.code || code;
+                    fullText = v2Json.sms.text || fullText;
+                    order.smsCode = code;
+                    order.fullSmsText = fullText;
+                    order.smsDateTime = v2Json.sms.dateTime || order.smsDateTime;
+                  }
+                }
+              } catch {}
+
+              appendUniqueSmsCode(order, code, fullText);
+              const newCount = Array.isArray(order.smsHistory) ? order.smsHistory.length : 0;
+              if (newCount > prevCount) {
+                await supabaseSyncSmsOrder(order);
+                const ownerId = smsOwners[String(order.id)] || order.userId || '';
+                const otpDedupeKey = `${order.id}-${code}`;
+                if (ownerId && !serverDispatchedOtpPushKeys.has(otpDedupeKey)) {
+                  serverDispatchedOtpPushKeys.add(otpDedupeKey);
+                  await pushAccountNotificationToDb(
+                    ownerId,
+                    'otp',
+                    `وصل كود التفعيل (${code}) لخدمة ${order.serviceNameAr}`,
+                    `الرقم ${order.phoneNumber} — ${fullText || 'جاهز للنسخ الفوري'}`,
+                    {
+                      tag: `alisim-otp-${order.id}-${code}`,
+                      otpCode: code,
+                      url: './?open_otp=1',
+                    }
+                  );
                 }
               }
-            } catch {}
-
-            appendUniqueSmsCode(order, code, fullText);
-            const newCount = Array.isArray(order.smsHistory) ? order.smsHistory.length : 0;
-            if (newCount > prevCount) {
-              await supabaseSyncSmsOrder(order);
-              const ownerId = smsOwners[String(order.id)] || order.userId || '';
-              const otpDedupeKey = `${order.id}-${code}`;
-              if (ownerId && !serverDispatchedOtpPushKeys.has(otpDedupeKey)) {
-                serverDispatchedOtpPushKeys.add(otpDedupeKey);
-                await pushAccountNotificationToDb(
-                  ownerId,
-                  'otp',
-                  `وصل كود التفعيل (${code}) لخدمة ${order.serviceNameAr}`,
-                  `الرقم ${order.phoneNumber} — ${fullText || 'جاهز للنسخ الفوري'}`,
-                  {
-                    tag: `alisim-otp-${order.id}-${code}`,
-                    otpCode: code,
-                    url: './?open_otp=1',
-                  }
-                );
-              }
             }
+          } catch {
+            // Ignore single-order transient poll errors
           }
-        } catch {
-          // Ignore single-order transient poll errors
-        }
-      }
+        })
+      );
     } finally {
       bgOtpWatcherRunning = false;
     }
-  }, 5000);
+  }, 1500);
 }
 
 function persistVouchers() {

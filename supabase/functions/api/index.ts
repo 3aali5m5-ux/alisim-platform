@@ -102,6 +102,8 @@ let cachedDynamicServices: { timestamp: number; map: Map<string, LiveGrizzlyServ
 let cachedProviderBalance: { timestamp: number; value: { isLive: boolean; balanceRub: number | null; error?: string } } | null = null;
 let cachedGatewayMeta: { timestamp: number; data: Record<string, any> } | null = null;
 let cachedBrandLogo: { timestamp: number; logo: string } | null = null;
+let cachedActiveActivations: { timestamp: number; list: any[] } | null = null;
+const recentEdgeOtpPushKeys = new Map<string, number>();
 const cachedPricesV3ByCountry = new Map<
   string,
   { timestamp: number; data: Record<string, { cost: number; count: number; rawTiers?: { providerId: string; count: number; priceRub: number }[] }> }
@@ -110,6 +112,32 @@ const cachedGrizzlyDeliveryByServiceId = new Map<
   number,
   { timestamp: number; byCountry: Map<string, GrizzlyCountryDeliveryEntry> }
 >();
+
+function runInEdgeBackground(promise: Promise<unknown>): void {
+  try {
+    const rt = (globalThis as any).EdgeRuntime;
+    if (rt && typeof rt.waitUntil === "function") {
+      rt.waitUntil(promise.catch(() => {}));
+      return;
+    }
+  } catch {}
+  promise.catch(() => {});
+}
+
+async function computeInternalWatcherToken(secret: string): Promise<string> {
+  if (!secret) return "";
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode("alisim-sms-otp-watcher-v1"));
+  return Array.from(new Uint8Array(sig))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
 
 function parseGrizzlyDeliveryNumber(val: unknown): number | null {
   if (val === null || val === undefined || val === "") return null;
@@ -361,24 +389,22 @@ async function fetchDynamicCountries(supabase?: any): Promise<LiveGrizzlyCountry
   return live;
 }
 
-async function fetchLiveGrizzlyServicesMap(): Promise<Map<string, LiveGrizzlyServiceMeta>> {
-  if (
-    cachedDynamicServices &&
-    cachedDynamicServices.map.size > 0 &&
-    Date.now() - cachedDynamicServices.timestamp < 30 * 60_000
-  ) {
-    return cachedDynamicServices.map;
-  }
-
+async function fetchLiveServicesFromGrizzly(): Promise<Map<string, LiveGrizzlyServiceMeta>> {
   const map = new Map<string, LiveGrizzlyServiceMeta>();
 
-  try {
-    const resp = await fetch(
+  const [webRes, handlerRaw] = await Promise.all([
+    fetch(
       "https://grizzlysms.com/api/service?per-page=5000&fields=id,external_id,name,icon,category",
-      { signal: AbortSignal.timeout(8500) }
-    );
-    if (resp.ok) {
-      const rawList = await resp.json();
+      { signal: AbortSignal.timeout(7000) }
+    ).catch(() => null),
+    Deno.env.get("GRIZZLY_API_KEY")?.trim()
+      ? callGrizzlyApi({ action: "getServicesList" }, 5000).catch(() => "")
+      : Promise.resolve(""),
+  ]);
+
+  if (webRes && webRes.ok) {
+    try {
+      const rawList = await webRes.json();
       if (Array.isArray(rawList)) {
         rawList.forEach((s: any, idx: number) => {
           const code = String(s?.external_id || "").trim();
@@ -413,13 +439,12 @@ async function fetchLiveGrizzlyServicesMap(): Promise<Map<string, LiveGrizzlySer
           });
         });
       }
-    }
-  } catch {}
+    } catch {}
+  }
 
-  if (Deno.env.get("GRIZZLY_API_KEY")?.trim()) {
+  if (handlerRaw && (handlerRaw.startsWith("{") || handlerRaw.startsWith("["))) {
     try {
-      const raw = await callGrizzlyApi({ action: "getServicesList" });
-      const parsed = JSON.parse(raw);
+      const parsed = JSON.parse(handlerRaw);
       const list = Array.isArray(parsed?.services) ? parsed.services : Array.isArray(parsed) ? parsed : [];
       list.forEach((s: any, idx: number) => {
         const code = String(s?.code || s?.external_id || "").trim();
@@ -441,6 +466,58 @@ async function fetchLiveGrizzlyServicesMap(): Promise<Map<string, LiveGrizzlySer
     cachedDynamicServices = { timestamp: Date.now(), map };
   }
   return map;
+}
+
+async function fetchLiveGrizzlyServicesMap(supabase?: any): Promise<Map<string, LiveGrizzlyServiceMeta>> {
+  if (
+    cachedDynamicServices &&
+    cachedDynamicServices.map.size > 0 &&
+    Date.now() - cachedDynamicServices.timestamp < 30 * 60_000
+  ) {
+    return cachedDynamicServices.map;
+  }
+
+  if (supabase) {
+    try {
+      const snap = await getKvValue<{ updatedAt?: number; list?: LiveGrizzlyServiceMeta[] } | null>(
+        supabase,
+        "cached_services_map",
+        null
+      );
+      if (snap && Array.isArray(snap.list) && snap.list.length > 20) {
+        const map = new Map<string, LiveGrizzlyServiceMeta>();
+        for (const item of snap.list) {
+          if (item?.code) map.set(item.code, item);
+        }
+        cachedDynamicServices = { timestamp: Date.now(), map };
+        const ageMs = Date.now() - Number(snap.updatedAt || 0);
+        if (ageMs > 6 * 60 * 60_000) {
+          runInEdgeBackground(
+            fetchLiveServicesFromGrizzly().then((fresh) => {
+              if (fresh.size > 20) {
+                return setKvValue(supabase, "cached_services_map", {
+                  updatedAt: Date.now(),
+                  list: Array.from(fresh.values()),
+                });
+              }
+            })
+          );
+        }
+        return map;
+      }
+    } catch {}
+  }
+
+  const live = await fetchLiveServicesFromGrizzly();
+  if (supabase && live.size > 20) {
+    runInEdgeBackground(
+      setKvValue(supabase, "cached_services_map", {
+        updatedAt: Date.now(),
+        list: Array.from(live.values()),
+      })
+    );
+  }
+  return live;
 }
 
 const OFFICIAL_GRIZZLY_GUIDES = [
@@ -763,25 +840,30 @@ function appendUniqueSmsHistoryEdge(
   return { history: list, addedNewCode: true };
 }
 
-async function fetchGrizzlyActiveActivations(): Promise<any[]> {
+async function fetchGrizzlyActiveActivations(forceFresh = false): Promise<any[]> {
   if (!(Deno.env.get("GRIZZLY_API_KEY") || "").trim()) return [];
+  if (!forceFresh && cachedActiveActivations && Date.now() - cachedActiveActivations.timestamp < 12_000) {
+    return cachedActiveActivations.list;
+  }
   try {
-    const raw = await callGrizzlyApi({ action: "getActiveActivations" });
+    const raw = await callGrizzlyApi({ action: "getActiveActivations" }, 4500);
     if (raw.startsWith("{") || raw.startsWith("[")) {
       const parsed = JSON.parse(raw);
-      return Array.isArray(parsed)
+      const list = Array.isArray(parsed)
         ? parsed
         : Array.isArray(parsed.activeActivations)
         ? parsed.activeActivations
         : Array.isArray(parsed.data)
         ? parsed.data
         : [];
+      cachedActiveActivations = { timestamp: Date.now(), list };
+      return list;
     }
   } catch {}
-  return [];
+  return cachedActiveActivations?.list || [];
 }
 
-async function callGrizzlyApi(params: Record<string, string>): Promise<string> {
+async function callGrizzlyApi(params: Record<string, string>, timeoutMs = 8000): Promise<string> {
   const apiKey = (Deno.env.get("GRIZZLY_API_KEY") || "").trim();
   if (!apiKey) throw new Error("NO_API_KEY");
   const url = new URL("https://api.grizzlysms.com/stubs/handler_api.php");
@@ -789,8 +871,253 @@ async function callGrizzlyApi(params: Record<string, string>): Promise<string> {
   for (const [k, v] of Object.entries(params)) {
     if (v !== undefined && v !== "") url.searchParams.set(k, v);
   }
-  const resp = await fetch(url.toString(), { signal: AbortSignal.timeout(8000) });
+  const resp = await fetch(url.toString(), { signal: AbortSignal.timeout(timeoutMs) });
   return (await resp.text()).trim();
+}
+
+function isRowWaitingForOtpEdge(r: any, savedMeta: any, nowMs: number): boolean {
+  const expMs = r?.expires_at ? new Date(r.expires_at).getTime() : 0;
+  if (expMs <= nowMs) return false;
+  const st = String(r?.status || "");
+  return (
+    ["WAITING_SMS", "READY_SENT", "WAIT_RETRY", "WAIT_RESEND"].includes(st) ||
+    (st === "SMS_RECEIVED" && savedMeta?.canGetAnotherSms === true)
+  );
+}
+
+async function pollWaitingSmsRowsInParallel(
+  supabase: any,
+  rows: any[],
+  smsOwners: Record<string, string>,
+  smsMetaMap: Record<string, any>,
+  options: { awaitNotificationDispatch?: boolean } = {}
+): Promise<{ smsMetaDirty: boolean; waitingRemainingCount: number; receivedNewCount: number }> {
+  const nowMs = Date.now();
+  const eligible = rows.filter((r) => isRowWaitingForOtpEdge(r, smsMetaMap[String(r.id)] || {}, nowMs));
+  if (eligible.length === 0) {
+    return { smsMetaDirty: false, waitingRemainingCount: 0, receivedNewCount: 0 };
+  }
+
+  let smsMetaDirty = false;
+  let receivedNewCount = 0;
+  const pushTasks: Promise<unknown>[] = [];
+
+  await Promise.allSettled(
+    eligible.map(async (r) => {
+      const sid = String(r.id);
+      const savedMeta = smsMetaMap[sid] || {};
+      try {
+        const statusText = await callGrizzlyApi({ action: "getStatus", id: String(r.activation_id) }, 3500);
+        if (statusText.startsWith("STATUS_OK:")) {
+          let code = statusText.replace("STATUS_OK:", "").trim();
+          let fullText = `كود التفعيل الخاص بك لخدمة ${r.service_name_ar} هو: ${code}`;
+          try {
+            const v2Raw = await callGrizzlyApi({ action: "getStatusV2", id: String(r.activation_id) }, 1500);
+            if (v2Raw.startsWith("{")) {
+              const v2Json = JSON.parse(v2Raw);
+              if (v2Json.sms) {
+                code = v2Json.sms.code || code;
+                fullText = v2Json.sms.text || fullText;
+              }
+            }
+          } catch {}
+
+          const seeded = appendUniqueSmsHistoryEdge(
+            savedMeta.smsHistory,
+            String(r.sms_code || ""),
+            String(r.full_sms_text || ""),
+            r.created_at ? new Date(r.created_at).getTime() : nowMs
+          );
+          const merged = appendUniqueSmsHistoryEdge(seeded.history, code, fullText, Date.now());
+          const cleanSafeCode = code.replace(/[^A-Za-z0-9_-]/g, "");
+
+          r.status = "SMS_RECEIVED";
+          r.sms_code = code;
+          r.full_sms_text = fullText;
+          smsMetaMap[sid] = {
+            ...savedMeta,
+            smsHistory: merged.history,
+          };
+          smsMetaDirty = true;
+
+          // Atomic conditional update so concurrent pollers/watchers never fire duplicate notifications
+          const { data: claimedRows } = await supabase
+            .from("sms_activations_history")
+            .update({ status: "SMS_RECEIVED", sms_code: code, full_sms_text: fullText })
+            .eq("id", r.id)
+            .or(cleanSafeCode ? `sms_code.is.null,sms_code.neq.${cleanSafeCode}` : "sms_code.is.null")
+            .select("id");
+
+          const pushDedupeKey = `${sid}:${code}`;
+          const alreadyMemPushed = recentEdgeOtpPushKeys.has(pushDedupeKey);
+          const claimedInDb = Array.isArray(claimedRows) && claimedRows.length > 0;
+          if ((claimedInDb || merged.addedNewCode) && !alreadyMemPushed) {
+            recentEdgeOtpPushKeys.set(pushDedupeKey, Date.now());
+            for (const [k, ts] of recentEdgeOtpPushKeys.entries()) {
+              if (Date.now() - ts > 180_000) recentEdgeOtpPushKeys.delete(k);
+            }
+            receivedNewCount += 1;
+            const ownerId = smsOwners[sid] || String(r.user_id || "");
+            if (ownerId) {
+              const title = `وصل كود التفعيل (${code}) لخدمة ${r.service_name_ar}`;
+              const bodyText = `الرقم ${r.phone_number} — ${fullText || "جاهز للنسخ الفوري"}`;
+              const dispatchPromise = Promise.allSettled([
+                sendEdgeWebPushToUser(supabase, ownerId, {
+                  title,
+                  body: bodyText,
+                  tag: `alisim-otp-${r.id}-${code}`,
+                  otpCode: code,
+                  url: "./?open_otp=1",
+                }),
+                pushAccountNotificationToDb(supabase, ownerId, "otp", title, bodyText, {
+                  skipWebPush: true,
+                  tag: `alisim-otp-${r.id}-${code}`,
+                  otpCode: code,
+                  url: "./?open_otp=1",
+                }),
+              ]);
+              pushTasks.push(dispatchPromise);
+            }
+          }
+        } else if (statusText.startsWith("STATUS_WAIT_RETRY:")) {
+          const prevCode = statusText.replace("STATUS_WAIT_RETRY:", "").trim();
+          if (prevCode) {
+            const merged = appendUniqueSmsHistoryEdge(
+              savedMeta.smsHistory,
+              prevCode,
+              `كود التفعيل المستلم: ${prevCode}`,
+              Date.now()
+            );
+            smsMetaMap[sid] = {
+              ...savedMeta,
+              smsHistory: merged.history,
+            };
+            smsMetaDirty = true;
+          }
+          if (r.status !== "WAIT_RETRY") {
+            r.status = "WAIT_RETRY";
+            await supabase.from("sms_activations_history").update({ status: "WAIT_RETRY" }).eq("id", r.id);
+          }
+        } else if (statusText === "STATUS_WAIT_RESEND") {
+          if (r.status !== "WAIT_RESEND") {
+            r.status = "WAIT_RESEND";
+            await supabase.from("sms_activations_history").update({ status: "WAIT_RESEND" }).eq("id", r.id);
+          }
+        } else if (statusText === "STATUS_CANCEL") {
+          r.status = "CANCELLED";
+          await supabase.from("sms_activations_history").update({ status: "CANCELLED" }).eq("id", r.id);
+        }
+      } catch {}
+    })
+  );
+
+  if (pushTasks.length > 0) {
+    if (options.awaitNotificationDispatch) {
+      await Promise.allSettled(pushTasks);
+    } else {
+      runInEdgeBackground(Promise.allSettled(pushTasks));
+    }
+  }
+
+  const waitingRemainingCount = rows.filter((r) =>
+    isRowWaitingForOtpEdge(r, smsMetaMap[String(r.id)] || {}, Date.now())
+  ).length;
+
+  return { smsMetaDirty, waitingRemainingCount, receivedNewCount };
+}
+
+let activeIsolateOtpWatchRunning = false;
+
+async function runEdgeBackgroundOtpWatchLoop(
+  supabase: any,
+  supabaseUrl: string,
+  serviceRoleKey: string
+): Promise<void> {
+  if (activeIsolateOtpWatchRunning || !(Deno.env.get("GRIZZLY_API_KEY") || "").trim()) return;
+  activeIsolateOtpWatchRunning = true;
+  const holderId = `w-${Date.now()}-${randomHex(3)}`;
+  const maxDurationMs = 95_000;
+  const startMs = Date.now();
+  let lastLeaseRenewMs = 0;
+
+  try {
+    const existingLease = await getKvValue<{ holderId?: string; expiresAt?: number } | null>(
+      supabase,
+      "otp_watcher_lease",
+      null
+    );
+    if (
+      existingLease &&
+      existingLease.holderId !== holderId &&
+      Number(existingLease.expiresAt || 0) > Date.now()
+    ) {
+      return;
+    }
+
+    await setKvValue(supabase, "otp_watcher_lease", {
+      holderId,
+      expiresAt: Date.now() + 25_000,
+    });
+    lastLeaseRenewMs = Date.now();
+
+    while (Date.now() - startMs < maxDurationMs) {
+      if (Date.now() - lastLeaseRenewMs >= 10_000) {
+        await setKvValue(supabase, "otp_watcher_lease", {
+          holderId,
+          expiresAt: Date.now() + 25_000,
+        });
+        lastLeaseRenewMs = Date.now();
+      }
+
+      const [smsOwners, smsMetaMapRaw, rowsRes] = await Promise.all([
+        getKvValue<Record<string, string>>(supabase, "sms_order_owners", {}),
+        getKvValue<Record<string, any>>(supabase, "sms_order_meta", {}),
+        supabase
+          .from("sms_activations_history")
+          .select("*")
+          .in("status", ["WAITING_SMS", "READY_SENT", "WAIT_RETRY", "WAIT_RESEND", "SMS_RECEIVED"])
+          .gt("expires_at", new Date().toISOString())
+          .order("created_at", { ascending: false })
+          .limit(30),
+      ]);
+
+      const rows = rowsRes.data || [];
+      const smsMetaMap = smsMetaMapRaw && typeof smsMetaMapRaw === "object" ? { ...smsMetaMapRaw } : {};
+      const res = await pollWaitingSmsRowsInParallel(supabase, rows, smsOwners, smsMetaMap, {
+        awaitNotificationDispatch: true,
+      });
+
+      if (res.smsMetaDirty) {
+        await setKvValue(supabase, "sms_order_meta", smsMetaMap);
+      }
+
+      if (res.waitingRemainingCount === 0) {
+        await setKvValue(supabase, "otp_watcher_lease", { holderId: "", expiresAt: 0 });
+        return;
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    }
+
+    // Handoff to a fresh Edge isolate if waiting SMS activations still exist
+    await setKvValue(supabase, "otp_watcher_lease", { holderId: "", expiresAt: 0 });
+    const watcherToken = await computeInternalWatcherToken(serviceRoleKey);
+    if (supabaseUrl && watcherToken) {
+      try {
+        await fetch(`${supabaseUrl}/functions/v1/api/internal/sms-otp-watcher`, {
+          method: "POST",
+          headers: { "x-internal-watcher": watcherToken },
+          signal: AbortSignal.timeout(4000),
+        });
+      } catch {}
+    }
+  } catch {
+    try {
+      await setKvValue(supabase, "otp_watcher_lease", { holderId: "", expiresAt: 0 });
+    } catch {}
+  } finally {
+    activeIsolateOtpWatchRunning = false;
+  }
 }
 
 async function getProviderBalance(forceFresh = false): Promise<{ isLive: boolean; balanceRub: number | null; error?: string }> {
@@ -2448,34 +2775,24 @@ Deno.serve(async (req: Request) => {
     if (method === "GET" && path === "/api/grizzly/sms/catalog") {
       const countryId = String(url.searchParams.get("country") || "16");
       const queryCountry = countryId === "any" ? "0" : countryId;
-      const [cfg, authUser, liveServicesMap, pricingRowsRes] = await Promise.all([
-        getAppSettings(supabase),
-        getAuthUser(req, supabase),
-        fetchLiveGrizzlyServicesMap(),
-        supabase.from("pricing_overrides").select("*"),
-      ]);
-      const resellerPct =
-        authUser && authUser.role === "RESELLER"
-          ? Math.max(0, Math.min(40, Number(authUser.reseller_discount_percent || 10)))
-          : 0;
 
-      let livePricesObj: Record<
+      const fetchCountryPricesFast = async (): Promise<Record<
         string,
         { cost: number; count: number; rawTiers?: { providerId: string; count: number; priceRub: number }[] }
-      > | null = null;
-
-      const cachedPrices = cachedPricesV3ByCountry.get(queryCountry);
-      if (cachedPrices && Date.now() - cachedPrices.timestamp < 20_000) {
-        livePricesObj = cachedPrices.data;
-      }
-
-      if (!livePricesObj) {
+      > | null> => {
+        const cachedPrices = cachedPricesV3ByCountry.get(queryCountry);
+        if (cachedPrices && Date.now() - cachedPrices.timestamp < 25_000) {
+          return cachedPrices.data;
+        }
         try {
-          const raw = await callGrizzlyApi({ action: "getPricesV3", country: queryCountry });
+          const raw = await callGrizzlyApi({ action: "getPricesV3", country: queryCountry }, 6500);
           const parsed = JSON.parse(raw);
           const countryMap = parsed[queryCountry] || parsed;
           if (countryMap && typeof countryMap === "object") {
-            livePricesObj = {};
+            const out: Record<
+              string,
+              { cost: number; count: number; rawTiers?: { providerId: string; count: number; priceRub: number }[] }
+            > = {};
             for (const [serviceCode, val] of Object.entries(countryMap)) {
               if (val && typeof val === "object") {
                 const vObj = val as any;
@@ -2521,36 +2838,54 @@ Deno.serve(async (req: Request) => {
                     priceRub: item.priceRub,
                   }));
                 if (cost > 0 && count > 0) {
-                  livePricesObj[serviceCode] = { cost, count, rawTiers };
+                  out[serviceCode] = { cost, count, rawTiers };
                 }
               }
             }
-            if (Object.keys(livePricesObj).length > 0) {
-              cachedPricesV3ByCountry.set(queryCountry, { timestamp: Date.now(), data: livePricesObj });
+            if (Object.keys(out).length > 0) {
+              cachedPricesV3ByCountry.set(queryCountry, { timestamp: Date.now(), data: out });
+              return out;
             }
           }
         } catch {
           try {
-            const raw = await callGrizzlyApi({ action: "getPrices", country: queryCountry });
+            const raw = await callGrizzlyApi({ action: "getPrices", country: queryCountry }, 5500);
             const parsed = JSON.parse(raw);
             const countryMap = parsed[queryCountry] || parsed;
             if (countryMap && typeof countryMap === "object") {
-              livePricesObj = {};
+              const out: Record<
+                string,
+                { cost: number; count: number; rawTiers?: { providerId: string; count: number; priceRub: number }[] }
+              > = {};
               for (const [serviceCode, val] of Object.entries(countryMap)) {
                 if (val && typeof val === "object") {
                   const vObj = val as any;
                   const cost = Number(vObj.cost ?? 0);
                   const count = Number(vObj.count ?? 0);
-                  if (cost > 0 && count > 0) livePricesObj[serviceCode] = { cost, count };
+                  if (cost > 0 && count > 0) out[serviceCode] = { cost, count };
                 }
               }
-              if (Object.keys(livePricesObj).length > 0) {
-                cachedPricesV3ByCountry.set(queryCountry, { timestamp: Date.now(), data: livePricesObj });
+              if (Object.keys(out).length > 0) {
+                cachedPricesV3ByCountry.set(queryCountry, { timestamp: Date.now(), data: out });
+                return out;
               }
             }
           } catch {}
         }
-      }
+        return cachedPricesV3ByCountry.get(queryCountry)?.data || null;
+      };
+
+      const [cfg, authUser, liveServicesMap, pricingRowsRes, livePricesObj] = await Promise.all([
+        getAppSettings(supabase),
+        getAuthUser(req, supabase),
+        fetchLiveGrizzlyServicesMap(supabase),
+        supabase.from("pricing_overrides").select("*"),
+        fetchCountryPricesFast(),
+      ]);
+      const resellerPct =
+        authUser && authUser.role === "RESELLER"
+          ? Math.max(0, Math.min(40, Number(authUser.reseller_discount_percent || 10)))
+          : 0;
 
       if (!livePricesObj || Object.keys(livePricesObj).length === 0) {
         return jsonResponse({
@@ -2580,23 +2915,34 @@ Deno.serve(async (req: Request) => {
           return rankA - rankB;
         });
 
-      // Fetch authentic real-time GrizzlySMS delivery rates for top priority services in parallel (cached 2m)
+      // Read already-cached real GrizzlySMS delivery rates synchronously (0ms) and warm missing ones in background without blocking!
       const priorityForDelivery = allCodes
         .filter((code) => {
           const m = liveServicesMap.get(code);
-          return Boolean(m?.grizzlyInternalId && livePricesObj![code]?.count > 0);
+          return Boolean(m?.grizzlyInternalId && livePricesObj[code]?.count > 0);
         })
-        .slice(0, 18);
+        .slice(0, 15);
 
       const deliveryByServiceCode = new Map<string, GrizzlyCountryDeliveryEntry | undefined>();
-      await Promise.all(
-        priorityForDelivery.map(async (code) => {
-          const internalId = liveServicesMap.get(code)?.grizzlyInternalId;
-          if (!internalId) return;
-          const byCountry = await fetchGrizzlyDeliveryByServiceId(internalId);
-          deliveryByServiceCode.set(code, byCountry.get(String(countryId)));
-        })
-      );
+      const missingInternalIds: number[] = [];
+      for (const code of priorityForDelivery) {
+        const internalId = liveServicesMap.get(code)?.grizzlyInternalId;
+        if (!internalId) continue;
+        const cachedDeliv = cachedGrizzlyDeliveryByServiceId.get(internalId);
+        if (cachedDeliv && Date.now() - cachedDeliv.timestamp < 120_000) {
+          deliveryByServiceCode.set(code, cachedDeliv.byCountry.get(String(countryId)));
+        } else {
+          if (cachedDeliv) {
+            deliveryByServiceCode.set(code, cachedDeliv.byCountry.get(String(countryId)));
+          }
+          missingInternalIds.push(internalId);
+        }
+      }
+      if (missingInternalIds.length > 0) {
+        runInEdgeBackground(
+          Promise.allSettled(missingInternalIds.map((id) => fetchGrizzlyDeliveryByServiceId(id)))
+        );
+      }
 
       const services = allCodes.map((code) => {
         const meta = liveServicesMap.get(code) || {
@@ -2987,12 +3333,24 @@ Deno.serve(async (req: Request) => {
         insertActivityLog(supabase, "SMS_BUY", `شراء رقم تفعيل حي (${serviceMeta.nameAr})`, `رقم ${phoneNumber} بقيمة $${finalPriceUsd.toFixed(2)}`, finalPriceUsd, 0),
       ]);
 
+      runInEdgeBackground(runEdgeBackgroundOtpWatchLoop(supabase, supabaseUrl, serviceRoleKey));
+
       return jsonResponse({
         order: newOrder,
         walletUsd: nextBal,
         walletSyp: Math.round(nextBal * cfg.usdToSypRate),
         serverNowMs: Date.now(),
       });
+    }
+
+    if (method === "POST" && path === "/api/internal/sms-otp-watcher") {
+      const providedToken = String(req.headers.get("x-internal-watcher") || "").trim();
+      const expectedToken = await computeInternalWatcherToken(serviceRoleKey);
+      if (!providedToken || !expectedToken || !timingSafeEqualString(providedToken, expectedToken)) {
+        return jsonResponse({ error: "Unauthorized" }, 401);
+      }
+      runInEdgeBackground(runEdgeBackgroundOtpWatchLoop(supabase, supabaseUrl, serviceRoleKey));
+      return jsonResponse({ ok: true, started: true }, 202);
     }
 
     if (method === "GET" && path === "/api/grizzly/sms/poll") {
@@ -3030,7 +3388,6 @@ Deno.serve(async (req: Request) => {
           smsHistory?: EdgeSmsHistoryItem[];
         }
       > = smsMetaMapRaw && typeof smsMetaMapRaw === "object" ? { ...smsMetaMapRaw } : {};
-      let smsMetaDirty = false;
 
       const rows = rowsRes.data || [];
       const list = isStaffCaller
@@ -3040,109 +3397,25 @@ Deno.serve(async (req: Request) => {
             return Boolean(ownerId && String(ownerId) === String(authUser.id));
           });
       const nowMs = Date.now();
-      const hasWaiting = list.some((r: any) => {
-        const expMs = r.expires_at ? new Date(r.expires_at).getTime() : 0;
-        if (expMs <= nowMs) return false;
-        const st = String(r.status);
-        return (
-          ["WAITING_SMS", "READY_SENT", "WAIT_RETRY", "WAIT_RESEND"].includes(st) ||
-          (st === "SMS_RECEIVED" && smsMetaMap[String(r.id)]?.canGetAnotherSms !== false)
-        );
-      });
-      const liveActs = hasWaiting ? await fetchGrizzlyActiveActivations() : [];
+      const hasWaiting = list.some((r: any) => isRowWaitingForOtpEdge(r, smsMetaMap[String(r.id)] || {}, nowMs));
+
+      const forceCancelSync = url.searchParams.get("syncCancel") === "1";
+      const [pollRes, liveActs] = await Promise.all([
+        pollWaitingSmsRowsInParallel(supabase, list, smsOwners, smsMetaMap, {
+          awaitNotificationDispatch: false,
+        }),
+        hasWaiting ? fetchGrizzlyActiveActivations(forceCancelSync) : Promise.resolve([]),
+      ]);
+      let smsMetaDirty = pollRes.smsMetaDirty;
+
+      if (hasWaiting && !activeIsolateOtpWatchRunning) {
+        runInEdgeBackground(runEdgeBackgroundOtpWatchLoop(supabase, supabaseUrl, serviceRoleKey));
+      }
+
       const actById = new Map<string, any>();
       for (const item of liveActs) {
         const idStr = String(item?.activationId || item?.id || "");
         if (idStr) actById.set(idStr, item);
-      }
-
-      for (const r of list) {
-        const sid = String(r.id);
-        const st = String(r.status);
-        const expMs = r.expires_at ? new Date(r.expires_at).getTime() : 0;
-        const savedMeta = smsMetaMap[sid] || {};
-        const shouldPollOrder =
-          expMs > nowMs &&
-          (["WAITING_SMS", "READY_SENT", "WAIT_RETRY", "WAIT_RESEND"].includes(st) ||
-            (st === "SMS_RECEIVED" && savedMeta.canGetAnotherSms !== false));
-        if (!shouldPollOrder) continue;
-
-        try {
-          const statusText = await callGrizzlyApi({ action: "getStatus", id: String(r.activation_id) });
-          if (statusText.startsWith("STATUS_OK:")) {
-            let code = statusText.replace("STATUS_OK:", "").trim();
-            let fullText = `كود التفعيل الخاص بك لخدمة ${r.service_name_ar} هو: ${code}`;
-            try {
-              const v2Raw = await callGrizzlyApi({ action: "getStatusV2", id: String(r.activation_id) });
-              if (v2Raw.startsWith("{")) {
-                const v2Json = JSON.parse(v2Raw);
-                if (v2Json.sms) {
-                  code = v2Json.sms.code || code;
-                  fullText = v2Json.sms.text || fullText;
-                }
-              }
-            } catch {}
-
-            // Seed existing history from KV + any prior DB code BEFORE appending the new code
-            const seeded = appendUniqueSmsHistoryEdge(
-              savedMeta.smsHistory,
-              String(r.sms_code || ""),
-              String(r.full_sms_text || ""),
-              r.created_at ? new Date(r.created_at).getTime() : nowMs
-            );
-            const merged = appendUniqueSmsHistoryEdge(seeded.history, code, fullText, Date.now());
-            const isNewCode = merged.addedNewCode;
-
-            r.status = "SMS_RECEIVED";
-            r.sms_code = code;
-            r.full_sms_text = fullText;
-            smsMetaMap[sid] = {
-              ...savedMeta,
-              smsHistory: merged.history,
-            };
-            smsMetaDirty = true;
-
-            await supabase
-              .from("sms_activations_history")
-              .update({ status: "SMS_RECEIVED", sms_code: code, full_sms_text: fullText })
-              .eq("id", r.id);
-
-            if (isNewCode) {
-              const ownerId = smsOwners[sid] || String(authUser.id);
-              try {
-                await sendEdgeWebPushToUser(supabase, ownerId, {
-                  title: `وصل كود التفعيل (${code}) لخدمة ${r.service_name_ar}`,
-                  body: `الرقم ${r.phone_number} — ${fullText || "جاهز للنسخ الفوري"}`,
-                  tag: `alisim-otp-${r.id}-${code}`,
-                  otpCode: code,
-                  url: "./?open_otp=1",
-                });
-              } catch {}
-            }
-          } else if (statusText.startsWith("STATUS_WAIT_RETRY:")) {
-            const prevCode = statusText.replace("STATUS_WAIT_RETRY:", "").trim();
-            if (prevCode) {
-              const merged = appendUniqueSmsHistoryEdge(
-                savedMeta.smsHistory,
-                prevCode,
-                `كود التفعيل المستلم: ${prevCode}`,
-                Date.now()
-              );
-              smsMetaMap[sid] = {
-                ...savedMeta,
-                smsHistory: merged.history,
-              };
-              smsMetaDirty = true;
-            }
-            if (r.status !== "WAIT_RETRY") {
-              r.status = "WAIT_RETRY";
-              await supabase.from("sms_activations_history").update({ status: "WAIT_RETRY" }).eq("id", r.id);
-            }
-          } else if (statusText === "STATUS_CANCEL") {
-            r.status = "CANCELLED";
-            await supabase.from("sms_activations_history").update({ status: "CANCELLED" }).eq("id", r.id);
-          }
-        } catch {}
       }
 
       const mapped = list.map((s: any) => {
@@ -3495,6 +3768,9 @@ Deno.serve(async (req: Request) => {
         .from("sms_activations_history")
         .update({ status: nextStatus, sms_code: nextSmsCode, full_sms_text: nextFullSmsText })
         .eq("id", r.id);
+      if (nextStatus === "READY_SENT" || nextStatus === "WAIT_RETRY") {
+        runInEdgeBackground(runEdgeBackgroundOtpWatchLoop(supabase, supabaseUrl, serviceRoleKey));
+      }
       const walletUsd = authUser ? Number(authUser.balance_usd || 0) : 0;
       return jsonResponse({
         order: {
