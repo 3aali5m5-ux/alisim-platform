@@ -993,6 +993,7 @@ export default function App() {
             paymentGateways: gatewaysOverride ?? paymentGateways,
             topUpRequests,
             managedUsers,
+            customESimPlans,
             lpaInventory,
             activityLogs,
             activeSmsOrders,
@@ -1029,6 +1030,7 @@ export default function App() {
       paymentGateways,
       topUpRequests,
       managedUsers,
+      customESimPlans,
       lpaInventory,
       activityLogs,
       activeSmsOrders,
@@ -1049,6 +1051,7 @@ export default function App() {
       });
       if (!res.ok) return;
       const data = await res.json();
+      syncServerClockFromTimestamp(data.serverNowMs);
       // Prevent stale unauthenticated bootstrap response from overwriting a newly restored/logged-in session
       if (seq !== bootstrapSeqRef.current) return;
       const effectiveToken = tokenAtStart || authTokenRef.current;
@@ -1387,6 +1390,9 @@ export default function App() {
           playCyberChime('notification');
           const newest = freshUnread[0];
           showToast('success', `${newest.titleAr}: ${newest.bodyAr}`);
+          if (freshUnread.some((n) => n.category === 'order' || n.category === 'wallet')) {
+            void fetchBootstrap();
+          }
           freshUnread.slice(0, 3).forEach((n) => {
             const fp = `${n.category}|${(n.titleAr || '').trim()}|${(n.bodyAr || '').trim()}`;
             recentPushFingerprintsRef.current.set(fp, now);
@@ -1633,6 +1639,7 @@ export default function App() {
         body: JSON.stringify(options),
       });
       const data = await res.json();
+      syncServerClockFromTimestamp(data.serverNowMs);
       if (!res.ok) {
         return {
           success: false,
@@ -1799,6 +1806,12 @@ export default function App() {
               o.id === orderId ? { ...o, cancelAvailableAt: data.cancelAvailableAt } : o
             )
           );
+        } else if (data.code === 'CANT_CANCEL') {
+          setActiveSmsOrders((prev) =>
+            prev.map((o) =>
+              o.id === orderId ? { ...o, cancelLockedByParent: true } : o
+            )
+          );
         }
         showToast('error', data.error || 'تعذر تنفيذ العملية');
         return;
@@ -1808,7 +1821,10 @@ export default function App() {
       );
       updateCurrentUserWallet(data.walletUsd);
 
-      if (action === 'CANCEL_8') {
+      if (data.smsJustArrived) {
+        playCyberChime('otp');
+        showToast('success', 'وصل كود التفعيل للتو! تم تحديث الطلب بالرمز.');
+      } else if (action === 'CANCEL_8') {
         pushNotification(
           'wallet',
           'تم إلغاء الرقم واسترداد الرصيد',
@@ -1894,43 +1910,46 @@ export default function App() {
         showToast('error', data.error || 'تعذر شراء باقة الـ eSIM');
         return null;
       }
-      let esimOrder: ActiveESimOrder = {
+      const esimOrder: ActiveESimOrder = {
         ...data.esimOrder,
         baseCostUsd: plan.baseCostUsd,
       };
-      if (cmsConfig.esimDeliveryMode === 'INVENTORY_FIRST') {
-        const matchIdx = lpaInventory.findIndex(
-          (item) =>
-            !item.isUsed &&
-            (item.iso2.toUpperCase() === plan.iso2.toUpperCase() || item.planId === plan.id)
-        );
-        if (matchIdx >= 0) {
-          const invItem = lpaInventory[matchIdx];
-          esimOrder = {
-            ...esimOrder,
-            smdpAddress: invItem.smdpAddress,
-            activationCode: invItem.activationCode,
-            lpaString: invItem.lpaString,
-            iccid: invItem.iccid,
-          };
-          const updatedPool = [...lpaInventory];
-          updatedPool[matchIdx] = { ...invItem, isUsed: true, assignedOrderId: esimOrder.id };
-          setLpaInventory(updatedPool);
-        }
-      }
+      const isPendingProvisioning =
+        Boolean(data.isPendingProvisioning) || esimOrder.status === 'PENDING_PROVISIONING';
+
       setActiveESimOrders((prev) => [esimOrder, ...prev]);
       updateCurrentUserWallet(data.walletUsd, esimOrder.priceUsd);
-      pushNotification(
-        'order',
-        `تم إصدار شريحة eSIM (${esimOrder.countryNameAr})`,
-        `السعة ${esimOrder.dataLabelAr} — رمز QR وبيانات التثبيت جاهزة الآن.`,
-        'otp'
-      );
-      showToast('success', `تم إصدار شريحة eSIM (${esimOrder.countryNameAr}) بنجاح!`);
+      void fetchESimCatalog(esimCountryFilter, esimValidityFilter);
+      if (isStaff) {
+        void fetchBootstrap();
+      }
+
+      if (isPendingProvisioning) {
+        pushNotification(
+          'order',
+          `تم حجز طلب eSIM (${esimOrder.countryNameAr})`,
+          `باقة ${esimOrder.dataLabelAr} قيد التجهيز والتفعيل من الإدارة، وستصلك بيانات QR فور جهوزيتها.`,
+          'success'
+        );
+        showToast(
+          'success',
+          `تم حجز باقة ${esimOrder.countryNameAr} بنجاح! جاري التفعيل السريع وإرسال بيانات التثبيت.`
+        );
+      } else {
+        pushNotification(
+          'order',
+          `تم إصدار شريحة eSIM (${esimOrder.countryNameAr})`,
+          `السعة ${esimOrder.dataLabelAr} — رمز QR وبيانات التثبيت جاهزة الآن.`,
+          'otp'
+        );
+        showToast('success', `تم إصدار شريحة eSIM (${esimOrder.countryNameAr}) بنجاح!`);
+      }
       appendActivityLog({
-        type: 'ESIM_BUY',
-        titleAr: `إصدار شريحة eSIM (${esimOrder.countryNameAr} - ${esimOrder.dataLabelAr})`,
-        detailsAr: `ICCID: ${esimOrder.iccid}`,
+        type: isPendingProvisioning ? 'ESIM_BUY_PENDING' : 'ESIM_BUY',
+        titleAr: isPendingProvisioning
+          ? `حجز شريحة eSIM قيد التفعيل (${esimOrder.countryNameAr} - ${esimOrder.dataLabelAr})`
+          : `إصدار شريحة eSIM (${esimOrder.countryNameAr} - ${esimOrder.dataLabelAr})`,
+        detailsAr: isPendingProvisioning ? `المعرف: ${esimOrder.id}` : `ICCID: ${esimOrder.iccid}`,
         amountUsd: esimOrder.priceUsd,
       });
       return esimOrder;
@@ -2401,7 +2420,7 @@ export default function App() {
     );
   };
 
-  const handleAdminCancelOrder = (
+  const handleAdminCancelOrder = async (
     orderType: 'SMS' | 'ESIM',
     orderId: string,
     refundCustomer: boolean
@@ -2417,15 +2436,69 @@ export default function App() {
     } else {
       const target = activeESimOrders.find((e) => e.id === orderId);
       if (!target || target.status === 'CANCELLED') return;
+      try {
+        const res = await fetch('/api/admin/esim/orders/cancel', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          },
+          body: JSON.stringify({ orderId, refundCustomer }),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok) {
+          showToast('error', data?.error || 'تعذر إلغاء طلب eSIM');
+          return;
+        }
+        setActiveESimOrders((prev) =>
+          prev.map((e) => (e.id === orderId ? { ...e, status: 'CANCELLED' } : e))
+        );
+        void fetchBootstrap();
+        showToast('success', 'تم إلغاء طلب eSIM وإرجاع رصيد العميل في قاعدة البيانات بنجاح.');
+        logStaffAuditEvent(
+          'ORDER_CANCEL',
+          `إلغاء شريحة eSIM ${target.countryNameAr} (ICCID: ${target.iccid})`,
+          target.priceUsd
+        );
+      } catch {
+        showToast('error', 'حدث خطأ أثناء إلغاء طلب eSIM');
+      }
+    }
+  };
+
+  const handleAdminFulfillESimOrder = async (
+    orderId: string,
+    smdpAddress: string,
+    activationCode: string,
+    iccid?: string
+  ): Promise<boolean> => {
+    try {
+      const res = await fetch('/api/admin/esim/orders/fulfill', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify({ orderId, smdpAddress, activationCode, iccid }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.esimOrder) {
+        showToast('error', data?.error || 'تعذر تسليم وتفعيل شريحة eSIM');
+        return false;
+      }
       setActiveESimOrders((prev) =>
-        prev.map((e) => (e.id === orderId ? { ...e, status: 'CANCELLED' } : e))
+        prev.map((e) => (e.id === orderId ? { ...e, ...data.esimOrder } : e))
       );
-      if (refundCustomer) updateCurrentUserWallet(walletUsd + target.priceUsd);
+      showToast('success', 'تم تفعيل وتسليم بيانات eSIM للعميل بنجاح!');
       logStaffAuditEvent(
-        'ORDER_CANCEL',
-        `إلغاء شريحة eSIM ${target.countryNameAr} (ICCID: ${target.iccid})`,
-        target.priceUsd
+        'ESIM_FULFILL',
+        `تسليم بيانات eSIM للطلب ${orderId}`,
+        data.esimOrder.priceUsd
       );
+      return true;
+    } catch {
+      showToast('error', 'حدث خطأ أثناء الاتصال لتفعيل شريحة eSIM');
+      return false;
     }
   };
 
@@ -3753,6 +3826,7 @@ export default function App() {
                 activeSmsOrders={activeSmsOrders}
                 activeESimOrders={activeESimOrders}
                 onAdminCancelOrder={handleAdminCancelOrder}
+                onAdminFulfillESimOrder={handleAdminFulfillESimOrder}
                 onAdminCompleteSmsOrder={(id) => {
                   const ord = activeSmsOrders.find((o) => o.id === id);
                   handleSmsOrderAction(id, 'COMPLETE_6');

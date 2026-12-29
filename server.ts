@@ -898,10 +898,11 @@ async function loadLiveSnapshotFromSupabase(authUser: AuthRecord | null) {
           const minCancelAt = createdAtMs + 120_000;
           const localMatch = activeSmsOrders.find((o) => o.id === sid);
           const savedMeta = smsMetaObj[sid];
-          const cancelAvailableAt =
-            Number(localMatch?.cancelAvailableAt || 0) ||
-            Number(savedMeta?.cancelAvailableAt || 0) ||
-            minCancelAt;
+          const cancelAvailableAt = Math.max(
+            Number(localMatch?.cancelAvailableAt || 0),
+            Number(savedMeta?.cancelAvailableAt || 0),
+            minCancelAt
+          );
           const resolvedCanGetAnotherSms =
             typeof localMatch?.canGetAnotherSms === 'boolean'
               ? localMatch.canGetAnotherSms
@@ -957,6 +958,7 @@ async function loadLiveSnapshotFromSupabase(authUser: AuthRecord | null) {
                 Math.round((cancelAvailableAt - createdAtMs) / 1000)
             ),
             cancelAvailableAt,
+            cancelLockedByParent: Boolean((savedMeta as any)?.cancelLockedByParent),
             isLiveApi: true,
           };
         });
@@ -1390,7 +1392,8 @@ function parseGrizzlyTimestampMs(val: unknown, refNowMs: number = Date.now()): n
 function resolveGrizzlyCancelWindow(
   rawObj: Record<string, any> | null | undefined,
   createdAtMs: number,
-  existingCancelAvailableAt?: number
+  existingCancelAvailableAt?: number,
+  upstreamDeniedUntil?: number
 ): {
   cancelLockSec: number;
   cancelAvailableAt: number;
@@ -1405,7 +1408,7 @@ function resolveGrizzlyCancelWindow(
       ? parsedActTime
       : safeCreatedAt;
 
-  const GRIZZLY_SYNC_BUFFER_MS = 5_000; // 5s buffer prevents premature unlock before parent server clock
+  const GRIZZLY_SYNC_BUFFER_MS = 3_000;
   const baseMinAllowedAt = activationTimeMs + MIN_SMS_CANCEL_LOCK_SEC * 1000 + GRIZZLY_SYNC_BUFFER_MS;
   let candidateAt =
     typeof existingCancelAvailableAt === 'number' && existingCancelAvailableAt > 0
@@ -1424,6 +1427,11 @@ function resolveGrizzlyCancelWindow(
     candidateAt = Math.max(candidateAt, activationTimeMs + secClamped * 1000 + 2_000);
   }
 
+  const deniedFloor = typeof upstreamDeniedUntil === 'number' && upstreamDeniedUntil > 0 ? upstreamDeniedUntil : 0;
+  if (deniedFloor > candidateAt) {
+    candidateAt = deniedFloor;
+  }
+
   const hasFlag = obj.canBeCancelled !== undefined || obj.canCancel !== undefined;
   const rawFlag = obj.canBeCancelled ?? obj.canCancel;
   const upstreamSaysBlocked =
@@ -1440,12 +1448,19 @@ function resolveGrizzlyCancelWindow(
       String(rawFlag) === '1');
 
   if (upstreamSaysBlocked) {
-    // Still locked upstream — ensure timer does not drop to 0 prematurely
+    // Advance cleanly along Grizzly's real provider tiers (2m -> 3m -> 5m) rather than trapping in +15s micro-loops
     if (candidateAt <= nowMs) {
-      candidateAt = nowMs + 15_000;
+      const elapsedSec = Math.max(0, (nowMs - activationTimeMs) / 1000);
+      if (elapsedSec < 178) {
+        candidateAt = Math.max(nowMs + 15_000, activationTimeMs + 182_000);
+      } else if (elapsedSec < 298) {
+        candidateAt = Math.max(nowMs + 15_000, activationTimeMs + 302_000);
+      } else {
+        candidateAt = nowMs + 30_000;
+      }
     }
-  } else if (upstreamSaysAllowed) {
-    // Upstream confirms cancellation is available right now!
+  } else if (upstreamSaysAllowed && nowMs >= deniedFloor) {
+    // Upstream confirms cancellation is available right now (only if no active EARLY_CANCEL_DENIED floor)
     candidateAt = Math.min(candidateAt, nowMs);
   }
 
@@ -1457,6 +1472,77 @@ function resolveGrizzlyCancelWindow(
     cancelLockSec,
     cancelAvailableAt: candidateAt,
     canBeCancelled: nowMs >= candidateAt && !upstreamSaysBlocked,
+  };
+}
+
+function parseEarlyCancelDenial(
+  cancelResp: string,
+  createdAtMs: number,
+  actItem: Record<string, any> | null | undefined,
+  nowMs: number = Date.now()
+): { lockedUntil: number; remainingSec: number } {
+  const safeCreatedAt = Number.isFinite(createdAtMs) && createdAtMs > 0 ? createdAtMs : nowMs;
+  const parsedActTime = actItem ? parseGrizzlyTimestampMs(actItem.activationTime, safeCreatedAt) : null;
+  const activationTimeMs =
+    parsedActTime && Math.abs(parsedActTime - safeCreatedAt) <= 10 * 60 * 1000
+      ? parsedActTime
+      : safeCreatedAt;
+
+  // 1. Check explicit cancelTime/cancelAfter on getActiveActivations if available
+  if (actItem) {
+    const win = resolveGrizzlyCancelWindow(actItem, activationTimeMs);
+    if (win.cancelAvailableAt > nowMs + 2_000) {
+      return {
+        lockedUntil: win.cancelAvailableAt,
+        remainingSec: Math.max(1, Math.ceil((win.cancelAvailableAt - nowMs) / 1000)),
+      };
+    }
+  }
+
+  // 2. Parse suffix after ':' carefully (distinguish Unix timestamps/dates from seconds!)
+  const colonIdx = cancelResp.indexOf(':');
+  const suffix = colonIdx >= 0 ? cancelResp.slice(colonIdx + 1).trim() : '';
+  if (suffix) {
+    if (/^\d+$/.test(suffix)) {
+      const n = Number(suffix);
+      if (n >= 1_000_000_000) {
+        const tsMs = n > 1e12 ? n : n * 1000;
+        if (tsMs > nowMs && tsMs - nowMs <= 20 * 60_000) {
+          const lockedUntil = tsMs + 2_000;
+          return {
+            lockedUntil,
+            remainingSec: Math.max(1, Math.ceil((lockedUntil - nowMs) / 1000)),
+          };
+        }
+      } else if (n > 0 && n <= 1200) {
+        const lockedUntil = nowMs + (n + 2) * 1000;
+        return { lockedUntil, remainingSec: n + 2 };
+      }
+    } else {
+      const parsedDateMs = parseGrizzlyTimestampMs(suffix, nowMs);
+      if (parsedDateMs && parsedDateMs > nowMs && parsedDateMs - nowMs <= 20 * 60_000) {
+        const lockedUntil = parsedDateMs + 2_000;
+        return {
+          lockedUntil,
+          remainingSec: Math.max(1, Math.ceil((lockedUntil - nowMs) / 1000)),
+        };
+      }
+    }
+  }
+
+  // 3. Bare EARLY_CANCEL_DENIED: align with GrizzlySMS real 3m (180s) -> 5m (300s) lock tiers
+  const elapsedSec = Math.max(0, (nowMs - activationTimeMs) / 1000);
+  let lockedUntil: number;
+  if (elapsedSec < 178) {
+    lockedUntil = Math.max(nowMs + 15_000, activationTimeMs + 182_000);
+  } else if (elapsedSec < 298) {
+    lockedUntil = Math.max(nowMs + 15_000, activationTimeMs + 302_000);
+  } else {
+    lockedUntil = nowMs + 60_000;
+  }
+  return {
+    lockedUntil,
+    remainingSec: Math.max(1, Math.ceil((lockedUntil - nowMs) / 1000)),
   };
 }
 
@@ -2039,6 +2125,7 @@ app.get('/api/bootstrap', async (req, res) => {
     activeSmsOrders: dbSnap.smsOrdersFromDb,
     activeESimOrders: dbSnap.esimOrdersFromDb,
     paymentHistory: dbSnap.paymentHistoryFromDb,
+    serverNowMs: Date.now(),
   });
 });
 
@@ -2790,10 +2877,12 @@ app.get('/api/grizzly/sms/poll', requireAuth, async (req, res) => {
         String(liveActItem.canGetAnotherSms).toLowerCase() === 'true';
     }
     const prevCancelAt = Number(order.cancelAvailableAt || 0);
+    const savedDeniedUntil = Number((savedMeta as any)?.upstreamDeniedUntil || 0);
     const cancelWin = resolveGrizzlyCancelWindow(
       liveActItem,
       Number(order.createdAt || Date.now()),
-      prevCancelAt
+      prevCancelAt,
+      savedDeniedUntil
     );
     order.cancelLockSec = cancelWin.cancelLockSec;
     order.cancelAvailableAt = cancelWin.cancelAvailableAt;
@@ -3002,7 +3091,12 @@ app.post('/api/grizzly/sms/sync-active', requireAuth, async (req, res) => {
             const ownerId = smsOwners[String(o.id)] || o.userId || '';
             return Boolean(ownerId && String(ownerId) === caller.id);
           });
-      return res.json({ activeSmsOrders: visibleOrders, importedCount, rawResponse: isStaffCaller ? parsed : undefined });
+      return res.json({
+        activeSmsOrders: visibleOrders,
+        importedCount,
+        serverNowMs: Date.now(),
+        rawResponse: isStaffCaller ? parsed : undefined,
+      });
     }
     const smsOwners = await getKvValue<Record<string, string>>('sms_order_owners', {});
     const visibleOrders = isStaffCaller
@@ -3011,7 +3105,7 @@ app.post('/api/grizzly/sms/sync-active', requireAuth, async (req, res) => {
           const ownerId = smsOwners[String(o.id)] || o.userId || '';
           return Boolean(ownerId && String(ownerId) === caller.id);
         });
-    return res.json({ activeSmsOrders: visibleOrders, importedCount: 0 });
+    return res.json({ activeSmsOrders: visibleOrders, importedCount: 0, serverNowMs: Date.now() });
   } catch (e: any) {
     return res.status(500).json({ error: e?.message || 'تعذر جلب التفعيلات النشطة' });
   }
@@ -3048,7 +3142,7 @@ app.post('/api/grizzly/sms/set-status', requireAuth, async (req, res) => {
         createdAt: createdAtMs,
         expiresAt: s.expires_at ? new Date(s.expires_at).getTime() : Date.now(),
         cancelLockSec: MIN_SMS_CANCEL_LOCK_SEC,
-        cancelAvailableAt: createdAtMs + MIN_SMS_CANCEL_LOCK_SEC * 1000,
+        cancelAvailableAt: createdAtMs + MIN_SMS_CANCEL_LOCK_SEC * 1000 + 3_000,
         isLiveApi: true,
       };
       activeSmsOrders.unshift(order);
@@ -3127,78 +3221,143 @@ app.post('/api/grizzly/sms/set-status', requireAuth, async (req, res) => {
       });
     }
 
-    // Strict minimum 2-minute (120s) + 5s sync buffer + upstream Grizzly cancel eligibility sync
     const smsMetaCancel = await getKvValue<Record<string, any>>('sms_order_meta', {});
     const orderCreatedMs = Number(order.createdAt || Date.now());
-    let minCancelAt = Math.max(
-      orderCreatedMs + MIN_SMS_CANCEL_LOCK_SEC * 1000 + 5_000,
-      Number(order.cancelAvailableAt || 0),
-      Number(smsMetaCancel[order.id]?.cancelAvailableAt || 0)
-    );
+    const nowMs = Date.now();
+    const minBaselineAt = orderCreatedMs + MIN_SMS_CANCEL_LOCK_SEC * 1000 + 3_000;
+    const explicitDeniedUntil = Number(smsMetaCancel[order.id]?.upstreamDeniedUntil || 0);
+    const hardMinCancelAt = Math.max(minBaselineAt, explicitDeniedUntil);
 
-    if (order.isLiveApi && serverConfig.grizzlyApiKey.trim() && Date.now() >= minCancelAt) {
-      const liveActs = await fetchGrizzlyActiveActivations(true);
-      const actItem = liveActs.find((x: any) => String(x?.activationId || x?.id || '') === String(order.activationId));
-      if (actItem) {
-        const win = resolveGrizzlyCancelWindow(actItem, orderCreatedMs, minCancelAt);
-        order.cancelLockSec = win.cancelLockSec;
-        order.cancelAvailableAt = win.cancelAvailableAt;
-        minCancelAt = win.cancelAvailableAt;
-      }
-    }
-
-    if (Date.now() < minCancelAt) {
-      order.cancelAvailableAt = minCancelAt;
-      smsMetaCancel[order.id] = {
-        ...(smsMetaCancel[order.id] || {}),
-        cancelAvailableAt: minCancelAt,
-        cancelLockSec: Math.max(MIN_SMS_CANCEL_LOCK_SEC, Math.round((minCancelAt - orderCreatedMs) / 1000)),
-      };
-      await setKvValue('sms_order_meta', smsMetaCancel);
-      const remainingSec = Math.max(1, Math.ceil((minCancelAt - Date.now()) / 1000));
+    if (nowMs < hardMinCancelAt) {
+      order.cancelAvailableAt = hardMinCancelAt;
+      const remainingSec = Math.max(1, Math.ceil((hardMinCancelAt - nowMs) / 1000));
       return res.status(400).json({
         code: 'EARLY_CANCEL_DENIED',
-        cancelAvailableAt: minCancelAt,
+        cancelAvailableAt: hardMinCancelAt,
         remainingSec,
-        serverNowMs: Date.now(),
+        serverNowMs: nowMs,
         error: `لا يمكن إلغاء الرقم واسترداد الرصيد قبل انتهاء مدة التقييد المطابقة للوحة الأم (${remainingSec} ثانية متبقية).`,
       });
     }
 
     if (order.isLiveApi && serverConfig.grizzlyApiKey.trim()) {
+      let cancelResp = '';
       try {
-        const cancelResp = await callGrizzlyApi({
-          action: 'setStatus',
-          status: '8',
-          id: order.activationId,
+        // Send cancel request directly to GrizzlySMS parent API once initial lock elapsed
+        cancelResp = (
+          await callGrizzlyApi({
+            action: 'setStatus',
+            status: '8',
+            id: order.activationId,
+          })
+        ).trim();
+      } catch {
+        return res.status(502).json({
+          code: 'UPSTREAM_UNREACHABLE',
+          serverNowMs: Date.now(),
+          error: 'تعذر الاتصال بخادم غرزلي لتنفيذ الإلغاء حالياً، يرجى المحاولة بعد لحظات.',
         });
-        // Respect dynamic upstream cancel restriction (EARLY_CANCEL_DENIED / CANT_CANCEL / WAIT_CANCEL)
-        if (
-          cancelResp.includes('EARLY_CANCEL_DENIED') ||
-          cancelResp.includes('CANT_CANCEL') ||
-          cancelResp.includes('WAIT_CANCEL')
-        ) {
-          const matchSec = cancelResp.match(/(\d+)/);
-          const extraSec = matchSec ? Math.min(300, Math.max(15, Number(matchSec[1]) + 3)) : 35;
-          order.cancelAvailableAt = Date.now() + extraSec * 1000;
+      }
+
+      if (
+        cancelResp.includes('EARLY_CANCEL_DENIED') ||
+        cancelResp.includes('WAIT_CANCEL')
+      ) {
+        const liveActs = await fetchGrizzlyActiveActivations(true).catch(() => []);
+        const actItem = liveActs.find(
+          (x: any) => String(x?.activationId || x?.id || '') === String(order!.activationId)
+        );
+        const denial = parseEarlyCancelDenial(cancelResp, orderCreatedMs, actItem, Date.now());
+        order.cancelAvailableAt = denial.lockedUntil;
+        order.cancelLockSec = Math.max(
+          MIN_SMS_CANCEL_LOCK_SEC,
+          Math.round((denial.lockedUntil - orderCreatedMs) / 1000)
+        );
+        smsMetaCancel[order.id] = {
+          ...(smsMetaCancel[order.id] || {}),
+          cancelAvailableAt: denial.lockedUntil,
+          upstreamDeniedUntil: denial.lockedUntil,
+          cancelLockSec: order.cancelLockSec,
+        };
+        await setKvValue('sms_order_meta', smsMetaCancel);
+        return res.status(400).json({
+          code: 'EARLY_CANCEL_DENIED',
+          cancelAvailableAt: denial.lockedUntil,
+          remainingSec: denial.remainingSec,
+          serverNowMs: Date.now(),
+          error: `اللوحة الأم (غرزلي) تتطلب انتظار ${denial.remainingSec} ثانية إضافية قبل إتاحة إلغاء هذا الرقم. تم ضبط العداد ليطابقها.`,
+        });
+      }
+
+      if (
+        cancelResp.includes('CANT_CANCEL') ||
+        cancelResp.includes('NO_ACTIVATION') ||
+        cancelResp.includes('BAD_STATUS') ||
+        cancelResp.includes('ALREADY_CANCEL')
+      ) {
+        let liveStatus = '';
+        try {
+          liveStatus = (await callGrizzlyApi({ action: 'getStatus', id: order.activationId })).trim();
+        } catch {}
+
+        if (liveStatus.startsWith('STATUS_OK:')) {
+          let code = liveStatus.replace('STATUS_OK:', '').trim();
+          let fullText = `كود التفعيل الخاص بك لخدمة ${order.serviceNameAr} هو: ${code}`;
+          order.status = 'SMS_RECEIVED';
+          order.smsCode = code;
+          order.fullSmsText = fullText;
+          appendUniqueSmsCode(order, code, fullText);
+          await supabaseSyncSmsOrder(order);
+          const callerBalNow = actor ? Number(actor.balanceUsd || 0) : userWalletUsd;
+          return res.json({
+            order,
+            smsJustArrived: true,
+            walletUsd: callerBalNow,
+            walletSyp: Math.round(callerBalNow * serverConfig.usdToSypRate),
+            serverNowMs: Date.now(),
+          });
+        }
+
+        const isAlreadyClosedOrCancelled =
+          liveStatus === 'STATUS_CANCEL' ||
+          cancelResp.includes('NO_ACTIVATION') ||
+          cancelResp.includes('ALREADY_CANCEL');
+
+        if (!isAlreadyClosedOrCancelled && cancelResp.includes('CANT_CANCEL')) {
+          const elapsedSec = Math.max(0, (Date.now() - orderCreatedMs) / 1000);
+          if (elapsedSec < 178) {
+            const denial = parseEarlyCancelDenial('EARLY_CANCEL_DENIED', orderCreatedMs, null, Date.now());
+            order.cancelAvailableAt = denial.lockedUntil;
+            smsMetaCancel[order.id] = {
+              ...(smsMetaCancel[order.id] || {}),
+              cancelAvailableAt: denial.lockedUntil,
+              upstreamDeniedUntil: denial.lockedUntil,
+              cancelLockSec: Math.round((denial.lockedUntil - orderCreatedMs) / 1000),
+            };
+            await setKvValue('sms_order_meta', smsMetaCancel);
+            return res.status(400).json({
+              code: 'EARLY_CANCEL_DENIED',
+              cancelAvailableAt: denial.lockedUntil,
+              remainingSec: denial.remainingSec,
+              serverNowMs: Date.now(),
+              error: `اللوحة الأم (غرزلي) تتطلب انتظار ${denial.remainingSec} ثانية إضافية قبل إتاحة إلغاء هذا الرقم.`,
+            });
+          }
+          order.cancelLockedByParent = true;
           smsMetaCancel[order.id] = {
             ...(smsMetaCancel[order.id] || {}),
-            cancelAvailableAt: order.cancelAvailableAt,
-            cancelLockSec: Math.max(
-              MIN_SMS_CANCEL_LOCK_SEC,
-              Math.round((order.cancelAvailableAt - orderCreatedMs) / 1000)
-            ),
+            cancelLockedByParent: true,
           };
           await setKvValue('sms_order_meta', smsMetaCancel);
           return res.status(400).json({
-            code: 'EARLY_CANCEL_DENIED',
-            cancelAvailableAt: order.cancelAvailableAt,
-            remainingSec: extraSec,
+            code: 'CANT_CANCEL',
             serverNowMs: Date.now(),
-            error: `اللوحة الأم تتطلب انتظار ${extraSec} ثانية إضافية قبل إتاحة إلغاء هذا الرقم. تم تحديث العداد تلقائياً ليطابقها.`,
+            error:
+              'اللوحة الأم (غرزلي) لا تتيح إلغاء هذا الرقم من المزود حالياً. في حال عدم وصول كود التفعيل، سيُسترد الرصيد تلقائياً عند انتهاء مدة الجلسة.',
           });
         }
-      } catch {}
+        // Otherwise STATUS_CANCEL / NO_ACTIVATION / ALREADY_CANCEL -> proceed to cancel & refund cleanly
+      }
     }
 
     order.status = 'CANCELLED';
@@ -3250,12 +3409,67 @@ app.post('/api/grizzly/sms/set-status', requireAuth, async (req, res) => {
     order,
     walletUsd: finalWallet,
     walletSyp: Math.round(finalWallet * serverConfig.usdToSypRate),
+    serverNowMs: Date.now(),
   });
 });
 
 // ============================================================================
 // 5. LIVE GRIZZLYSMS eSIM DATA CATALOG PROXY (https://grizzlysms.com/api/esim/plans)
 // ============================================================================
+
+function matchLpaRowsForPlan(unusedRows: any[], plan: any): any[] {
+  const planId = String(plan?.id || '').trim();
+  const planIso2 = String(plan?.iso2 || '').trim().toUpperCase();
+  const planDataNorm = String(plan?.dataLabelAr || '')
+    .toLowerCase()
+    .replace(/\s+/g, '')
+    .replace(/جيجابايت|غيغابايت/g, 'gb')
+    .replace(/ميجابايت|ميغابايت/g, 'mb');
+  const coveredSet = new Set<string>(
+    Array.isArray(plan?.coveredCountries)
+      ? plan.coveredCountries
+          .map((c: any) => String(c?.iso2 || '').trim().toUpperCase())
+          .filter(Boolean)
+      : []
+  );
+
+  const tier1: any[] = [];
+  const tier2: any[] = [];
+  const tier3: any[] = [];
+  const tier4: any[] = [];
+  const tier5: any[] = [];
+
+  for (const row of unusedRows) {
+    if (!row || row.is_used) continue;
+    const rPlanId = String(row.plan_id || '').trim();
+    const rIso2 = String(row.iso2 || '').trim().toUpperCase();
+    const rDataNorm = String(row.data_label_ar || '')
+      .toLowerCase()
+      .replace(/\s+/g, '')
+      .replace(/جيجابايت|غيغابايت/g, 'gb')
+      .replace(/ميجابايت|ميغابايت/g, 'mb');
+
+    if (rPlanId && rPlanId === planId) {
+      tier1.push(row);
+    } else if (
+      planIso2 &&
+      planIso2 !== 'GL' &&
+      rIso2 === planIso2 &&
+      ((planDataNorm && rDataNorm && (rDataNorm.includes(planDataNorm) || planDataNorm.includes(rDataNorm))) ||
+        rPlanId.toUpperCase() === 'ANY')
+    ) {
+      tier2.push(row);
+    } else if (planIso2 && planIso2 !== 'GL' && rIso2 === planIso2) {
+      tier3.push(row);
+    } else if (coveredSet.size > 0 && coveredSet.has(rIso2)) {
+      tier4.push(row);
+    } else if (rIso2 === 'ANY' || rPlanId.toUpperCase() === 'ANY') {
+      tier5.push(row);
+    }
+  }
+
+  return [...tier1, ...tier2, ...tier3, ...tier4, ...tier5];
+}
 
 app.get('/api/grizzly/esim/catalog', async (req, res) => {
   const countryIso = String(req.query.country || '').trim().toUpperCase();
@@ -3278,6 +3492,10 @@ app.get('/api/grizzly/esim/catalog', async (req, res) => {
   }
 
   const markupFactor = (1 + serverConfig.esimMarkupPercent / 100) * (1 - resellerDiscountPct / 100);
+  const unusedLpas = await supabaseSelect<any>(
+    'esim_lpa_inventory',
+    '?is_used=eq.false&select=id,plan_id,iso2,data_label_ar,is_used&limit=300'
+  ).catch(() => []);
 
   try {
     const url = new URL('https://grizzlysms.com/api/esim/plans');
@@ -3331,9 +3549,22 @@ app.get('/api/grizzly/esim/catalog', async (req, res) => {
         const countriesCount = Number(item.countries_count || countriesArr.length || 1);
         const regionType =
           countriesCount > 25 ? 'global' : countriesCount > 1 ? 'regional' : 'local';
+        const coveredCountries = countriesArr.slice(0, 12).map((c: any) => ({
+          iso2: String(c.iso2 || '').toLowerCase(),
+          nameAr: c.name_intl?.ar || c.name,
+          nameEn: c.name_intl?.en || c.name,
+          iconUrl: c.icon,
+        }));
+        const planId = `grz-esim-${item.id}`;
+        const realStockCount = matchLpaRowsForPlan(unusedLpas, {
+          id: planId,
+          iso2,
+          dataLabelAr,
+          coveredCountries,
+        }).length;
 
         return {
-          id: `grz-esim-${item.id}`,
+          id: planId,
           rawPlanId: Number(item.id),
           nameEn: String(item.name || ''),
           countryId: String(primaryCountry?.external_id || primaryCountry?.id || '0'),
@@ -3346,12 +3577,7 @@ app.get('/api/grizzly/esim/catalog', async (req, res) => {
           iconUrl,
           region: regionType,
           countriesCount,
-          coveredCountries: countriesArr.slice(0, 12).map((c: any) => ({
-            iso2: String(c.iso2 || '').toLowerCase(),
-            nameAr: c.name_intl?.ar || c.name,
-            nameEn: c.name_intl?.en || c.name,
-            iconUrl: c.icon,
-          })),
+          coveredCountries,
           dataAmountGb: isUnlim ? 'unlimited' : Number(gbNum.toFixed(2)),
           dataLabelAr,
           validityDays: Number(item.duration_days || 7),
@@ -3361,7 +3587,7 @@ app.get('/api/grizzly/esim/catalog', async (req, res) => {
           baseCostUsd,
           finalPriceUsd,
           finalPriceSyp,
-          stockCount: 999,
+          stockCount: realStockCount,
           isLiveGrizzlyCatalog: true,
         };
       });
@@ -3377,27 +3603,38 @@ app.get('/api/grizzly/esim/catalog', async (req, res) => {
     }
   } catch {}
 
-  // Production Mode: never return hardcoded fallback plans — only real Supabase custom catalog (or empty list)
+  // Real Supabase custom catalog fallback (zero hardcoded fake plans)
   const customRows = await supabaseSelect<any>('esim_custom_catalog', '?is_available=eq.true&order=updated_at.desc');
   const customPlans = customRows.map((r: any) => {
     const baseCostUsd = Number(r.base_cost_usd || 0);
     const finalPriceUsd = Number((baseCostUsd * markupFactor).toFixed(2));
     const finalPriceSyp = Math.ceil((finalPriceUsd * serverConfig.usdToSypRate) / 500) * 500;
     const payload = (r.payload && typeof r.payload === 'object' ? r.payload : {}) as Record<string, any>;
+    const planId = String(r.id);
+    const iso2 = String(r.iso2 || 'un').toLowerCase();
+    const dataLabelAr = String(r.data_label_ar || '');
+    const realStockCount = matchLpaRowsForPlan(unusedLpas, {
+      id: planId,
+      iso2,
+      dataLabelAr,
+      coveredCountries: payload.coveredCountries,
+    }).length;
     return {
       ...payload,
-      id: String(r.id),
+      id: planId,
       countryNameAr: String(r.country_name_ar || ''),
       countryNameEn: String(payload.countryNameEn || r.country_name_ar || ''),
-      iso2: String(r.iso2 || 'un').toLowerCase(),
+      iso2,
       region: (r.region || 'local') as 'local' | 'regional' | 'global',
-      dataLabelAr: String(r.data_label_ar || ''),
+      dataLabelAr,
       dataAmountGb: payload.dataAmountGb ?? 1,
       validityDays: Number(r.validity_days || 30),
       networkType: String(r.network_type || '5G'),
       baseCostUsd,
       finalPriceUsd,
       finalPriceSyp,
+      stockCount: realStockCount,
+      isCustomAdminPlan: true,
       isLiveGrizzlyCatalog: false,
     };
   });
@@ -3450,28 +3687,39 @@ app.post('/api/grizzly/esim/buy', async (req, res) => {
     });
   }
 
-  // Production Mode: allocate ONLY a real unused LPA profile from Supabase esim_lpa_inventory (never fabricate fake ICCIDs!)
-  const availableLpas = await supabaseSelect<any>(
-    'esim_lpa_inventory',
-    `?plan_id=eq.${encodeURIComponent(String(plan.id))}&is_used=eq.false&order=added_at.asc&limit=1`
-  );
-  const lpaItem = availableLpas[0];
-  if (!lpaItem) {
-    return res.status(400).json({
-      code: 'ESIM_OUT_OF_STOCK',
-      error:
-        'لا تتوفر شريحة eSIM جاهزة لهذه الباقة حالياً. يرجى اختيار باقة أخرى أو التواصل مع الدعم.',
-    });
-  }
-
   const orderId = `ESIM-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`;
-  const markedUsed = await supabasePatch(
+
+  // 1. Try allocating a matching unused LPA profile from Supabase esim_lpa_inventory (atomic claim)
+  const unusedLpas = await supabaseSelect<any>(
     'esim_lpa_inventory',
-    `id=eq.${encodeURIComponent(String(lpaItem.id))}&is_used=eq.false`,
-    { is_used: true, assigned_order_id: orderId }
-  );
-  if (!markedUsed) {
-    return res.status(409).json({ error: 'تعذر حجز شريحة الـ eSIM من المخزون، يرجى المحاولة مجدداً.' });
+    '?is_used=eq.false&order=added_at.asc&limit=200'
+  ).catch(() => []);
+  const candidateLpas = matchLpaRowsForPlan(unusedLpas, plan);
+
+  let claimedLpa: any = null;
+  const supaCfg = getSupabaseServerConfig();
+  for (const cand of candidateLpas) {
+    if (!supaCfg) break;
+    try {
+      const claimResp = await fetch(
+        `${supaCfg.url}/rest/v1/esim_lpa_inventory?id=eq.${encodeURIComponent(String(cand.id))}&is_used=eq.false`,
+        {
+          method: 'PATCH',
+          headers: buildSupabaseHeaders(supaCfg.key, { Prefer: 'return=representation' }),
+          body: JSON.stringify({ is_used: true, assigned_order_id: orderId }),
+          signal: AbortSignal.timeout(6000),
+        }
+      );
+      if (claimResp.ok) {
+        const rows = await claimResp.json().catch(() => []);
+        if (Array.isArray(rows) && rows.length > 0) {
+          claimedLpa = rows[0];
+          break;
+        }
+      }
+    } catch {
+      // try next candidate
+    }
   }
 
   buyer.balanceUsd = Number((buyer.balanceUsd - finalPriceUsd).toFixed(2));
@@ -3482,21 +3730,22 @@ app.post('/api/grizzly/esim/buy', async (req, res) => {
       ? 102400
       : Math.max(100, Math.round(Number(plan.dataAmountGb || 1) * 1024));
 
+  const isInstantLpa = Boolean(claimedLpa);
   const newESim = {
     id: orderId,
-    iccid: String(lpaItem.iccid),
+    iccid: isInstantLpa ? String(claimedLpa.iccid || 'VERIFIED-ESIM') : 'قيد التجهيز',
     planId: String(plan.id),
-    countryNameAr: String(lpaItem.country_name_ar || plan.countryNameAr),
-    iso2: String(lpaItem.iso2 || plan.iso2 || 'un').toLowerCase(),
-    dataLabelAr: String(lpaItem.data_label_ar || plan.dataLabelAr),
+    countryNameAr: String(claimedLpa?.country_name_ar || plan.countryNameAr || plan.countryNameEn || 'Global'),
+    iso2: String(claimedLpa?.iso2 || plan.iso2 || 'gl').toLowerCase(),
+    dataLabelAr: String(claimedLpa?.data_label_ar || plan.dataLabelAr || ''),
     totalDataMb,
     usedDataMb: 0,
     validityDays: Number(plan.validityDays || 7),
     networkType: String(plan.networkType || '5G / LTE'),
-    smdpAddress: String(lpaItem.smdp_address),
-    activationCode: String(lpaItem.activation_code),
-    lpaString: String(lpaItem.lpa_string),
-    status: 'READY_TO_INSTALL',
+    smdpAddress: isInstantLpa ? String(claimedLpa.smdp_address || '') : '',
+    activationCode: isInstantLpa ? String(claimedLpa.activation_code || '') : '',
+    lpaString: isInstantLpa ? String(claimedLpa.lpa_string || '') : '',
+    status: isInstantLpa ? 'READY_TO_INSTALL' : 'PENDING_PROVISIONING',
     baseCostUsd: Number(plan.baseCostUsd || 0),
     priceUsd: finalPriceUsd,
     priceSyp: finalPriceSyp,
@@ -3504,6 +3753,7 @@ app.post('/api/grizzly/esim/buy', async (req, res) => {
     expiresAt: Date.now() + Number(plan.validityDays || 7) * 86400 * 1000,
   };
 
+  esimLiveCache.clear();
   (newESim as any).userId = buyer.id;
   activeESimOrders.unshift(newESim);
   persistOrdersAndPayments();
@@ -3513,17 +3763,45 @@ app.post('/api/grizzly/esim/buy', async (req, res) => {
     setKvValue('esim_order_owners', esimOwners),
     supabaseSyncESimOrder(newESim),
     supabaseSyncWallet(buyer.id, buyer.nameAr, buyer.email, buyer.balanceUsd, buyer.role),
+    supabasePatch('auth_users', `id=eq.${encodeURIComponent(buyer.id)}`, { balance_usd: buyer.balanceUsd }),
     supabaseInsertActivityLog(
-      'ESIM_BUY',
-      `شراء شريحة eSIM (${newESim.countryNameAr})`,
-      `باقة ${newESim.dataLabelAr} — ICCID: ${newESim.iccid}`,
+      isInstantLpa ? 'ESIM_BUY' : 'ESIM_BUY_PENDING',
+      isInstantLpa
+        ? `شراء شريحة eSIM (${newESim.countryNameAr})`
+        : `طلب eSIM قيد التفعيل الإداري (${newESim.countryNameAr})`,
+      `باقة ${newESim.dataLabelAr} — المعرف: ${newESim.id}`,
       finalPriceUsd,
       Math.max(0, Number((finalPriceUsd - Number(plan.baseCostUsd || 0)).toFixed(2)))
     ),
   ]);
 
+  if (!isInstantLpa) {
+    await pushAccountNotificationToDb(
+      buyer.id,
+      'order',
+      `تم استلام طلب eSIM (${newESim.countryNameAr})`,
+      `باقة ${newESim.dataLabelAr} قيد التجهيز الآن، وستصلك بيانات التثبيت ورمز QR فور تفعيلها.`,
+      { tag: `esim-pending-${newESim.id}` }
+    );
+    const staffIds = Array.from(authUsers.values())
+      .filter((u) => u.role === 'ADMIN' || u.role === 'MODERATOR')
+      .map((u) => u.id);
+    await Promise.all(
+      staffIds.map((sid) =>
+        pushAccountNotificationToDb(
+          sid,
+          'order',
+          `طلب eSIM جديد يحتاج تسليم (${newESim.countryNameAr})`,
+          `العميل ${buyer.nameAr} طلب باقة ${newESim.dataLabelAr} بقيمة $${finalPriceUsd.toFixed(2)}. يرجى إدخال SM-DP+ و Activation Code من قسم الطلبات.`,
+          { tag: `admin-esim-pending-${newESim.id}` }
+        )
+      )
+    );
+  }
+
   res.json({
     esimOrder: newESim,
+    isPendingProvisioning: !isInstantLpa,
     walletUsd: buyer.balanceUsd,
     walletSyp: Math.round(buyer.balanceUsd * serverConfig.usdToSypRate),
   });
@@ -10680,6 +10958,52 @@ app.post('/api/supabase/sync', requireAdmin, async (req, res) => {
       if (rSms.ok) syncedTables++;
     }
 
+    // 7. esim_custom_catalog
+    if (Array.isArray(body.customESimPlans) && body.customESimPlans.length > 0) {
+      const catalogPayload = body.customESimPlans.map((p: any) => ({
+        id: String(p.id),
+        country_name_ar: String(p.countryNameAr || ''),
+        iso2: String(p.iso2 || 'GL').toUpperCase(),
+        region: String(p.region || 'local'),
+        data_label_ar: String(p.dataLabelAr || ''),
+        validity_days: Number(p.validityDays || 30),
+        network_type: String(p.networkType || '5G'),
+        base_cost_usd: Number(p.baseCostUsd || 0),
+        is_available: p.isAvailable !== false,
+        payload: p,
+        updated_at: new Date().toISOString(),
+      }));
+      const rCat = await fetch(`${cfg.url}/rest/v1/esim_custom_catalog`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(catalogPayload),
+      });
+      if (rCat.ok) syncedTables++;
+    }
+
+    // 8. esim_lpa_inventory
+    if (Array.isArray(body.lpaInventory) && body.lpaInventory.length > 0) {
+      const lpaPayload = body.lpaInventory.map((l: any) => ({
+        id: String(l.id),
+        plan_id: String(l.planId || 'ANY'),
+        country_name_ar: String(l.countryNameAr || ''),
+        iso2: String(l.iso2 || 'ANY').toUpperCase(),
+        data_label_ar: String(l.dataLabelAr || ''),
+        smdp_address: String(l.smdpAddress || ''),
+        activation_code: String(l.activationCode || ''),
+        lpa_string: String(l.lpaString || `LPA:1$${String(l.smdpAddress || '')}$${String(l.activationCode || '')}`),
+        iccid: String(l.iccid || 'N/A'),
+        is_used: Boolean(l.isUsed),
+        assigned_order_id: l.assignedOrderId || null,
+      }));
+      const rLpa = await fetch(`${cfg.url}/rest/v1/esim_lpa_inventory`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(lpaPayload),
+      });
+      if (rLpa.ok) syncedTables++;
+    }
+
     supabaseHealthState.lastSyncedAt = Date.now();
     res.json({
       ok: true,
@@ -10694,6 +11018,303 @@ app.post('/api/supabase/sync', requireAdmin, async (req, res) => {
       message: `تعذر إكمال المزامنة السحابية: ${err instanceof Error ? err.message : 'خطأ شبكة'}`,
     });
   }
+});
+
+// ============================================================================
+// ADMIN eSIM CATALOG, LPA INVENTORY & ORDER FULFILLMENT ENDPOINTS
+// ============================================================================
+
+app.post('/api/admin/esim/custom-plans', requireAdmin, async (req, res) => {
+  const { plan } = req.body || {};
+  if (!plan || !String(plan.countryNameAr || '').trim()) {
+    return res.status(400).json({ error: 'يرجى إدخال اسم الدولة أو المنطقة للباقة.' });
+  }
+  const baseCostUsd = Number(plan.baseCostUsd || 0);
+  if (!Number.isFinite(baseCostUsd) || baseCostUsd <= 0) {
+    return res.status(400).json({ error: 'يرجى إدخال تكلفة أساسية صالحة للباقة.' });
+  }
+  const cleanId = String(plan.id || `custom-esim-${Date.now()}`).trim();
+  const iso2 = String(plan.iso2 || 'GL').trim().toUpperCase().slice(0, 6);
+  const validityDays = Math.max(1, Number(plan.validityDays || 30));
+  const dataLabelAr = String(plan.dataLabelAr || `${Number(plan.dataAmountGb || 10)} جيجابايت`).trim();
+  const normalizedPlan = {
+    ...plan,
+    id: cleanId,
+    countryNameAr: String(plan.countryNameAr).trim(),
+    iso2,
+    region: (['local', 'regional', 'global'].includes(String(plan.region)) ? String(plan.region) : 'local') as
+      | 'local'
+      | 'regional'
+      | 'global',
+    dataLabelAr,
+    validityDays,
+    networkType: String(plan.networkType || '5G').trim(),
+    baseCostUsd,
+    isAvailable: plan.isAvailable !== false,
+    isCustomAdminPlan: true,
+  };
+  await supabaseUpsert(
+    'esim_custom_catalog',
+    [
+      {
+        id: cleanId,
+        country_name_ar: normalizedPlan.countryNameAr,
+        iso2,
+        region: normalizedPlan.region,
+        data_label_ar: dataLabelAr,
+        validity_days: validityDays,
+        network_type: normalizedPlan.networkType,
+        base_cost_usd: baseCostUsd,
+        is_available: normalizedPlan.isAvailable,
+        payload: normalizedPlan,
+        updated_at: new Date().toISOString(),
+      },
+    ],
+    'id'
+  );
+  esimLiveCache.clear();
+  res.json({ plan: normalizedPlan });
+});
+
+app.delete('/api/admin/esim/custom-plans/:id', requireAdmin, async (req, res) => {
+  const planId = String(req.params.id || '').trim();
+  if (!planId) return res.status(400).json({ error: 'معرف الباقة مطلوب.' });
+  await supabaseDelete('esim_custom_catalog', `id=eq.${encodeURIComponent(planId)}`);
+  esimLiveCache.clear();
+  res.json({ ok: true, id: planId });
+});
+
+app.post('/api/admin/esim/lpa', requireAdmin, async (req, res) => {
+  const { item } = req.body || {};
+  const smdpAddress = String(item?.smdpAddress || '').trim();
+  const activationCode = String(item?.activationCode || '').trim();
+  if (!smdpAddress || !activationCode) {
+    return res.status(400).json({ error: 'يرجى إدخال عنوان SM-DP+ ورمز التفعيل (Activation Code).' });
+  }
+  const cleanId = String(item?.id || `lpa-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`).trim();
+  const iso2 = String(item?.iso2 || 'ANY').trim().toUpperCase().slice(0, 6);
+  const planId = String(item?.planId || (iso2 === 'ANY' ? 'ANY' : `esim-${iso2.toLowerCase()}`)).trim();
+  const countryNameAr = String(item?.countryNameAr || (iso2 === 'ANY' ? 'عام' : iso2)).trim();
+  const dataLabelAr = String(item?.dataLabelAr || '').trim();
+  const iccid = String(item?.iccid || '').trim() || 'N/A';
+  const lpaString = `LPA:1$${smdpAddress}$${activationCode}`;
+
+  const savedItem = {
+    id: cleanId,
+    planId,
+    countryNameAr,
+    iso2,
+    dataLabelAr,
+    smdpAddress,
+    activationCode,
+    lpaString,
+    iccid,
+    isUsed: false,
+    addedAt: Date.now(),
+  };
+
+  await supabaseUpsert(
+    'esim_lpa_inventory',
+    [
+      {
+        id: cleanId,
+        plan_id: planId,
+        country_name_ar: countryNameAr,
+        iso2,
+        data_label_ar: dataLabelAr,
+        smdp_address: smdpAddress,
+        activation_code: activationCode,
+        lpa_string: lpaString,
+        iccid,
+        is_used: false,
+        assigned_order_id: null,
+        added_at: new Date(savedItem.addedAt).toISOString(),
+      },
+    ],
+    'id'
+  );
+  esimLiveCache.clear();
+  res.json({ item: savedItem });
+});
+
+app.delete('/api/admin/esim/lpa/:id', requireAdmin, async (req, res) => {
+  const itemId = String(req.params.id || '').trim();
+  if (!itemId) return res.status(400).json({ error: 'معرف الشريحة مطلوب.' });
+  await supabaseDelete('esim_lpa_inventory', `id=eq.${encodeURIComponent(itemId)}`);
+  esimLiveCache.clear();
+  res.json({ ok: true, id: itemId });
+});
+
+app.post('/api/admin/esim/orders/fulfill', requireStaff, async (req, res) => {
+  const { orderId, smdpAddress, activationCode, iccid, lpaString } = req.body || {};
+  const cleanId = String(orderId || '').trim();
+  const cleanSmdp = String(smdpAddress || '').trim();
+  const cleanCode = String(activationCode || '').trim();
+  if (!cleanId || !cleanSmdp || !cleanCode) {
+    return res.status(400).json({ error: 'يرجى إدخال معرف الطلب وعنوان SM-DP+ ورمز التفعيل.' });
+  }
+  const cleanLpa =
+    typeof lpaString === 'string' && lpaString.trim().toUpperCase().startsWith('LPA:')
+      ? lpaString.trim()
+      : `LPA:1$${cleanSmdp}$${cleanCode}`;
+
+  const rows = await supabaseSelect<any>('esim_orders', `?id=eq.${encodeURIComponent(cleanId)}&limit=1`);
+  const dbOrder = rows[0];
+  const localOrder = activeESimOrders.find((e) => e.id === cleanId);
+  if (!dbOrder && !localOrder) {
+    return res.status(404).json({ error: 'طلب eSIM غير موجود.' });
+  }
+  if ((dbOrder?.status || localOrder?.status) === 'CANCELLED') {
+    return res.status(400).json({ error: 'لا يمكن تسليم طلب ملغى.' });
+  }
+
+  const currentIccid = String(dbOrder?.iccid || localOrder?.iccid || '').trim();
+  const finalIccid =
+    String(iccid || '').trim() ||
+    (currentIccid && currentIccid !== 'قيد التجهيز' ? currentIccid : 'VERIFIED-ESIM');
+
+  await supabasePatch('esim_orders', `id=eq.${encodeURIComponent(cleanId)}`, {
+    iccid: finalIccid,
+    smdp_address: cleanSmdp,
+    activation_code: cleanCode,
+    lpa_string: cleanLpa,
+    status: 'READY_TO_INSTALL',
+  });
+
+  if (localOrder) {
+    localOrder.iccid = finalIccid;
+    localOrder.smdpAddress = cleanSmdp;
+    localOrder.activationCode = cleanCode;
+    localOrder.lpaString = cleanLpa;
+    localOrder.status = 'READY_TO_INSTALL';
+    persistOrdersAndPayments();
+  }
+
+  const esimOwners = await getKvValue<Record<string, string>>('esim_order_owners', {});
+  const ownerId = esimOwners[cleanId] || localOrder?.userId;
+  const countryAr = String(dbOrder?.country_name_ar || localOrder?.countryNameAr || '');
+  const dataLabelAr = String(dbOrder?.data_label_ar || localOrder?.dataLabelAr || '');
+  const updatedOrder = {
+    id: cleanId,
+    userId: ownerId,
+    iccid: finalIccid,
+    planId: String(dbOrder?.plan_id || localOrder?.planId || ''),
+    countryNameAr: countryAr,
+    iso2: String(dbOrder?.iso2 || localOrder?.iso2 || 'gl'),
+    dataLabelAr,
+    validityDays: Number(dbOrder?.validity_days || localOrder?.validityDays || 7),
+    networkType: String(dbOrder?.network_type || localOrder?.networkType || '5G'),
+    smdpAddress: cleanSmdp,
+    activationCode: cleanCode,
+    lpaString: cleanLpa,
+    status: 'READY_TO_INSTALL',
+    priceUsd: Number(dbOrder?.price_usd || localOrder?.priceUsd || 0),
+    priceSyp: Number(dbOrder?.price_syp || localOrder?.priceSyp || 0),
+    purchasedAt: dbOrder?.purchased_at
+      ? new Date(dbOrder.purchased_at).getTime()
+      : localOrder?.purchasedAt || Date.now(),
+    expiresAt:
+      (dbOrder?.purchased_at
+        ? new Date(dbOrder.purchased_at).getTime()
+        : localOrder?.purchasedAt || Date.now()) +
+      Number(dbOrder?.validity_days || localOrder?.validityDays || 7) * 86400 * 1000,
+  };
+
+  if (ownerId) {
+    await pushAccountNotificationToDb(
+      ownerId,
+      'order',
+      `تم تفعيل شريحة eSIM (${countryAr})!`,
+      `باقة ${dataLabelAr} جاهزة الآن — افتح قسم شرائح eSIM لمسح رمز QR أو نسخ بيانات SM-DP+.`,
+      { tag: `esim-ready-${cleanId}` }
+    );
+  }
+  await supabaseInsertActivityLog(
+    'ESIM_FULFILL',
+    `تسليم بيانات eSIM للطلب ${cleanId}`,
+    `الدولة: ${countryAr} (${dataLabelAr})`,
+    updatedOrder.priceUsd,
+    0
+  );
+
+  res.json({ esimOrder: updatedOrder });
+});
+
+app.post('/api/admin/esim/orders/cancel', requireStaff, async (req, res) => {
+  const { orderId, refundCustomer = true } = req.body || {};
+  const cleanId = String(orderId || '').trim();
+  if (!cleanId) return res.status(400).json({ error: 'معرف الطلب مطلوب.' });
+
+  const rows = await supabaseSelect<any>('esim_orders', `?id=eq.${encodeURIComponent(cleanId)}&limit=1`);
+  const dbOrder = rows[0];
+  const localOrder = activeESimOrders.find((e) => e.id === cleanId);
+  if (!dbOrder && !localOrder) {
+    return res.status(404).json({ error: 'طلب eSIM غير موجود.' });
+  }
+  const prevStatus = String(dbOrder?.status || localOrder?.status || '');
+  if (prevStatus === 'CANCELLED') {
+    return res.status(400).json({ error: 'الطلب ملغى مسبقاً.' });
+  }
+
+  await supabasePatch('esim_orders', `id=eq.${encodeURIComponent(cleanId)}`, {
+    status: 'CANCELLED',
+  });
+  if (localOrder) {
+    localOrder.status = 'CANCELLED';
+    persistOrdersAndPayments();
+  }
+
+  const priceUsd = Number(dbOrder?.price_usd ?? localOrder?.priceUsd ?? 0);
+  const countryAr = String(dbOrder?.country_name_ar || localOrder?.countryNameAr || '');
+  const esimOwners = await getKvValue<Record<string, string>>('esim_order_owners', {});
+  const ownerId = esimOwners[cleanId] || localOrder?.userId;
+
+  let refundedUsd = 0;
+  if (refundCustomer !== false && ownerId && priceUsd > 0) {
+    const targetUser = Array.from(authUsers.values()).find((u) => u.id === ownerId);
+    const walletRows = await supabaseSelect<any>(
+      'user_wallets',
+      `?user_id=eq.${encodeURIComponent(ownerId)}&select=balance_usd,user_name_ar,email_or_phone,role&limit=1`
+    );
+    const currentBal = walletRows[0]
+      ? Number(walletRows[0].balance_usd || 0)
+      : Number(targetUser?.balanceUsd || 0);
+    const nextBal = Number((currentBal + priceUsd).toFixed(2));
+    refundedUsd = priceUsd;
+    if (targetUser) targetUser.balanceUsd = nextBal;
+    await Promise.all([
+      supabaseSyncWallet(
+        ownerId,
+        targetUser?.nameAr || walletRows[0]?.user_name_ar || 'عميل المنصة',
+        targetUser?.email || walletRows[0]?.email_or_phone || ownerId,
+        nextBal,
+        targetUser?.role || walletRows[0]?.role || 'USER'
+      ),
+      supabasePatch('auth_users', `id=eq.${encodeURIComponent(ownerId)}`, { balance_usd: nextBal }),
+    ]);
+    await pushAccountNotificationToDb(
+      ownerId,
+      'wallet',
+      `تم إلغاء طلب eSIM (${countryAr}) واسترداد الرصيد`,
+      `تم إعادة مبلغ $${priceUsd.toFixed(2)} إلى محفظتك فوراً.`,
+      { tag: `esim-cancel-${cleanId}` }
+    );
+  }
+
+  await supabaseInsertActivityLog(
+    'ORDER_CANCEL',
+    `إلغاء شريحة eSIM (${countryAr})`,
+    `الطلب ${cleanId}${refundedUsd > 0 ? ` — تم استرداد $${refundedUsd.toFixed(2)}` : ''}`,
+    refundedUsd,
+    0
+  );
+
+  res.json({
+    ok: true,
+    orderId: cleanId,
+    status: 'CANCELLED',
+    refundedUsd,
+  });
 });
 
 app.post('/api/admin/settings', requireAdmin, async (req, res) => {

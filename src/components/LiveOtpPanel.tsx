@@ -59,6 +59,10 @@ export function syncServerClockFromTimestamp(serverNowMs: unknown): void {
   }
 }
 
+export function getSyncedNowMs(): number {
+  return Date.now() + sharedServerClockOffsetMs;
+}
+
 // Fallback international dial codes (longest-first matching) when countries list isn't loaded yet
 const FALLBACK_ISO2_DIAL_CODES: Record<string, string> = {
   RU: '7', KZ: '7', US: '1', CA: '1', GB: '44', UK: '44', DE: '49', FR: '33',
@@ -627,9 +631,10 @@ export const LiveOtpPanel: React.FC<LiveOtpPanelProps> = ({
             const effectiveCancelAt =
               typeof order.cancelAvailableAt === 'number' && order.cancelAvailableAt > 0
                 ? order.cancelAvailableAt
-                : (order.createdAt || 0) + 125_000;
+                : (order.createdAt || 0) + 123_000;
             const lockRemainingSec = Math.max(0, Math.ceil((effectiveCancelAt - syncedNowTs) / 1000));
             const isCancelLocked = lockRemainingSec > 0;
+            const isBusyCancelling = busyOrderId === `${order.id}-CANCEL_8`;
             const lockMins = Math.floor(lockRemainingSec / 60);
             const lockSecs = lockRemainingSec % 60;
             const lockLabel = `${String(lockMins).padStart(2, '0')}:${String(lockSecs).padStart(
@@ -890,24 +895,36 @@ export const LiveOtpPanel: React.FC<LiveOtpPanelProps> = ({
 
                     <button
                       type="button"
-                      disabled={isCancelLocked || busyOrderId === `${order.id}-CANCEL_8`}
+                      disabled={isCancelLocked || isBusyCancelling}
                       onClick={() => handleAction(order.id, 'CANCEL_8')}
-                      title={isCancelLocked ? c.cancelLockTooltip : c.cancelRefundBtn}
+                      title={
+                        isCancelLocked
+                          ? c.cancelLockTooltip
+                          : order.cancelLockedByParent
+                          ? 'اللوحة الأم لم تفعّل الإلغاء بعد — اضغط لإعادة الفحص أو انتظار استرداد الجلسة'
+                          : c.cancelRefundBtn
+                      }
                       className={`px-2.5 py-2 rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1 transition-colors ${
                         !onBuyAgain ? 'col-span-2 ' : ''
                       }${
-                        isCancelLocked
+                        isCancelLocked || isBusyCancelling
                           ? 'otp-cancel-locked bg-slate-800/70 border-white/10 text-slate-400 cursor-not-allowed'
+                          : order.cancelLockedByParent
+                          ? 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-400/40 text-amber-200 cursor-pointer'
                           : 'otp-cancel-ready bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/40 text-rose-300 cursor-pointer'
                       }`}
                     >
-                      {isCancelLocked ? (
+                      {isBusyCancelling ? (
+                        <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
+                      ) : isCancelLocked ? (
                         <Lock className="w-3.5 h-3.5 shrink-0 text-amber-400" />
                       ) : (
                         <XCircle className="w-3.5 h-3.5 shrink-0" />
                       )}
                       <span className="font-mono tabular-nums truncate">
-                        {isCancelLocked
+                        {isBusyCancelling
+                          ? '...'
+                          : isCancelLocked
                           ? `${c.cancelWaitPrefix} ${lockLabel}`
                           : c.cancelRefundBtn}
                       </span>

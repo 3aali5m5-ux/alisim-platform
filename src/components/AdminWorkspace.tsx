@@ -133,6 +133,12 @@ interface AdminWorkspaceProps {
   activeSmsOrders: ActiveSmsOrder[];
   activeESimOrders: ActiveESimOrder[];
   onAdminCancelOrder: (orderType: 'SMS' | 'ESIM', orderId: string, refundCustomer: boolean) => void;
+  onAdminFulfillESimOrder?: (
+    orderId: string,
+    smdpAddress: string,
+    activationCode: string,
+    iccid?: string
+  ) => Promise<boolean>;
   onAdminCompleteSmsOrder?: (orderId: string) => void;
   cmsConfig: SiteCmsConfig;
   onUpdateCmsConfig: (cms: SiteCmsConfig) => void;
@@ -210,6 +216,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   activeSmsOrders,
   activeESimOrders,
   onAdminCancelOrder,
+  onAdminFulfillESimOrder,
   onAdminCompleteSmsOrder,
   cmsConfig,
   onUpdateCmsConfig,
@@ -646,6 +653,11 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [newLpaSmdp, setNewLpaSmdp] = useState('rsp.truphone.com');
   const [newLpaCode, setNewLpaCode] = useState('');
   const [newLpaIccid, setNewLpaIccid] = useState('');
+  const [savingEsimAction, setSavingEsimAction] = useState(false);
+  const [fulfillingEsimId, setFulfillingEsimId] = useState<string | null>(null);
+  const [fulfillSmdp, setFulfillSmdp] = useState('');
+  const [fulfillCode, setFulfillCode] = useState('');
+  const [fulfillIccid, setFulfillIccid] = useState('');
 
   // Hero Slider Manager state (image from device OR URL + optional text/CTA)
   const [slideImageUrl, setSlideImageUrl] = useState('');
@@ -2161,11 +2173,11 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     showSavedFeedback('تمت إضافة وحفظ طريقة الشحن الجديدة مع الشارات والـ QR في قاعدة البيانات بنجاح!');
   };
 
-  const handleAddCustomPlan = () => {
+  const handleAddCustomPlan = async () => {
     const baseUsd = Number(newPlanBaseUsd) || 5;
     const dataGb = Number(newPlanDataGb) || 10;
     const finalUsd = Number((baseUsd * (1 + settings.esimMarkupPercent / 100)).toFixed(2));
-    const plan: ESimPlan = {
+    const planPayload: ESimPlan = {
       id: `custom-esim-${Date.now()}`,
       nameEn: `${newPlanCountryAr} ${dataGb}GB`,
       countryId: newPlanIso2,
@@ -2186,33 +2198,113 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       baseCostUsd: baseUsd,
       finalPriceUsd: finalUsd,
       finalPriceSyp: Math.round(finalUsd * settings.usdToSypRate),
-      stockCount: 50,
+      stockCount: 0,
       isCustomAdminPlan: true,
       isAvailable: true,
     };
-    onUpdateCustomESimPlans([plan, ...customESimPlans]);
-    showSavedFeedback('تم نشر باقة الـ eSIM المخصصة في المتجر.');
+    setSavingEsimAction(true);
+    try {
+      const res = await fetch('/api/admin/esim/custom-plans', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify({ plan: planPayload }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        showSavedFeedback(data?.error || 'تعذر حفظ باقة الـ eSIM في قاعدة البيانات.');
+        return;
+      }
+      const savedPlan = data?.plan ? { ...planPayload, ...data.plan } : planPayload;
+      onUpdateCustomESimPlans([savedPlan, ...customESimPlans]);
+      showSavedFeedback('تم نشر وحفظ باقة الـ eSIM المخصصة في المتجر وقاعدة البيانات.');
+    } catch {
+      showSavedFeedback('حدث خطأ أثناء الاتصال بالخادم لحفظ الباقة.');
+    } finally {
+      setSavingEsimAction(false);
+    }
   };
 
-  const handleAddLpaItem = () => {
-    if (!newLpaCode.trim()) return;
-    const item: ESimLpaInventoryItem = {
+  const handleDeleteCustomPlan = async (planId: string) => {
+    try {
+      const res = await fetch(`/api/admin/esim/custom-plans/${encodeURIComponent(planId)}`, {
+        method: 'DELETE',
+        headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+      });
+      if (!res.ok) {
+        showSavedFeedback('تعذر حذف الباقة من الخادم.');
+        return;
+      }
+      onUpdateCustomESimPlans(customESimPlans.filter((p) => p.id !== planId));
+      showSavedFeedback('تم حذف باقة الـ eSIM بنجاح.');
+    } catch {
+      showSavedFeedback('حدث خطأ أثناء حذف الباقة.');
+    }
+  };
+
+  const handleAddLpaItem = async () => {
+    if (!newLpaSmdp.trim() || !newLpaCode.trim()) {
+      showSavedFeedback('يرجى إدخال عنوان SM-DP+ ورمز التفعيل (Activation Code).');
+      return;
+    }
+    const cleanIso = (newLpaIso2 || 'ANY').trim().toUpperCase();
+    const itemPayload: ESimLpaInventoryItem = {
       id: `lpa-${Date.now()}`,
-      planId: `esim-${newLpaIso2.toLowerCase()}`,
-      countryNameAr: newLpaCountryAr,
-      iso2: newLpaIso2.toUpperCase(),
-      dataLabelAr: newLpaDataLabel,
+      planId: cleanIso === 'ANY' ? 'ANY' : `esim-${cleanIso.toLowerCase()}`,
+      countryNameAr: newLpaCountryAr.trim() || cleanIso,
+      iso2: cleanIso,
+      dataLabelAr: newLpaDataLabel.trim(),
       smdpAddress: newLpaSmdp.trim(),
       activationCode: newLpaCode.trim(),
       lpaString: `LPA:1$${newLpaSmdp.trim()}$${newLpaCode.trim()}`,
-      iccid: newLpaIccid.trim() || `89900${Date.now().toString().slice(-12)}`,
+      iccid: newLpaIccid.trim() || 'N/A',
       isUsed: false,
       addedAt: Date.now(),
     };
-    onUpdateLpaInventory([item, ...lpaInventory]);
-    setNewLpaCode('');
-    setNewLpaIccid('');
-    showSavedFeedback('تمت إضافة كود LPA إلى مخزون الشرائح الفوري.');
+    setSavingEsimAction(true);
+    try {
+      const res = await fetch('/api/admin/esim/lpa', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify({ item: itemPayload }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        showSavedFeedback(data?.error || 'تعذر حفظ كود LPA في المخزون.');
+        return;
+      }
+      const savedItem = data?.item || itemPayload;
+      onUpdateLpaInventory([savedItem, ...lpaInventory]);
+      setNewLpaCode('');
+      setNewLpaIccid('');
+      showSavedFeedback('تمت إضافة وحفظ كود LPA في مخزون التسليم الفوري بقاعدة البيانات.');
+    } catch {
+      showSavedFeedback('حدث خطأ أثناء الاتصال بالخادم لحفظ كود LPA.');
+    } finally {
+      setSavingEsimAction(false);
+    }
+  };
+
+  const handleDeleteLpaItem = async (itemId: string) => {
+    try {
+      const res = await fetch(`/api/admin/esim/lpa/${encodeURIComponent(itemId)}`, {
+        method: 'DELETE',
+        headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+      });
+      if (!res.ok) {
+        showSavedFeedback('تعذر حذف كود LPA من المخزون.');
+        return;
+      }
+      onUpdateLpaInventory(lpaInventory.filter((i) => i.id !== itemId));
+      showSavedFeedback('تم حذف كود LPA من المخزون بنجاح.');
+    } catch {
+      showSavedFeedback('حدث خطأ أثناء حذف كود LPA.');
+    }
   };
 
   const handleRunApiTest = async () => {
@@ -3362,34 +3454,127 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     <>
                       {filteredAdminESim
                         .slice((ordersPage - 1) * PAGE_SIZE, ordersPage * PAGE_SIZE)
-                        .map((e) => (
-                          <div
-                            key={e.id}
-                            className="p-3 rounded-xl bg-[#070A12] border border-white/10 flex flex-wrap items-center justify-between gap-2"
-                          >
-                            <div>
-                              <div className="text-xs font-extrabold text-white">
-                                {e.countryNameAr} ({e.dataLabelAr}) — ICCID:{' '}
-                                <span className="font-mono text-cyan-300">{e.iccid}</span>
+                        .map((e) => {
+                          const isPending = e.status === 'PENDING_PROVISIONING' || !e.smdpAddress;
+                          const isEditingFulfill = fulfillingEsimId === e.id;
+                          return (
+                            <div
+                              key={e.id}
+                              className={`p-3 rounded-xl bg-[#070A12] border space-y-2.5 ${
+                                isPending && e.status !== 'CANCELLED'
+                                  ? 'border-amber-500/45'
+                                  : 'border-white/10'
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                  <div className="text-xs font-extrabold text-white">
+                                    {e.countryNameAr} ({e.dataLabelAr}) — ICCID:{' '}
+                                    <span className="font-mono text-cyan-300">{e.iccid}</span>
+                                  </div>
+                                  <div className="text-[10px] font-mono text-slate-400 mt-0.5">
+                                    #{e.id} · الحالة:{' '}
+                                    <span
+                                      className={
+                                        e.status === 'CANCELLED'
+                                          ? 'text-rose-400'
+                                          : isPending
+                                          ? 'text-amber-300 font-bold'
+                                          : 'text-emerald-300'
+                                      }
+                                    >
+                                      {e.status}
+                                    </span>{' '}
+                                    · السعر: ${e.priceUsd.toFixed(2)}
+                                  </div>
+                                </div>
+                                {e.status !== 'CANCELLED' && (
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    {onAdminFulfillESimOrder && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          if (isEditingFulfill) {
+                                            setFulfillingEsimId(null);
+                                          } else {
+                                            setFulfillingEsimId(e.id);
+                                            setFulfillSmdp(e.smdpAddress || newLpaSmdp || 'rsp.truphone.com');
+                                            setFulfillCode(e.activationCode || '');
+                                            setFulfillIccid(
+                                              e.iccid && e.iccid !== 'قيد التجهيز' ? e.iccid : ''
+                                            );
+                                          }
+                                        }}
+                                        className="px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold cursor-pointer"
+                                      >
+                                        {isPending ? 'تسليم وتفعيل QR / LPA' : 'تعديل بيانات LPA'}
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        onAdminCancelOrder('ESIM', e.id, true);
+                                      }}
+                                      className="px-3 py-1.5 rounded-lg bg-rose-600/20 hover:bg-rose-600/35 border border-rose-500/40 text-rose-300 text-[11px] font-bold cursor-pointer"
+                                    >
+                                      إلغاء واسترداد للعميل
+                                    </button>
+                                  </div>
+                                )}
                               </div>
-                              <div className="text-[10px] font-mono text-slate-400 mt-0.5">
-                                الحالة: {e.status} · السعر: ${e.priceUsd.toFixed(2)}
-                              </div>
+
+                              {isEditingFulfill && onAdminFulfillESimOrder && (
+                                <div className="p-3 rounded-lg bg-[#0B0F1A] border border-emerald-500/30 grid grid-cols-1 sm:grid-cols-4 gap-2">
+                                  <input
+                                    type="text"
+                                    value={fulfillSmdp}
+                                    onChange={(ev) => setFulfillSmdp(ev.target.value)}
+                                    placeholder="SM-DP+ Address"
+                                    dir="ltr"
+                                    className="px-2.5 py-2 text-xs font-mono rounded-lg bg-[#070A12] border border-white/10 text-white"
+                                  />
+                                  <input
+                                    type="text"
+                                    value={fulfillCode}
+                                    onChange={(ev) => setFulfillCode(ev.target.value)}
+                                    placeholder="Activation Code"
+                                    dir="ltr"
+                                    className="px-2.5 py-2 text-xs font-mono rounded-lg bg-[#070A12] border border-white/10 text-white"
+                                  />
+                                  <input
+                                    type="text"
+                                    value={fulfillIccid}
+                                    onChange={(ev) => setFulfillIccid(ev.target.value)}
+                                    placeholder="ICCID (اختياري)"
+                                    dir="ltr"
+                                    className="px-2.5 py-2 text-xs font-mono rounded-lg bg-[#070A12] border border-white/10 text-white"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={savingEsimAction || !fulfillSmdp.trim() || !fulfillCode.trim()}
+                                    onClick={async () => {
+                                      setSavingEsimAction(true);
+                                      const ok = await onAdminFulfillESimOrder(
+                                        e.id,
+                                        fulfillSmdp.trim(),
+                                        fulfillCode.trim(),
+                                        fulfillIccid.trim() || undefined
+                                      );
+                                      setSavingEsimAction(false);
+                                      if (ok) {
+                                        setFulfillingEsimId(null);
+                                        showSavedFeedback('تم تفعيل وإرسال بيانات شريحة eSIM للعميل فوراً.');
+                                      }
+                                    }}
+                                    className="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-extrabold cursor-pointer btn-solid-white"
+                                  >
+                                    حفظ وإرسال للعميل
+                                  </button>
+                                </div>
+                              )}
                             </div>
-                            {e.status !== 'CANCELLED' && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  onAdminCancelOrder('ESIM', e.id, true);
-                                  showSavedFeedback('تم إلغاء الشريحة وإرجاع رصيدها للمحفظة.');
-                                }}
-                                className="px-3 py-1.5 rounded-lg bg-rose-600/20 hover:bg-rose-600/35 border border-rose-500/40 text-rose-300 text-[11px] font-bold cursor-pointer"
-                              >
-                                إلغاء واسترداد للعميل
-                              </button>
-                            )}
-                          </div>
-                        ))}
+                          );
+                        })}
                       <AdminPagination
                         currentPage={ordersPage}
                         totalItems={filteredAdminESim.length}
@@ -5875,7 +6060,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   </button>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2 pt-2 border-t border-white/10">
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-7 gap-2 pt-2 border-t border-white/10">
                   <input
                     type="text"
                     value={newLpaCountryAr}
@@ -5887,7 +6072,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     type="text"
                     value={newLpaIso2}
                     onChange={(e) => setNewLpaIso2(e.target.value)}
-                    placeholder="ISO2"
+                    placeholder="ISO2 أو ANY"
                     className="w-full min-w-0 px-2.5 py-2 text-xs font-mono rounded-lg bg-[#070A12] border border-white/10 text-white"
                   />
                   <input
@@ -5902,6 +6087,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     value={newLpaSmdp}
                     onChange={(e) => setNewLpaSmdp(e.target.value)}
                     placeholder="SM-DP+"
+                    dir="ltr"
                     className="w-full min-w-0 px-2.5 py-2 text-xs font-mono rounded-lg bg-[#070A12] border border-white/10 text-white"
                   />
                   <input
@@ -5909,16 +6095,95 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     value={newLpaCode}
                     onChange={(e) => setNewLpaCode(e.target.value)}
                     placeholder="Activation Code"
+                    dir="ltr"
+                    className="w-full min-w-0 px-2.5 py-2 text-xs font-mono rounded-lg bg-[#070A12] border border-white/10 text-white"
+                  />
+                  <input
+                    type="text"
+                    value={newLpaIccid}
+                    onChange={(e) => setNewLpaIccid(e.target.value)}
+                    placeholder="ICCID (اختياري)"
+                    dir="ltr"
                     className="w-full min-w-0 px-2.5 py-2 text-xs font-mono rounded-lg bg-[#070A12] border border-white/10 text-white"
                   />
                   <button
                     type="button"
+                    disabled={savingEsimAction}
                     onClick={handleAddLpaItem}
-                    className="px-3 py-2 rounded-lg bg-cyan-600 text-white text-xs font-extrabold whitespace-nowrap cursor-pointer btn-solid-white"
+                    className="px-3 py-2 rounded-lg bg-cyan-600 disabled:opacity-50 text-white text-xs font-extrabold whitespace-nowrap cursor-pointer btn-solid-white"
                   >
                     + إضافة LPA
                   </button>
                 </div>
+
+                {(customESimPlans.length > 0 || lpaInventory.length > 0) && (
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pt-2 border-t border-white/10">
+                    {customESimPlans.length > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-bold text-slate-300">
+                          الباقات المخصصة المنشورة ({customESimPlans.length})
+                        </div>
+                        <div className="space-y-1 max-h-48 overflow-y-auto">
+                          {customESimPlans.map((p) => (
+                            <div
+                              key={p.id}
+                              className="p-2 rounded-lg bg-[#070A12] border border-white/10 flex items-center justify-between gap-2 text-[11px]"
+                            >
+                              <div className="min-w-0 truncate">
+                                <span className="font-bold text-white">{p.countryNameAr}</span> ·{' '}
+                                <span className="text-cyan-300">{p.dataLabelAr}</span> ·{' '}
+                                <span className="font-mono text-emerald-300">
+                                  ${Number(p.baseCostUsd || 0).toFixed(2)}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteCustomPlan(p.id)}
+                                className="px-2 py-1 rounded bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 font-bold shrink-0 cursor-pointer"
+                              >
+                                حذف
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {lpaInventory.length > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-bold text-slate-300">
+                          مخزون LPA الجاهز للتسليم الفوري ({lpaInventory.filter((i) => !i.isUsed).length} متاح)
+                        </div>
+                        <div className="space-y-1 max-h-48 overflow-y-auto">
+                          {lpaInventory.slice(0, 30).map((item) => (
+                            <div
+                              key={item.id}
+                              className="p-2 rounded-lg bg-[#070A12] border border-white/10 flex items-center justify-between gap-2 text-[11px]"
+                            >
+                              <div className="min-w-0 truncate">
+                                <span className="font-bold text-white">
+                                  {item.countryNameAr} ({item.iso2})
+                                </span>{' '}
+                                · <span className="font-mono text-slate-400">{item.smdpAddress}</span>{' '}
+                                ·{' '}
+                                <span className={item.isUsed ? 'text-rose-400' : 'text-emerald-400'}>
+                                  {item.isUsed ? 'مُسلّمة' : 'متاحة'}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteLpaItem(item.id)}
+                                className="px-2 py-1 rounded bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 font-bold shrink-0 cursor-pointer"
+                              >
+                                حذف
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           )}

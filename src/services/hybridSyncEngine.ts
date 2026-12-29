@@ -618,6 +618,7 @@ export async function syncWithSupabaseCloud(
     paymentGateways: PaymentGatewayConfig[];
     topUpRequests: TopUpOrderRequest[];
     managedUsers: ManagedUserAccount[];
+    customESimPlans?: ESimPlan[];
     lpaInventory: ESimLpaInventoryItem[];
     activityLogs: ActivityLogEntry[];
     activeSmsOrders: ActiveSmsOrder[];
@@ -636,6 +637,7 @@ export async function syncWithSupabaseCloud(
         cmsConfig: snapshot.cmsConfig,
         pricingOverrides: snapshot.pricingOverrides,
         paymentGateways: snapshot.paymentGateways,
+        customESimPlans: snapshot.customESimPlans,
         lpaInventory: snapshot.lpaInventory,
         activityLogs: snapshot.activityLogs,
       }),

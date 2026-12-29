@@ -30,7 +30,7 @@ import {
   ExchangeRatesConfig,
 } from '../services/hybridSyncEngine';
 import { CountryFlagSvg, ServiceBrandIcon } from './BrandVisuals';
-import { getAllCodesForOrder } from './LiveOtpPanel';
+import { getAllCodesForOrder, getSyncedNowMs } from './LiveOtpPanel';
 import { AdminPagination } from './AdminPagination';
 import { getLocalizedServiceName } from '../i18n';
 import {
@@ -100,6 +100,8 @@ const ORDERS_COPY: Record<
     showMorePayments: string;
     days: string;
     esimCancelledLabel: string;
+    esimPendingLabel: string;
+    esimPendingNote: string;
     esimReadyLabel: string;
     hideInstallData: string;
     showInstallData: string;
@@ -159,6 +161,8 @@ const ORDERS_COPY: Record<
     showMorePayments: 'عرض المزيد',
     days: 'يوم',
     esimCancelledLabel: 'ملغاة ومستردة',
+    esimPendingLabel: 'قيد التجهيز والتفعيل',
+    esimPendingNote: 'جاري تجهيز كود التفعيل ورمز QR من الإدارة، سيظهر هنا فور الجهوزية.',
     esimReadyLabel: 'فعالة وجاهزة للتثبيت',
     hideInstallData: 'إخفاء بيانات التثبيت',
     showInstallData: 'عرض SM-DP+ وكود التفعيل',
@@ -217,6 +221,8 @@ const ORDERS_COPY: Record<
     showMorePayments: 'Daha Fazla Göster',
     days: 'gün',
     esimCancelledLabel: 'İptal & İade Edildi',
+    esimPendingLabel: 'Hazırlanıyor',
+    esimPendingNote: 'QR kodu ve kurulum bilgileri hazırlanıyor, hazır olduğunda burada görünecektir.',
     esimReadyLabel: 'Aktif ve Kuruluma Hazır',
     hideInstallData: 'Kurulum Bilgilerini Gizle',
     showInstallData: 'SM-DP+ ve Aktivasyon Kodunu Göster',
@@ -275,6 +281,8 @@ const ORDERS_COPY: Record<
     showMorePayments: 'Show More',
     days: 'days',
     esimCancelledLabel: 'Cancelled & Refunded',
+    esimPendingLabel: 'Provisioning',
+    esimPendingNote: 'Your QR code and installation credentials are being prepared and will appear here shortly.',
     esimReadyLabel: 'Active & Ready to Install',
     hideInstallData: 'Hide Installation Details',
     showInstallData: 'Show SM-DP+ & Activation Code',
@@ -330,6 +338,7 @@ export const OrdersHistoryWorkspace: React.FC<OrdersHistoryWorkspaceProps> = ({
   const [smsVisible, setSmsVisible] = useState(10);
   const [esimVisible, setEsimVisible] = useState(10);
   const [nowTs, setNowTs] = useState(() => Date.now());
+  const [busyCancelId, setBusyCancelId] = useState<string | null>(null);
 
   useEffect(() => {
     const hasWaiting = smsOrders.some((o) =>
@@ -339,6 +348,21 @@ export const OrdersHistoryWorkspace: React.FC<OrdersHistoryWorkspaceProps> = ({
     const id = setInterval(() => setNowTs(Date.now()), 1000);
     return () => clearInterval(id);
   }, [smsOrders]);
+
+  const syncedNowTs = useMemo(() => {
+    void nowTs;
+    return getSyncedNowMs();
+  }, [nowTs]);
+
+  const handleSmsCancelClick = async (orderId: string) => {
+    if (!onSmsOrderAction || busyCancelId) return;
+    setBusyCancelId(orderId);
+    try {
+      await onSmsOrderAction(orderId, 'CANCEL_8');
+    } finally {
+      setBusyCancelId(null);
+    }
+  };
 
   // Unified deduplicated Top-Up & Payment Ledger
   const unifiedTopUps = useMemo(() => {
@@ -891,15 +915,16 @@ export const OrdersHistoryWorkspace: React.FC<OrdersHistoryWorkspaceProps> = ({
                           )}
 
                           {onSmsOrderAction && (() => {
-                            const effectiveCancelAt = Math.max(
-                              (o.createdAt || 0) + 120_000,
-                              o.cancelAvailableAt || 0
-                            );
+                            const effectiveCancelAt =
+                              typeof o.cancelAvailableAt === 'number' && o.cancelAvailableAt > 0
+                                ? o.cancelAvailableAt
+                                : (o.createdAt || 0) + 123_000;
                             const lockRemainingSec = Math.max(
                               0,
-                              Math.ceil((effectiveCancelAt - nowTs) / 1000)
+                              Math.ceil((effectiveCancelAt - syncedNowTs) / 1000)
                             );
                             const isLocked = lockRemainingSec > 0;
+                            const isCancelling = busyCancelId === o.id;
                             const mins = Math.floor(lockRemainingSec / 60);
                             const secs = lockRemainingSec % 60;
                             const lockLabel =
@@ -909,21 +934,29 @@ export const OrdersHistoryWorkspace: React.FC<OrdersHistoryWorkspaceProps> = ({
                             return (
                               <button
                                 type="button"
-                                disabled={isLocked}
-                                onClick={() => onSmsOrderAction(o.id, 'CANCEL_8')}
+                                disabled={isLocked || isCancelling}
+                                onClick={() => handleSmsCancelClick(o.id)}
                                 className={`col-span-2 py-1.5 px-2 rounded-lg border text-[11px] font-bold flex items-center justify-center gap-1 ${
-                                  isLocked
+                                  isLocked || isCancelling
                                     ? 'bg-slate-800/70 border-white/10 text-slate-400 cursor-not-allowed'
+                                    : o.cancelLockedByParent
+                                    ? 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-400/40 text-amber-200 cursor-pointer'
                                     : 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/35 text-rose-300 cursor-pointer'
                                 }`}
                               >
-                                {isLocked ? (
+                                {isCancelling ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : isLocked ? (
                                   <Lock className="w-3.5 h-3.5 text-amber-400" />
                                 ) : (
                                   <XCircle className="w-3.5 h-3.5" />
                                 )}
                                 <span className="font-mono tabular-nums">
-                                  {isLocked ? `${c.cancelWaitPrefix} ${lockLabel}` : c.cancelRefund}
+                                  {isCancelling
+                                    ? '...'
+                                    : isLocked
+                                    ? `${c.cancelWaitPrefix} ${lockLabel}`
+                                    : c.cancelRefund}
                                 </span>
                               </button>
                             );
@@ -960,6 +993,8 @@ export const OrdersHistoryWorkspace: React.FC<OrdersHistoryWorkspaceProps> = ({
                 {filteredESimOrders.slice(0, esimVisible).map((e) => {
                   const isExpanded = expandedESimId === e.id;
                   const isCancelled = e.status === 'CANCELLED' || e.status === 'EXPIRED';
+                  const isPendingProv =
+                    !isCancelled && (e.status === 'PENDING_PROVISIONING' || !e.smdpAddress);
                   return (
                     <div
                       key={e.id}
@@ -986,50 +1021,65 @@ export const OrdersHistoryWorkspace: React.FC<OrdersHistoryWorkspaceProps> = ({
                             className={`inline-block mt-0.5 text-[10px] font-bold px-2 py-0.5 rounded-md ${
                               isCancelled
                                 ? 'bg-rose-500/15 text-rose-300'
+                                : isPendingProv
+                                ? 'bg-amber-500/15 text-amber-300'
                                 : 'bg-emerald-500/20 text-emerald-300'
                             }`}
                           >
-                            {isCancelled ? c.esimCancelledLabel : c.esimReadyLabel}
+                            {isCancelled
+                              ? c.esimCancelledLabel
+                              : isPendingProv
+                              ? c.esimPendingLabel
+                              : c.esimReadyLabel}
                           </span>
                         </div>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => setExpandedESimId(isExpanded ? null : e.id)}
-                        className="w-full py-2 px-3 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-cyan-300 flex items-center justify-center gap-1.5 cursor-pointer"
-                      >
-                        <QrCode className="w-4 h-4" />
-                        <span>{isExpanded ? c.hideInstallData : c.showInstallData}</span>
-                      </button>
-
-                      {isExpanded && (
-                        <div className="p-3 rounded-lg bg-[#0B0F1A] border border-cyan-500/30 space-y-2 text-xs">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-slate-400">SM-DP+ Address:</span>
-                            <button
-                              type="button"
-                              onClick={() => handleCopy(e.smdpAddress, `smdp-${e.id}`)}
-                              className="font-mono text-cyan-300 hover:underline flex items-center gap-1 cursor-pointer"
-                              dir="ltr"
-                            >
-                              <span>{e.smdpAddress}</span>
-                              <Copy className="w-3 h-3" />
-                            </button>
-                          </div>
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-slate-400">Activation Code:</span>
-                            <button
-                              type="button"
-                              onClick={() => handleCopy(e.activationCode, `act-${e.id}`)}
-                              className="font-mono text-emerald-300 hover:underline flex items-center gap-1 cursor-pointer"
-                              dir="ltr"
-                            >
-                              <span>{e.activationCode}</span>
-                              <Copy className="w-3 h-3" />
-                            </button>
-                          </div>
+                      {isPendingProv ? (
+                        <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 flex items-center gap-2">
+                          <Clock className="w-3.5 h-3.5 shrink-0 text-amber-300" />
+                          <span>{c.esimPendingNote}</span>
                         </div>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setExpandedESimId(isExpanded ? null : e.id)}
+                            className="w-full py-2 px-3 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-cyan-300 flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <QrCode className="w-4 h-4" />
+                            <span>{isExpanded ? c.hideInstallData : c.showInstallData}</span>
+                          </button>
+
+                          {isExpanded && (
+                            <div className="p-3 rounded-lg bg-[#0B0F1A] border border-cyan-500/30 space-y-2 text-xs">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-slate-400">SM-DP+ Address:</span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopy(e.smdpAddress, `smdp-${e.id}`)}
+                                  className="font-mono text-cyan-300 hover:underline flex items-center gap-1 cursor-pointer"
+                                  dir="ltr"
+                                >
+                                  <span>{e.smdpAddress}</span>
+                                  <Copy className="w-3 h-3" />
+                                </button>
+                              </div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-slate-400">Activation Code:</span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopy(e.activationCode, `act-${e.id}`)}
+                                  className="font-mono text-emerald-300 hover:underline flex items-center gap-1 cursor-pointer"
+                                  dir="ltr"
+                                >
+                                  <span>{e.activationCode}</span>
+                                  <Copy className="w-3 h-3" />
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </>
                       )}
                     </div>
                   );

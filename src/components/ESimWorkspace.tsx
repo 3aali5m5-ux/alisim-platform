@@ -91,6 +91,11 @@ const ESIM_COPY: Record<
     emptyTitle: string;
     emptyDesc: string;
     cancelled: string;
+    pendingProvisioning: string;
+    pendingTitle: string;
+    pendingDesc: string;
+    instantReadyTag: string;
+    onDemandTag: string;
     readyToInstall: string;
     planValidity: string;
     scanQrNote: string;
@@ -151,11 +156,16 @@ const ESIM_COPY: Record<
     emptyTitle: 'لا توجد شرائح eSIM مشتراة بعد',
     emptyDesc: 'اختر أي باقة بيانات من المتجر ليتم توليد رمز QR Code وبيانات SM-DP+ فوراً.',
     cancelled: 'ملغاة',
+    pendingProvisioning: 'قيد التجهيز والتفعيل',
+    pendingTitle: 'تم استلام طلبك — جاري تجهيز شريحة eSIM',
+    pendingDesc: 'يقوم فريقنا الآن بإصدار كود التفعيل ورمز QR المخصص لباقتك، وسيظهر هنا تلقائياً ويصلك إشعار فوري.',
+    instantReadyTag: 'تسليم فوري ✓',
+    onDemandTag: 'تجهيز وتفعيل سريع',
     readyToInstall: 'جاهزة للتثبيت',
     planValidity: 'الباقة والصلاحية:',
     scanQrNote: 'امسح الرمز عبر كاميرا الهاتف أو من إعدادات (إضافة شريحة eSIM)',
     openManualGuide: 'فتح نافذة التثبيت اليدوي ودليل iOS / Android',
-    modalTitle: 'بوابة التفعيل الفوري لشريحة eSIM',
+    modalTitle: 'بوابة التفعيل لشريحة eSIM',
     modalScanNote: 'امسح الرمز بجهاز آخر أو انسخ الأكواد أدناه للتثبيت على نفس الهاتف',
     smdpLabel: 'عنوان SM-DP+ Address',
     actCodeLabel: 'رمز التفعيل (Activation Code)',
@@ -234,11 +244,16 @@ const ESIM_COPY: Record<
     emptyTitle: 'Henüz satın alınmış eSIM yok',
     emptyDesc: 'Anında QR kod ve SM-DP+ kurulum bilgisi oluşturmak için bir veri paketi seçin.',
     cancelled: 'İptal Edildi',
+    pendingProvisioning: 'Hazırlanıyor',
+    pendingTitle: 'Siparişiniz Alındı — eSIM Hazırlanıyor',
+    pendingDesc: 'Ekibimiz paketiniz için QR kodu ve aktivasyon bilgilerini hazırlıyor. Hazır olduğunda bildirim alacaksınız.',
+    instantReadyTag: 'Anında Teslimat ✓',
+    onDemandTag: 'Hızlı Aktivasyon',
     readyToInstall: 'Kuruluma Hazır',
     planValidity: 'Paket ve Süre:',
     scanQrNote: 'Telefon kamerasıyla veya Ayarlar > eSIM Ekle bölümünden QR kodu tarayın',
     openManualGuide: 'Manuel Kurulum ve iOS / Android Rehberini Aç',
-    modalTitle: 'Anında eSIM Aktivasyon Portalı',
+    modalTitle: 'eSIM Aktivasyon Portalı',
     modalScanNote: 'Başka cihazla QR tarayın veya aynı cihaza kurulum için kodları kopyalayın',
     smdpLabel: 'SM-DP+ Adresi',
     actCodeLabel: 'Aktivasyon Kodu',
@@ -317,11 +332,16 @@ const ESIM_COPY: Record<
     emptyTitle: 'No eSIM profiles purchased yet',
     emptyDesc: 'Pick any data plan from the store to generate your QR code and SM-DP+ credentials immediately.',
     cancelled: 'Cancelled',
+    pendingProvisioning: 'Provisioning',
+    pendingTitle: 'Order Received — Provisioning Your eSIM',
+    pendingDesc: 'Our team is preparing your official QR code & installation details. You will be notified as soon as it is ready.',
+    instantReadyTag: 'Instant Delivery ✓',
+    onDemandTag: 'Fast Activation',
     readyToInstall: 'Ready to Install',
     planValidity: 'Plan & Validity:',
     scanQrNote: 'Scan with your camera or go to Settings > Add eSIM',
     openManualGuide: 'Open Manual Setup & iOS / Android Guide',
-    modalTitle: 'Instant eSIM Activation Portal',
+    modalTitle: 'eSIM Activation Portal',
     modalScanNote: 'Scan with another device or copy codes below for same-device setup',
     smdpLabel: 'SM-DP+ Address',
     actCodeLabel: 'Activation Code',
@@ -806,8 +826,17 @@ export const ESimWorkspace: React.FC<ESimWorkspaceProps> = ({
                         {/* Bottom Action Row: Price + Compact Buy CTA */}
                         <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.08]">
                           <div className="min-w-0">
-                            <div className="text-[15px] font-black font-mono tabular-nums text-cyan-300 leading-none">
-                              {formatPrice(plan.finalPriceUsd)}
+                            <div className="flex items-center gap-2">
+                              <span className="text-[15px] font-black font-mono tabular-nums text-cyan-300 leading-none">
+                                {formatPrice(plan.finalPriceUsd)}
+                              </span>
+                              <span
+                                className={`text-[10px] font-bold ${
+                                  (plan.stockCount || 0) > 0 ? 'text-emerald-400' : 'text-cyan-400/80'
+                                }`}
+                              >
+                                {(plan.stockCount || 0) > 0 ? c.instantReadyTag : c.onDemandTag}
+                              </span>
                             </div>
                             <div
                               className="text-[10px] text-slate-500 font-mono truncate mt-0.5"
@@ -906,11 +935,23 @@ export const ESimWorkspace: React.FC<ESimWorkspaceProps> = ({
                         </div>
                       </div>
                     </div>
-                    <span className="text-xs font-bold text-emerald-400 flex items-center gap-1">
+                    <span
+                      className={`text-xs font-bold flex items-center gap-1 ${
+                        activeSelectedESim.status === 'CANCELLED'
+                          ? 'text-rose-400'
+                          : activeSelectedESim.status === 'PENDING_PROVISIONING' ||
+                            !activeSelectedESim.lpaString
+                          ? 'text-amber-300'
+                          : 'text-emerald-400'
+                      }`}
+                    >
                       <CheckCircle2 className="w-3.5 h-3.5" />
                       <span>
                         {activeSelectedESim.status === 'CANCELLED'
                           ? c.cancelled
+                          : activeSelectedESim.status === 'PENDING_PROVISIONING' ||
+                            !activeSelectedESim.lpaString
+                          ? c.pendingProvisioning
                           : c.readyToInstall}
                       </span>
                     </span>
@@ -925,24 +966,39 @@ export const ESimWorkspace: React.FC<ESimWorkspaceProps> = ({
                   </div>
                 </div>
 
-                <div className="p-5 rounded-xl bg-white border border-slate-200 flex flex-col items-center justify-center text-center space-y-3">
-                  <QRCodeSVG
-                    value={activeSelectedESim.lpaString}
-                    size={164}
-                    level="M"
-                    includeMargin={false}
-                  />
-                  <div className="text-xs font-bold text-slate-900">{c.scanQrNote}</div>
-                </div>
+                {activeSelectedESim.status === 'PENDING_PROVISIONING' ||
+                !activeSelectedESim.lpaString ? (
+                  <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/35 text-center space-y-2.5">
+                    <WaitingSignalOrb
+                      size="sm"
+                      tone="cyan"
+                      variant="radar"
+                      label={c.pendingTitle}
+                    />
+                    <p className="text-xs text-slate-300 leading-relaxed">{c.pendingDesc}</p>
+                  </div>
+                ) : (
+                  <>
+                    <div className="p-5 rounded-xl bg-white border border-slate-200 flex flex-col items-center justify-center text-center space-y-3">
+                      <QRCodeSVG
+                        value={activeSelectedESim.lpaString}
+                        size={164}
+                        level="M"
+                        includeMargin={false}
+                      />
+                      <div className="text-xs font-bold text-slate-900">{c.scanQrNote}</div>
+                    </div>
 
-                <button
-                  type="button"
-                  onClick={() => setProvisioningOrder(activeSelectedESim)}
-                  className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-l from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer btn-solid-white"
-                >
-                  <Sparkles className="w-4 h-4" />
-                  <span>{c.openManualGuide}</span>
-                </button>
+                    <button
+                      type="button"
+                      onClick={() => setProvisioningOrder(activeSelectedESim)}
+                      className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-l from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer btn-solid-white"
+                    >
+                      <Sparkles className="w-4 h-4" />
+                      <span>{c.openManualGuide}</span>
+                    </button>
+                  </>
+                )}
               </div>
             )}
           </section>
@@ -977,80 +1033,98 @@ export const ESimWorkspace: React.FC<ESimWorkspaceProps> = ({
 
             <div className="p-5 grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
               <div className="md:col-span-6 space-y-3">
-                <div className="p-4 rounded-xl bg-white flex flex-col items-center justify-center text-center space-y-2">
-                  <QRCodeSVG
-                    value={provisioningOrder.lpaString}
-                    size={160}
-                    level="M"
-                    includeMargin={false}
-                  />
-                  <span className="text-[11px] font-bold text-slate-800">{c.modalScanNote}</span>
-                </div>
+                {provisioningOrder.status === 'PENDING_PROVISIONING' ||
+                !provisioningOrder.lpaString ? (
+                  <div className="p-5 rounded-xl bg-amber-500/10 border border-amber-500/35 text-center space-y-3">
+                    <WaitingSignalOrb
+                      size="sm"
+                      tone="cyan"
+                      variant="radar"
+                      label={c.pendingTitle}
+                    />
+                    <p className="text-xs text-slate-200 leading-relaxed">{c.pendingDesc}</p>
+                    <div className="text-[11px] font-mono text-amber-300">
+                      Order ID: {provisioningOrder.id}
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="p-4 rounded-xl bg-white flex flex-col items-center justify-center text-center space-y-2">
+                      <QRCodeSVG
+                        value={provisioningOrder.lpaString}
+                        size={160}
+                        level="M"
+                        includeMargin={false}
+                      />
+                      <span className="text-[11px] font-bold text-slate-800">{c.modalScanNote}</span>
+                    </div>
 
-                <div className="space-y-2">
-                  <div className="p-2.5 rounded-xl bg-[#070A12] border border-white/10 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-[10px] text-slate-400">{c.smdpLabel}</div>
-                      <div className="text-xs font-mono font-bold text-cyan-300 truncate" dir="ltr">
-                        {provisioningOrder.smdpAddress}
+                    <div className="space-y-2">
+                      <div className="p-2.5 rounded-xl bg-[#070A12] border border-white/10 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-[10px] text-slate-400">{c.smdpLabel}</div>
+                          <div className="text-xs font-mono font-bold text-cyan-300 truncate" dir="ltr">
+                            {provisioningOrder.smdpAddress}
+                          </div>
+                        </div>
+                        <button
+                          onClick={() => handleCopy(provisioningOrder.smdpAddress, 'modal-smdp')}
+                          className="px-2.5 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-bold shrink-0 cursor-pointer flex items-center gap-1 btn-solid-white"
+                        >
+                          {copiedField === 'modal-smdp' ? (
+                            <Check className="w-3.5 h-3.5" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          <span>{copiedField === 'modal-smdp' ? c.copied : c.copy}</span>
+                        </button>
+                      </div>
+
+                      <div className="p-2.5 rounded-xl bg-[#070A12] border border-white/10 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-[10px] text-slate-400">{c.actCodeLabel}</div>
+                          <div
+                            className="text-xs font-mono font-bold text-emerald-300 truncate"
+                            dir="ltr"
+                          >
+                            {provisioningOrder.activationCode}
+                          </div>
+                        </div>
+                        <button
+                          onClick={() => handleCopy(provisioningOrder.activationCode, 'modal-act')}
+                          className="px-2.5 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-bold shrink-0 cursor-pointer flex items-center gap-1 btn-solid-white"
+                        >
+                          {copiedField === 'modal-act' ? (
+                            <Check className="w-3.5 h-3.5" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          <span>{copiedField === 'modal-act' ? c.copied : c.copy}</span>
+                        </button>
+                      </div>
+
+                      <div className="p-2.5 rounded-xl bg-[#070A12] border border-white/10 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-[10px] text-slate-400">{c.lpaLabel}</div>
+                          <div className="text-xs font-mono text-white truncate" dir="ltr">
+                            {provisioningOrder.lpaString}
+                          </div>
+                        </div>
+                        <button
+                          onClick={() => handleCopy(provisioningOrder.lpaString, 'modal-lpa')}
+                          className="px-2.5 py-1.5 rounded-lg bg-cyan-600 text-white text-xs font-bold shrink-0 cursor-pointer flex items-center gap-1 btn-solid-white"
+                        >
+                          {copiedField === 'modal-lpa' ? (
+                            <Check className="w-3.5 h-3.5" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          <span>{copiedField === 'modal-lpa' ? c.copied : c.copyLpa}</span>
+                        </button>
                       </div>
                     </div>
-                    <button
-                      onClick={() => handleCopy(provisioningOrder.smdpAddress, 'modal-smdp')}
-                      className="px-2.5 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-bold shrink-0 cursor-pointer flex items-center gap-1 btn-solid-white"
-                    >
-                      {copiedField === 'modal-smdp' ? (
-                        <Check className="w-3.5 h-3.5" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                      <span>{copiedField === 'modal-smdp' ? c.copied : c.copy}</span>
-                    </button>
-                  </div>
-
-                  <div className="p-2.5 rounded-xl bg-[#070A12] border border-white/10 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-[10px] text-slate-400">{c.actCodeLabel}</div>
-                      <div
-                        className="text-xs font-mono font-bold text-emerald-300 truncate"
-                        dir="ltr"
-                      >
-                        {provisioningOrder.activationCode}
-                      </div>
-                    </div>
-                    <button
-                      onClick={() => handleCopy(provisioningOrder.activationCode, 'modal-act')}
-                      className="px-2.5 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-bold shrink-0 cursor-pointer flex items-center gap-1 btn-solid-white"
-                    >
-                      {copiedField === 'modal-act' ? (
-                        <Check className="w-3.5 h-3.5" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                      <span>{copiedField === 'modal-act' ? c.copied : c.copy}</span>
-                    </button>
-                  </div>
-
-                  <div className="p-2.5 rounded-xl bg-[#070A12] border border-white/10 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-[10px] text-slate-400">{c.lpaLabel}</div>
-                      <div className="text-xs font-mono text-white truncate" dir="ltr">
-                        {provisioningOrder.lpaString}
-                      </div>
-                    </div>
-                    <button
-                      onClick={() => handleCopy(provisioningOrder.lpaString, 'modal-lpa')}
-                      className="px-2.5 py-1.5 rounded-lg bg-cyan-600 text-white text-xs font-bold shrink-0 cursor-pointer flex items-center gap-1 btn-solid-white"
-                    >
-                      {copiedField === 'modal-lpa' ? (
-                        <Check className="w-3.5 h-3.5" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                      <span>{copiedField === 'modal-lpa' ? c.copied : c.copyLpa}</span>
-                    </button>
-                  </div>
-                </div>
+                  </>
+                )}
               </div>
 
               <div className="md:col-span-6 space-y-3">

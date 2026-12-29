@@ -126,6 +126,7 @@ export interface ActiveSmsOrder {
   expiresAt: number;
   cancelAvailableAt?: number;
   cancelLockSec?: number;
+  cancelLockedByParent?: boolean;
   isLiveApi: boolean;
 }
 
@@ -143,7 +144,7 @@ export interface ActiveESimOrder {
   smdpAddress: string;
   activationCode: string;
   lpaString: string;
-  status: 'READY_TO_INSTALL' | 'ACTIVE' | 'EXPIRED' | 'CANCELLED';
+  status: 'PENDING_PROVISIONING' | 'READY_TO_INSTALL' | 'ACTIVE' | 'EXPIRED' | 'CANCELLED';
   baseCostUsd?: number;
   priceUsd: number;
   priceSyp: number;
@@ -490,6 +491,7 @@ export interface ActivityLogEntry {
     | 'SMS_OTP'
     | 'SMS_CANCEL'
     | 'ESIM_BUY'
+    | 'ESIM_BUY_PENDING'
     | 'ESIM_CANCEL'
     | 'TOPUP_REQUEST'
     | 'TOPUP_APPROVE'
