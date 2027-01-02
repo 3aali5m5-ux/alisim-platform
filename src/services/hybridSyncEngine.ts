@@ -212,7 +212,7 @@ export const DEFAULT_HERO_SLIDES: HeroSlideItem[] = [
   {
     id: 'slide-wallet-auto',
     imageUrl: '/src/assets/images/slider_instant_wallet_1795293595935.jpg',
-    titleAr: 'شحن رصيد تلقائي عبر شام كاش وباينانس',
+    titleAr: 'شحن رصيد سهل وسريع عبر باينانس وشام كاش',
     subtitleAr: 'تحديث آلي لأسعار الصرف وعملات متعددة (USD / USDT / SYP / TRY) على مدار الساعة.',
     ctaLabelAr: 'شحن المحفظة',
     ctaAction: 'wallet',
@@ -234,7 +234,7 @@ export const DEFAULT_CMS_CONFIG: SiteCmsConfig = {
   sliderTransitionStyle: 'cube3d',
   announcementEnabled: true,
   announcementText:
-    'أهلاً بكم في منصة AliSMS — شحن تلقائي فوري عبر Binance Pay وشام كاش، وتحديث لحظي لأسعار العملات وتفعيل مباشر للأرقام وشرائح eSIM.',
+    'أهلاً بكم في منصة AliSMS — شحن سهل عبر Binance Pay وشام كاش، وتحديث لحظي لأسعار العملات وتفعيل مباشر للأرقام وشرائح eSIM.',
   announcementSpeed: 'normal',
   announcementPaused: false,
   supportWhatsapp: '',

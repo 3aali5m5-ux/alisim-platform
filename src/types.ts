@@ -195,7 +195,6 @@ export interface PlatformSettings {
   binanceUsdtBep20?: string;
   hasBinanceApiKeys?: boolean;
   hasGoogleOAuth?: boolean;
-  hasShamCashWebhookSecret?: boolean;
   hasSupabaseConfig?: boolean;
   supabaseTablesReady?: boolean;
   supabaseStatusMessage?: string;
@@ -335,36 +334,6 @@ export interface KycVerificationRecord {
   submittedAt: number;
   reviewedAt?: number;
   reviewedBy?: string;
-}
-
-export interface ShamCashTransferLogItem {
-  id: string;
-  transactionId: string;
-  normalizedTxId: string;
-  amount: number;
-  currency: 'USD' | 'SYP' | 'TRY';
-  equivalentUsd: number;
-  rawText?: string;
-  sourceApp?: string;
-  status: 'UNCLAIMED' | 'CLAIMED' | 'REJECTED';
-  matchedTopUpId?: string;
-  claimedByUserId?: string;
-  receivedAt: number;
-  claimedAt?: number;
-}
-
-export interface ShamCashWebhookDebugLogItem {
-  id: string;
-  at: number;
-  endpoint: string;
-  status: number;
-  outcome: string;
-  contentType?: string;
-  rawPreview?: string;
-  parsedTxId?: string;
-  parsedAmount?: number;
-  parsedCurrency?: string;
-  detail?: string;
 }
 
 export interface AuthUserSession {
@@ -802,6 +771,13 @@ export interface DigitalCatalogProduct {
   purchaseRequirements?: DigitalProductRequirements;
   providerId: string;
   offersCount?: number;
+  collapsedCount?: number;
+  warrantyHours?: number;
+  warrantyBucket?: string;
+  warrantyLabelAr?: string;
+  warrantyLabelEn?: string;
+  warrantyLabelTr?: string;
+  warrantyIsFull?: boolean;
   cheapestProviderName?: string;
   allOffers?: DigitalCatalogOffer[];
 }
@@ -825,6 +801,8 @@ export interface DigitalOrderRecord {
   productType: DigitalProductType;
   deliveryMode?: 'auto_api' | 'manual';
   manualDeliveryNote?: string;
+  productDescription?: string;
+  usageInstructions?: string;
   customerInput?: string;
   quantity: number;
   bonusQuantity?: number;
@@ -851,5 +829,82 @@ export interface DigitalStoreConfig {
   vndToUsdRate: number;
 }
 
+export interface DigitalAiGuideSpec {
+  key: 'format' | 'duration' | 'warranty' | 'devices' | 'type' | 'region';
+  label: string;
+  value: string;
+  isLtr?: boolean;
+}
 
+export interface DigitalAiGuide {
+  cacheKey: string;
+  targetLang: AppLanguage;
+  detectedSourceLang?: string;
+  title?: string;
+  summary?: string;
+  specs: DigitalAiGuideSpec[];
+  steps: string[];
+  warnings: string[];
+  updatedAt: number;
+  cached?: boolean;
+}
 
+export interface DigitalCatalogLocalizedEntry {
+  cacheKey: string;
+  targetLang: AppLanguage;
+  title: string;
+  summary: string;
+  specs: DigitalAiGuideSpec[];
+  steps: string[];
+  warnings: string[];
+  updatedAt: number;
+}
+
+export type DigitalWarrantyClaimStatus =
+  | 'pending'
+  | 'under_review'
+  | 'replaced'
+  | 'refunded'
+  | 'rejected';
+
+export type DigitalWarrantyIssueType =
+  | 'not_working'
+  | 'wrong_credentials'
+  | 'stopped_early'
+  | 'missing_features'
+  | 'other';
+
+export type DigitalWarrantyEligibility =
+  | 'covered'
+  | 'login_only'
+  | 'expired'
+  | 'no_warranty'
+  | 'unspecified';
+
+export interface DigitalWarrantyClaim {
+  id: string;
+  orderId: string;
+  userId: string;
+  userName?: string;
+  userEmail?: string;
+  productId: string;
+  productName: string;
+  priceUsd: number;
+  purchasedAt: number;
+  warrantyLabelAr: string;
+  warrantyLabelEn: string;
+  warrantyLabelTr: string;
+  warrantyHours: number;
+  warrantyExpiresAt: number | null;
+  eligibility: DigitalWarrantyEligibility;
+  issueType: DigitalWarrantyIssueType;
+  description: string;
+  evidenceImage?: string;
+  status: DigitalWarrantyClaimStatus;
+  adminNote?: string;
+  replacementData?: string;
+  refundedUsd?: number;
+  createdAt: number;
+  updatedAt: number;
+  resolvedAt?: number;
+}

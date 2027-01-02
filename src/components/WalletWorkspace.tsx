@@ -22,10 +22,6 @@ import {
   Lock,
   RefreshCw,
   Timer,
-  BadgeCheck,
-  Camera,
-  IdCard,
-  ShieldAlert,
   Search,
   Filter,
   XCircle,
@@ -39,7 +35,6 @@ import {
   AppLanguage,
   PaymentGatewayCustomField,
   ManagedUserAccount,
-  KycStatus,
 } from '../types';
 import {
   formatCurrencyAmount,
@@ -49,7 +44,6 @@ import {
 import {
   WaitingSignalOrb,
   PaymentMonitorCard,
-  KycReviewScannerVisual,
   IndeterminateScanBar,
 } from './LoadingVisuals';
 import { t } from '../i18n';
@@ -90,8 +84,6 @@ interface WalletWorkspaceProps {
     message: string;
     pendingReview?: boolean;
   }) => void;
-  onKycUpdated?: (status: KycStatus, rejectionReason?: string | null) => void;
-  onShamCashAutoCredited?: (matchedReq: TopUpOrderRequest, newBalanceUsd: number) => void;
   onRedeemVoucher?: (
     code: string
   ) => Promise<{ ok: boolean; message: string; creditedUsd?: number }>;
@@ -185,8 +177,6 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
   paymentHistory,
   onSubmitTopUpRequest,
   onInvoicePaid,
-  onKycUpdated,
-  onShamCashAutoCredited,
   onRedeemVoucher,
   onRequireAuth,
   transferMemoTag,
@@ -365,26 +355,9 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
     text: string;
   } | null>(null);
 
-  // ShamCash KYC Verification & MacroDroid Auto-Match Monitor state
-  const [kycStatusState, setKycStatusState] = useState<KycStatus>(
-    authUser?.kycStatus || 'NOT_SUBMITTED'
-  );
-  const [kycRejectionReasonState, setKycRejectionReasonState] = useState<string | null>(
-    authUser?.kycRejectionReason || null
-  );
-  const [kycFullName, setKycFullName] = useState(authUser?.nameAr || '');
-  const [kycDocNumber, setKycDocNumber] = useState('');
-  const [kycFrontImg, setKycFrontImg] = useState('');
-  const [kycBackImg, setKycBackImg] = useState('');
-  const [kycSelfieImg, setKycSelfieImg] = useState('');
-  const [kycUploadingSlot, setKycUploadingSlot] = useState<'front' | 'back' | 'selfie' | null>(null);
-  const [kycSubmitting, setKycSubmitting] = useState(false);
-  const [kycRefreshing, setKycRefreshing] = useState(false);
-  const [kycFeedback, setKycFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
-    null
-  );
-  const [pendingShamCashReqId, setPendingShamCashReqId] = useState<string | null>(null);
-  const [shamCashPollElapsedSec, setShamCashPollElapsedSec] = useState(0);
+  // Syriatel Cash Auto-Match Monitor state & ShamCash currency switcher (manual review)
+  const [pendingSyriatelReqId, setPendingSyriatelReqId] = useState<string | null>(null);
+  const [syriatelPollElapsedSec, setSyriatelPollElapsedSec] = useState(0);
   const [shamCashCurrency, setShamCashCurrency] = useState<'USD' | 'SYP'>('USD');
 
   // Gift Card / Voucher Redemption state
@@ -394,41 +367,6 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
     type: 'success' | 'error';
     text: string;
   } | null>(null);
-
-  useEffect(() => {
-    if (authUser?.kycStatus) {
-      setKycStatusState(authUser.kycStatus);
-    } else if (!authUser) {
-      setKycStatusState('NOT_SUBMITTED');
-    }
-    setKycRejectionReasonState(authUser?.kycRejectionReason || null);
-    if (authUser?.nameAr && !kycFullName) {
-      setKycFullName(authUser.nameAr);
-    }
-  }, [authUser]);
-
-  const fetchMyKycStatus = useCallback(async () => {
-    if (!authToken) return;
-    setKycRefreshing(true);
-    try {
-      const res = await fetch('/api/kyc/me', {
-        headers: { Authorization: `Bearer ${authToken}` },
-      });
-      if (!res.ok) return;
-      const data = await res.json();
-      const nextStatus: KycStatus =
-        data.kycStatus || data.status || data.record?.status || 'NOT_SUBMITTED';
-      const nextReason: string | null =
-        data.rejectionReason || data.kycRejectionReason || data.record?.rejectionReason || null;
-      setKycStatusState(nextStatus);
-      setKycRejectionReasonState(nextReason);
-      onKycUpdated?.(nextStatus, nextReason);
-    } catch {
-      // ignore network error
-    } finally {
-      setKycRefreshing(false);
-    }
-  }, [authToken, onKycUpdated]);
 
   const selectedGateway = useMemo(
     () => enabledGateways.find((g) => g.id === selectedGatewayId) || enabledGateways[0],
@@ -444,27 +382,21 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
 
   const isShamCashGateway = Boolean(selectedGateway && selectedGateway.code === 'shamcash');
 
+  // Live Webhook Auto-Match Polling for Pending Syriatel Cash Top-Up
   useEffect(() => {
-    if (isShamCashGateway && authToken) {
-      fetchMyKycStatus();
-    }
-  }, [isShamCashGateway, authToken, fetchMyKycStatus]);
-
-  // Live MacroDroid Webhook Auto-Match Polling for Pending ShamCash Top-Up
-  useEffect(() => {
-    if (!pendingShamCashReqId || !authToken) return;
+    if (!pendingSyriatelReqId || !authToken) return;
     let cancelled = false;
-    setShamCashPollElapsedSec(0);
+    setSyriatelPollElapsedSec(0);
 
     const tickTimer = window.setInterval(() => {
-      setShamCashPollElapsedSec((s) => s + 1);
+      setSyriatelPollElapsedSec((s) => s + 1);
     }, 1000);
 
     const pollTimer = window.setInterval(async () => {
       if (cancelled) return;
       try {
         const res = await fetch(
-          `/api/topups/${encodeURIComponent(pendingShamCashReqId)}/status`,
+          `/api/topups/${encodeURIComponent(pendingSyriatelReqId)}/status`,
           {
             headers: { Authorization: `Bearer ${authToken}` },
           }
@@ -475,18 +407,17 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
         if (st === 'APPROVED') {
           window.clearInterval(pollTimer);
           window.clearInterval(tickTimer);
-          setPendingShamCashReqId(null);
+          setPendingSyriatelReqId(null);
           setFeedback({
             type: 'success',
-            text: `تم التحقق التلقائي من الحوالة (#${data.request.referenceId}) عبر ${data.request.gatewayNameAr || 'شام كاش'} وإضافة $${Number(
+            text: `تم التحقق التلقائي من الحوالة (#${data.request.referenceId}) عبر ${data.request.gatewayNameAr || 'سيرياتيل كاش'} وإضافة $${Number(
               data.request.equivalentUsd || 0
             ).toFixed(2)} إلى محفظتك فوراً!`,
           });
-          onShamCashAutoCredited?.(data.request, Number(data.walletUsd ?? walletUsd));
         } else if (st === 'REJECTED') {
           window.clearInterval(pollTimer);
           window.clearInterval(tickTimer);
-          setPendingShamCashReqId(null);
+          setPendingSyriatelReqId(null);
           setFeedback({
             type: 'error',
             text: `تم رفض طلب الشحن: ${data.request.rejectionReason || 'يرجى مراجعة بيانات الحوالة.'}`,
@@ -508,7 +439,7 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
       window.clearInterval(tickTimer);
       window.clearTimeout(stopTimeout);
     };
-  }, [pendingShamCashReqId, authToken, onShamCashAutoCredited, walletUsd]);
+  }, [pendingSyriatelReqId, authToken]);
 
   const isAutomatedGateway = Boolean(
     selectedGateway &&
@@ -643,93 +574,6 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
     }
   };
 
-  const handleKycImagePick = async (
-    slot: 'front' | 'back' | 'selfie',
-    e: React.ChangeEvent<HTMLInputElement>
-  ) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    if (!ALLOWED_IMAGE_MIME.includes(file.type)) {
-      setKycFeedback({ type: 'error', text: 'يرجى اختيار صورة بصيغة PNG أو JPG أو WEBP فقط.' });
-      return;
-    }
-    if (file.size > MAX_RECEIPT_RAW_BYTES) {
-      setKycFeedback({ type: 'error', text: 'حجم الصورة الأصلية يجب أن لا يتجاوز 10 ميغابايت.' });
-      return;
-    }
-    setKycUploadingSlot(slot);
-    setKycFeedback(null);
-    try {
-      const { dataUrl } = await compressReceiptImageToDataUrl(file);
-      if (slot === 'front') setKycFrontImg(dataUrl);
-      else if (slot === 'back') setKycBackImg(dataUrl);
-      else setKycSelfieImg(dataUrl);
-    } catch {
-      setKycFeedback({ type: 'error', text: 'تعذر معالجة الصورة، يرجى اختيار صورة واضحة أخرى.' });
-    } finally {
-      setKycUploadingSlot(null);
-    }
-  };
-
-  const handleSubmitKyc = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!authToken) {
-      onRequireAuth?.();
-      return;
-    }
-    if (kycFullName.trim().length < 3) {
-      setKycFeedback({ type: 'error', text: 'يرجى إدخال الاسم الكامل المطابق للهوية.' });
-      return;
-    }
-    if (kycDocNumber.trim().length < 4) {
-      setKycFeedback({ type: 'error', text: 'يرجى إدخال رقم الهوية الوطنية أو جواز السفر.' });
-      return;
-    }
-    if (!kycFrontImg || !kycBackImg || !kycSelfieImg) {
-      setKycFeedback({
-        type: 'error',
-        text: 'يرجى رفع الصور الثلاث المطلوبة: الوجه الأمامي للهوية، الوجه الخلفي، وسيلفي وأنت تحمل الهوية.',
-      });
-      return;
-    }
-
-    setKycSubmitting(true);
-    setKycFeedback(null);
-    try {
-      const res = await fetch('/api/kyc/submit', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({
-          fullName: kycFullName.trim(),
-          documentNumber: kycDocNumber.trim(),
-          idFrontImageUrl: kycFrontImg,
-          idBackImageUrl: kycBackImg,
-          selfieWithIdImageUrl: kycSelfieImg,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setKycFeedback({ type: 'error', text: data.error || 'تعذر إرسال طلب توثيق الهوية.' });
-        return;
-      }
-      setKycStatusState('PENDING');
-      setKycRejectionReasonState(null);
-      onKycUpdated?.('PENDING', null);
-      setKycFeedback({
-        type: 'success',
-        text: data.message || 'تم إرسال وثائق الهوية للمراجعة، سيتم تفعيل شام كاش فور اعتمادها!',
-      });
-    } catch {
-      setKycFeedback({ type: 'error', text: 'تعذر الاتصال بالخادم، حاول مجدداً.' });
-    } finally {
-      setKycSubmitting(false);
-    }
-  };
-
   const copyText = (key: string, text: string) => {
     navigator.clipboard.writeText(text);
     setCopiedKey(key);
@@ -744,7 +588,6 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
     setReceiptCompressionMeta(null);
     setFeedback(null);
     setDirectFeedback(null);
-    setKycFeedback(null);
   };
 
   const handleReceiptPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -951,12 +794,12 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
         setReceiptFileName('');
         setReceiptCompressionMeta(null);
         if (
-          (selectedGateway.code === 'shamcash' || selectedGateway.code === 'syriatel') &&
+          selectedGateway.code === 'syriatel' &&
           !res.isAutoVerified &&
           res.topUp?.id &&
           res.topUp.status === 'PENDING'
         ) {
-          setPendingShamCashReqId(res.topUp.id);
+          setPendingSyriatelReqId(res.topUp.id);
         }
       } else {
         setFeedback({ type: 'error', text: res.message });
@@ -1171,7 +1014,7 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
                         {lang === 'tr' ? 'Anında' : lang === 'en' ? 'Instant' : 'تلقائي فوري'}
                       </span>
                     )}
-                    {(gw.showVerificationBadge ?? gw.code === 'shamcash') && (
+                    {Boolean(gw.showVerificationBadge) && (
                       <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/35 text-[10px] font-bold text-amber-300 shrink-0">
                         {lang === 'tr'
                           ? 'Doğrulama Gerekli'
@@ -1216,8 +1059,7 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
                         {lang === 'tr' ? 'Anında' : lang === 'en' ? 'Instant' : 'تلقائي فوري'}
                       </span>
                     )}
-                    {(selectedGateway.showVerificationBadge ??
-                      selectedGateway.code === 'shamcash') && (
+                    {Boolean(selectedGateway.showVerificationBadge) && (
                       <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/35 text-[10px] font-bold text-amber-300">
                         {lang === 'tr'
                           ? 'Doğrulama Gerekli'
@@ -1447,241 +1289,30 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
                   </button>
                 </form>
               </div>
-            ) : isShamCashGateway && (!authToken || !authUser) ? (
-              /* SHAMCASH LOGIN REQUIRED GATE */
-              <div className="p-6 rounded-2xl bg-[#070A12] border border-amber-500/35 text-center space-y-3">
-                <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-400/35 text-amber-300 flex items-center justify-center mx-auto">
-                  <Lock className="w-6 h-6" />
-                </div>
-                <h4 className="text-sm font-black text-white">
-                  الشحن عبر شام كاش يتطلب تسجيل الدخول وتوثيق الهوية
-                </h4>
-                <p className="text-xs text-slate-400 leading-relaxed max-w-md mx-auto">
-                  لحماية الحسابات وتفعيل التحقق التلقائي الفوري عبر شام كاش، يرجى تسجيل الدخول أولاً ثم إكمال توثيق الهوية (KYC).
-                </p>
-                <button
-                  type="button"
-                  onClick={() => onRequireAuth?.()}
-                  className="px-6 py-2.5 rounded-xl bg-gradient-to-l from-indigo-600 to-cyan-600 text-white text-xs font-extrabold cursor-pointer btn-solid-white"
-                >
-                  تسجيل الدخول للمتابعة
-                </button>
-              </div>
-            ) : isShamCashGateway && kycStatusState !== 'APPROVED' ? (
-              /* SHAMCASH MANDATORY KYC IDENTITY VERIFICATION FORM */
-              <div className="space-y-4">
-                <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-400/40 flex items-start gap-2.5">
-                  <ShieldAlert className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
-                  <div className="space-y-1 flex-1">
-                    <div className="text-xs sm:text-sm font-black text-amber-200">
-                      توثيق الهوية (KYC) إلزامي قبل استخدام شام كاش
-                    </div>
-                    <p className="text-[11px] text-slate-300 leading-relaxed">
-                      بوابة شام كاش التلقائية مخصّصة للحسابات الموثّقة فقط. ارفع صورة الهوية من الأمام والخلف مع صورة سيلفي واضحة وأنت تحمل الهوية لتفعيل الشحن الفوري.
-                    </p>
-                  </div>
-                </div>
-
-                {kycStatusState === 'PENDING' ? (
-                  <div className="scan-surface-sheen p-5 rounded-2xl bg-[#070A12] border border-amber-500/40 text-center space-y-3.5 flex flex-col items-center">
-                    <KycReviewScannerVisual />
-                    <h4 className="text-sm font-black text-white">
-                      طلب توثيق هويتك قيد المراجعة الآن
-                    </h4>
-                    <p className="text-xs text-slate-300 leading-relaxed max-w-md mx-auto">
-                      استلمت الإدارة صور الهوية الخاصة بك وتقوم بمراجعتها. سيصلك إشعار فوري داخل حسابك بمجرد الموافقة لتتمكن من الشحن عبر شام كاش تلقائياً.
-                    </p>
-                    <div className="w-full max-w-xs">
-                      <IndeterminateScanBar tone="amber" />
-                    </div>
-                    <button
-                      type="button"
-                      onClick={fetchMyKycStatus}
-                      disabled={kycRefreshing}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-cyan-300 cursor-pointer disabled:opacity-50"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${kycRefreshing ? 'animate-spin' : ''}`} />
-                      <span>تحديث حالة التوثيق</span>
-                    </button>
-                  </div>
-                ) : (
-                  <form onSubmit={handleSubmitKyc} className="space-y-3.5">
-                    {kycStatusState === 'REJECTED' && (
-                      <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/45 text-rose-200 text-xs font-bold flex items-start gap-2">
-                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
-                        <div>
-                          <div>تم رفض طلب التوثيق السابق:</div>
-                          <div className="text-rose-300 mt-0.5">
-                            {kycRejectionReasonState || 'الصور غير واضحة، يرجى إعادة إرسال صور واضحة.'}
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="text-xs font-bold text-slate-300 block mb-1">
-                          الاسم الكامل المطابق للهوية *
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          minLength={3}
-                          value={kycFullName}
-                          onChange={(e) => setKycFullName(e.target.value)}
-                          placeholder="الاسم الثلاثي كما في الهوية"
-                          className="w-full px-3.5 py-2.5 text-xs rounded-xl bg-[#070A12] border border-white/10 text-white focus:outline-none focus:border-cyan-400"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-xs font-bold text-slate-300 block mb-1">
-                          رقم الهوية / جواز السفر *
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          minLength={4}
-                          value={kycDocNumber}
-                          onChange={(e) => setKycDocNumber(e.target.value)}
-                          placeholder="الرقم الوطني أو رقم الجواز"
-                          dir="ltr"
-                          className="w-full px-3.5 py-2.5 text-xs font-mono rounded-xl bg-[#070A12] border border-white/10 text-white focus:outline-none focus:border-cyan-400"
-                        />
-                      </div>
-                    </div>
-
-                    {/* 3 Required KYC Photo Uploads */}
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                      {[
-                        {
-                          slot: 'front' as const,
-                          title: '1. الوجه الأمامي للهوية *',
-                          hint: 'صورة واضحة لوجه البطاقة',
-                          value: kycFrontImg,
-                          icon: IdCard,
-                        },
-                        {
-                          slot: 'back' as const,
-                          title: '2. الوجه الخلفي للهوية *',
-                          hint: 'صورة واضحة لظهر البطاقة',
-                          value: kycBackImg,
-                          icon: IdCard,
-                        },
-                        {
-                          slot: 'selfie' as const,
-                          title: '3. سيلفي مع الهوية *',
-                          hint: 'وجهك واضحاً وأنت تحمل الهوية',
-                          value: kycSelfieImg,
-                          icon: Camera,
-                        },
-                      ].map((item) => {
-                        const Icon = item.icon;
-                        const isLoadingSlot = kycUploadingSlot === item.slot;
-                        return (
-                          <div
-                            key={item.slot}
-                            className="p-3 rounded-xl bg-[#070A12] border border-white/10 flex flex-col justify-between gap-2"
-                          >
-                            <div>
-                              <div className="text-[11px] font-extrabold text-white flex items-center gap-1.5">
-                                <Icon className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                                <span>{item.title}</span>
-                              </div>
-                              <div className="text-[10px] text-slate-400 mt-0.5">{item.hint}</div>
-                            </div>
-
-                            {item.value ? (
-                              <div className="relative rounded-lg overflow-hidden border border-emerald-500/40 bg-black">
-                                <img
-                                  src={item.value}
-                                  alt={item.title}
-                                  onClick={() =>
-                                    setLightboxImage({ src: item.value, title: item.title })
-                                  }
-                                  className="w-full h-24 object-cover cursor-pointer"
-                                />
-                                <label className="block text-center py-1 bg-white/10 hover:bg-white/20 text-[10px] font-bold text-cyan-300 cursor-pointer">
-                                  تغيير الصورة
-                                  <input
-                                    type="file"
-                                    accept="image/png,image/jpeg,image/webp"
-                                    className="hidden"
-                                    onChange={(e) => handleKycImagePick(item.slot, e)}
-                                  />
-                                </label>
-                              </div>
-                            ) : (
-                              <label className="py-5 px-2 rounded-lg border-2 border-dashed border-cyan-500/35 hover:border-cyan-400 bg-[#0B0F1A] flex flex-col items-center justify-center gap-1 text-center cursor-pointer">
-                                <Upload className="w-4 h-4 text-cyan-400" />
-                                <span className="text-[11px] font-bold text-slate-200">
-                                  {isLoadingSlot ? 'جاري الضغط...' : 'اختيار / التقاط'}
-                                </span>
-                                <input
-                                  type="file"
-                                  accept="image/png,image/jpeg,image/webp"
-                                  className="hidden"
-                                  onChange={(e) => handleKycImagePick(item.slot, e)}
-                                />
-                              </label>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-
-                    {kycFeedback && (
-                      <div
-                        className={`p-3 rounded-xl border text-xs font-bold flex items-center gap-2 ${
-                          kycFeedback.type === 'success'
-                            ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                            : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
-                        }`}
-                      >
-                        {kycFeedback.type === 'success' ? (
-                          <CheckCircle2 className="w-4 h-4 shrink-0" />
-                        ) : (
-                          <AlertCircle className="w-4 h-4 shrink-0" />
-                        )}
-                        <span>{kycFeedback.text}</span>
-                      </div>
-                    )}
-
-                    <button
-                      type="submit"
-                      disabled={kycSubmitting || kycUploadingSlot !== null}
-                      className="w-full py-3 rounded-xl bg-gradient-to-l from-emerald-600 to-cyan-600 hover:from-emerald-500 hover:to-cyan-500 text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 shadow-lg cursor-pointer disabled:opacity-50 btn-solid-white"
-                    >
-                      <BadgeCheck className="w-4 h-4" />
-                      <span>
-                        {kycSubmitting
-                          ? 'جاري إرسال ملف التوثيق...'
-                          : 'إرسال الهوية وتفعيل الدفع عبر شام كاش'}
-                      </span>
-                    </button>
-                  </form>
-                )}
-              </div>
             ) : (
-              /* STANDARD & VERIFIED SHAMCASH MACRODROID-AUTO GATEWAYS FLOW */
+              /* STANDARD & MANUAL GATEWAYS FLOW (ShamCash is 100% manual transfer + receipt review, no KYC required) */
               <>
                 {isShamCashGateway && (
-                  <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 text-xs flex flex-wrap items-center justify-between gap-2">
+                  <div className="p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/30 text-cyan-200 text-xs flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 font-bold">
-                      <BadgeCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-                      <span>هويتك موثّقة ✓ — التحقق التلقائي الفوري من الحوالات مفعّل</span>
+                      <ShieldCheck className="w-4 h-4 text-cyan-400 shrink-0" />
+                      <span>
+                        {lang === 'tr'
+                          ? 'Manuel transfer ve yönetici onayı — dekontunuzu yükleyin, inceleme sonrası bakiye eklensin.'
+                          : lang === 'en'
+                          ? 'Manual transfer & review — upload your receipt and balance will be credited after verification.'
+                          : 'تحويل ومراجعة يدوية — أرسل الحوالة وأرفق صورة الإشعار ليتم التحقق وإضافة الرصيد.'}
+                      </span>
                     </div>
-                    <span className="px-2 py-0.5 rounded bg-emerald-500/25 text-emerald-200 text-[10px] font-black">
-                      شام كاش التلقائي
-                    </span>
                   </div>
                 )}
 
-                {pendingShamCashReqId && (
+                {pendingSyriatelReqId && (
                   <PaymentMonitorCard
                     mode="webhook"
                     tone="cyan"
-                    gatewayLabel={selectedGateway.nameAr || 'شام كاش'}
-                    elapsedSec={shamCashPollElapsedSec}
+                    gatewayLabel={selectedGateway.nameAr || 'سيرياتيل كاش'}
+                    elapsedSec={syriatelPollElapsedSec}
                     title="جاري المراقبة والمطابقة التلقائية الفورية..."
                     subtitle="النظام يراقب إشعارات الحوالات الواردة لحظياً؛ سيتم إضافة الرصيد إلى محفظتك تلقائياً فور وصول إشعار التحويل."
                   />
@@ -1858,10 +1489,10 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
                       </div>
                       <p className="text-[11px] text-slate-400 leading-relaxed">
                         {lang === 'tr'
-                          ? 'Aynı ShamCash hesabına USD veya SYP gönderebilirsiniz; bakiye gelen gerçek tutara göre otomatik olarak dolara çevrilip eklenir.'
+                          ? 'Aynı ShamCash hesabına USD veya SYP gönderebilirsiniz; dekontunuz yönetici tarafından incelendikten sonra tutar dolar olarak bakiyenize eklenir.'
                           : lang === 'en'
-                          ? 'Send either USD or SYP to the same ShamCash wallet; your account is automatically credited in USD based on the actual received transfer.'
-                          : 'يمكنك التحويل إلى نفس حساب شام كاش بالدولار أو بالليرة السورية، ويتم تحويل المبلغ تلقائياً إلى رصيدك بالدولار وفق المبلغ الواصل فعلياً.'}
+                          ? 'Send either USD or SYP to the same ShamCash wallet; after manual review of your receipt, the amount will be credited to your wallet in USD.'
+                          : 'يمكنك التحويل إلى نفس حساب شام كاش بالدولار أو بالليرة السورية، وبعد مراجعة إشعار التحويل يدوياً من الإدارة يُضاف الرصيد لمحفظتك بالدولار.'}
                       </p>
                     </div>
                   )}
@@ -2105,11 +1736,7 @@ export const WalletWorkspace: React.FC<WalletWorkspaceProps> = ({
                       <Sparkles className="w-4 h-4" />
                     )}
                     <span>
-                      {submitting
-                        ? isShamCashGateway
-                          ? 'جاري تفعيل المراقبة والمطابقة التلقائية...'
-                          : 'جاري إرسال الطلب...'
-                        : t(lang, 'submit_topup')}
+                      {submitting ? 'جاري إرسال الطلب...' : t(lang, 'submit_topup')}
                     </span>
                   </button>
                 </form>

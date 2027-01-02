@@ -72,6 +72,8 @@ import {
   Layers,
   FolderPlus,
   Hand,
+  Menu,
+  ChevronLeft,
 } from 'lucide-react';
 import {
   PlatformSettings,
@@ -104,8 +106,6 @@ import {
   FraudEventEntry,
   UserRiskProfile,
   KycVerificationRecord,
-  ShamCashTransferLogItem,
-  ShamCashWebhookDebugLogItem,
   BroadcastNotificationRecord,
   DigitalBotProviderView,
   DigitalCatalogProduct,
@@ -247,6 +247,12 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 }) => {
   const isSuperAdmin = userRole === 'ADMIN';
   const [activeSection, setActiveSection] = useState<AdminSectionId>('analytics');
+  const [adminNavSearch, setAdminNavSearch] = useState('');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [botsStoreTab, setBotsStoreTab] = useState<
+    'overview' | 'claims' | 'providers' | 'manual' | 'catalog'
+  >('overview');
+  const [paymentsTab, setPaymentsTab] = useState<'orders' | 'methods'>('orders');
 
   useEffect(() => {
     const moderatorAllowed: AdminSectionId[] = ['analytics', 'support', 'orders', 'payments', 'kyc'];
@@ -303,6 +309,20 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [savingBot, setSavingBot] = useState(false);
   const [syncingBotId, setSyncingBotId] = useState<string | null>(null);
   const [savingDigitalConfig, setSavingDigitalConfig] = useState(false);
+  const [digitalWarmStatus, setDigitalWarmStatus] = useState<{
+    running: boolean;
+    activeLang: 'ar' | 'tr' | 'en' | null;
+    lastError: string | null;
+    langs: Record<
+      'ar' | 'tr' | 'en',
+      { total: number; cached: number; missing: number; state: 'idle' | 'ready' | 'warming' | 'error' }
+    >;
+  } | null>(null);
+  const [triggeringDigitalWarm, setTriggeringDigitalWarm] = useState(false);
+  const [digitalWarrantyClaims, setDigitalWarrantyClaims] = useState<any[]>([]);
+  const [loadingWarrantyClaims, setLoadingWarrantyClaims] = useState(false);
+  const [resolvingClaimId, setResolvingClaimId] = useState<string | null>(null);
+  const [claimDrafts, setClaimDrafts] = useState<Record<string, { note: string; replacement: string }>>({});
   const [syncingDigitalOrders, setSyncingDigitalOrders] = useState(false);
 
   // Custom Manual Sections & Manual Products inside Digital Products
@@ -401,28 +421,12 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     setTopupsPage(1);
   }, [topupStatusFilter, topupGatewayFilter, topupDateFilter, topupSearchQuery, topupsPageSize]);
 
-  // KYC Verifications & ShamCash MacroDroid Automation state
+  // KYC Verifications state
   const [kycRecords, setKycRecords] = useState<KycVerificationRecord[]>([]);
   const [loadingKyc, setLoadingKyc] = useState(false);
   const [kycFilter, setKycFilter] = useState<'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED'>('PENDING');
   const [kycRejectReasonById, setKycRejectReasonById] = useState<Record<string, string>>({});
   const [reviewingKycUserId, setReviewingKycUserId] = useState<string | null>(null);
-  const [shamCashTransfers, setShamCashTransfers] = useState<ShamCashTransferLogItem[]>([]);
-  const [shamCashDebugLogs, setShamCashDebugLogs] = useState<ShamCashWebhookDebugLogItem[]>([]);
-  const [loadingShamCashTransfers, setLoadingShamCashTransfers] = useState(false);
-  const [shamCashEnvConfigured, setShamCashEnvConfigured] = useState(false);
-  const [shamCashKvConfigured, setShamCashKvConfigured] = useState(false);
-  const [shamCashSecretSource, setShamCashSecretSource] = useState<'kv' | 'env' | 'none'>('none');
-  const [shamCashSecretInput, setShamCashSecretInput] = useState('');
-  const [savingShamCashSecret, setSavingShamCashSecret] = useState(false);
-  const [shamCashTestText, setShamCashTestText] = useState('');
-  const [testingShamCashParser, setTestingShamCashParser] = useState(false);
-  const [shamCashTestResult, setShamCashTestResult] = useState<{
-    ok: boolean;
-    message: string;
-    parsed?: { transactionId: string; amount: number; currency: string };
-  } | null>(null);
-  const [copiedWebhookField, setCopiedWebhookField] = useState<string | null>(null);
 
   // Resellers & Distributors Program state (Super Admin only)
   const [resellerCfg, setResellerCfg] = useState<ResellerProgramConfig>({
@@ -552,7 +556,6 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     hasBscscanKey: boolean;
     maskedBscscanKey: string;
     hasSyriatelSecret: boolean;
-    hasShamCashSecret: boolean;
   }>({
     hasBinanceKey: Boolean(settings.hasBinanceApiKeys),
     maskedBinanceKey: '',
@@ -563,7 +566,6 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     hasBscscanKey: false,
     maskedBscscanKey: '',
     hasSyriatelSecret: false,
-    hasShamCashSecret: Boolean(settings.hasShamCashWebhookSecret),
   });
   const [binanceKeyInput, setBinanceKeyInput] = useState('');
   const [binanceSecretInput, setBinanceSecretInput] = useState('');
@@ -596,7 +598,6 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
         hasBscscanKey: Boolean(data.hasBscscanKey),
         maskedBscscanKey: String(data.maskedBscscanKey || ''),
         hasSyriatelSecret: Boolean(data.hasSyriatelSecret),
-        hasShamCashSecret: Boolean(data.hasShamCashSecret),
       });
       setBinanceBaseUrlInput(String(data.binanceApiBaseUrl || ''));
     } catch {
@@ -1207,105 +1208,6 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     }
   };
 
-  const fetchShamCashTransfers = async () => {
-    if (!authToken) return;
-    setLoadingShamCashTransfers(true);
-    try {
-      const res = await fetch('/api/admin/shamcash-transfers', {
-        headers: { Authorization: `Bearer ${authToken}` },
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setShamCashTransfers(Array.isArray(data.transfers) ? data.transfers : []);
-        setShamCashDebugLogs(Array.isArray(data.debugLogs) ? data.debugLogs : []);
-        setShamCashEnvConfigured(Boolean(data.envSecretConfigured));
-        setShamCashKvConfigured(Boolean(data.kvSecretConfigured));
-        setShamCashSecretSource(
-          data.secretSource === 'kv' || data.secretSource === 'env' ? data.secretSource : 'none'
-        );
-      }
-    } catch {
-      // ignore
-    } finally {
-      setLoadingShamCashTransfers(false);
-    }
-  };
-
-  const handleSaveShamCashSecret = async () => {
-    if (!authToken || !isSuperAdmin) return;
-    const sec = shamCashSecretInput.trim();
-    if (sec.length < 12) {
-      showSavedFeedback('مفتاح أمان الـ Webhook يجب أن يكون 12 محرفاً على الأقل.');
-      return;
-    }
-    setSavingShamCashSecret(true);
-    try {
-      const res = await fetch('/api/admin/shamcash-webhook-secret', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({ secret: sec }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        showSavedFeedback(data.error || 'تعذر حفظ مفتاح Webhook.');
-        return;
-      }
-      setShamCashSecretInput('');
-      setShamCashKvConfigured(true);
-      setShamCashSecretSource('kv');
-      showSavedFeedback(data.message || 'تم حفظ مفتاح Webhook بنجاح!');
-      fetchShamCashTransfers();
-    } finally {
-      setSavingShamCashSecret(false);
-    }
-  };
-
-  const handleTestShamCashParser = async () => {
-    if (!authToken || !isSuperAdmin) return;
-    const raw = shamCashTestText.trim();
-    if (!raw) {
-      setShamCashTestResult({ ok: false, message: 'ألصق نص إشعار شام كاش أولاً للاختبار.' });
-      return;
-    }
-    setTestingShamCashParser(true);
-    setShamCashTestResult(null);
-    try {
-      const res = await fetch('/api/admin/shamcash-webhook-test', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({ raw_text: raw }),
-      });
-      const data = await res.json();
-      if (data.ok && data.parsed) {
-        setShamCashTestResult({
-          ok: true,
-          message: `نجح الاستخراج ✓ — رقم العملية: #${data.parsed.transactionId} | المبلغ: ${data.parsed.amount} ${data.parsed.currency}`,
-          parsed: data.parsed,
-        });
-      } else {
-        setShamCashTestResult({
-          ok: false,
-          message: `لم يتم استخراج البيانات (${data.code || 'PARSE_ERROR'}): ${data.error || 'تأكد من وجود المبلغ ورقم الحوالة في النص.'}`,
-        });
-      }
-    } catch {
-      setShamCashTestResult({ ok: false, message: 'تعذر الاتصال بالخادم لاختبار النص.' });
-    } finally {
-      setTestingShamCashParser(false);
-    }
-  };
-
-  const copyWebhookText = (id: string, value: string) => {
-    void navigator.clipboard?.writeText(value);
-    setCopiedWebhookField(id);
-    window.setTimeout(() => setCopiedWebhookField((prev) => (prev === id ? null : prev)), 2000);
-  };
 
   const handleReviewKyc = async (userId: string, action: 'APPROVE' | 'REJECT') => {
     if (!authToken) return;
@@ -1341,7 +1243,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       );
       showSavedFeedback(
         action === 'APPROVE'
-          ? 'تم توثيق هوية المستخدم وتفعيل الدفع عبر شام كاش لحسابه ✓'
+          ? 'تم اعتماد توثيق هوية المستخدم بنجاح ✓'
           : 'تم رفض طلب التوثيق وإشعار المستخدم بالسبب.'
       );
     } finally {
@@ -1355,7 +1257,6 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       if (isSuperAdmin) {
         fetchResellersData();
         fetchSecurityData();
-        fetchShamCashTransfers();
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1472,6 +1373,107 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     },
     [authToken, isSuperAdmin, digitalProviderFilter, manSectionId]
   );
+
+  const fetchDigitalWarmStatus = useCallback(async () => {
+    if (!authToken || !isSuperAdmin) return;
+    try {
+      const res = await fetch('/api/admin/digital/ai-catalog/warm-status', {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.ok && data.langs) {
+        setDigitalWarmStatus({
+          running: Boolean(data.running),
+          activeLang: data.activeLang || null,
+          lastError: data.lastError || null,
+          langs: data.langs,
+        });
+      }
+    } catch {
+      // silent
+    }
+  }, [authToken, isSuperAdmin]);
+
+  const handleStartDigitalWarmAll = async () => {
+    if (!authToken || !isSuperAdmin) return;
+    setTriggeringDigitalWarm(true);
+    try {
+      const res = await fetch('/api/admin/digital/ai-catalog/warm', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ langs: ['ar', 'tr', 'en'] }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.ok && data.langs) {
+        setDigitalWarmStatus({
+          running: Boolean(data.running),
+          activeLang: data.activeLang || null,
+          lastError: data.lastError || null,
+          langs: data.langs,
+        });
+        showSavedFeedback('بدأ تجهيز المنتجات في الخلفية لجميع اللغات (العربية، التركية، الإنجليزية).');
+      }
+    } catch {
+      // silent
+    } finally {
+      setTriggeringDigitalWarm(false);
+    }
+  };
+
+  const fetchDigitalWarrantyClaimsAdmin = useCallback(async () => {
+    if (!authToken || !isSuperAdmin) return;
+    setLoadingWarrantyClaims(true);
+    try {
+      const res = await fetch('/api/admin/digital/warranty-claims', {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && Array.isArray(data?.claims)) {
+        setDigitalWarrantyClaims(data.claims);
+      }
+    } catch {
+      // silent
+    } finally {
+      setLoadingWarrantyClaims(false);
+    }
+  }, [authToken, isSuperAdmin]);
+
+  const handleResolveWarrantyClaim = async (
+    claimId: string,
+    action: 'under_review' | 'replaced' | 'refunded' | 'rejected'
+  ) => {
+    if (!authToken || !isSuperAdmin) return;
+    const draft = claimDrafts[claimId] || { note: '', replacement: '' };
+    setResolvingClaimId(claimId);
+    try {
+      const res = await fetch(`/api/admin/digital/warranty-claims/${encodeURIComponent(claimId)}/resolve`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          action,
+          adminNote: draft.note.trim() || undefined,
+          replacementData: draft.replacement.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.ok) {
+        showSavedFeedback('تم تحديث حالة طلب الضمان والتعويض وإشعار العميل.');
+        await fetchDigitalWarrantyClaimsAdmin();
+      } else {
+        showSavedFeedback(data?.error || 'تعذر تحديث طلب الضمان.');
+      }
+    } catch {
+      showSavedFeedback('تعذر الاتصال بالخادم.');
+    } finally {
+      setResolvingClaimId(null);
+    }
+  };
 
   const resetBotForm = () => {
     setEditingBotId(null);
@@ -1872,8 +1874,6 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   useEffect(() => {
     if (activeSection === 'kyc') {
       fetchKycRecords();
-    } else if (activeSection === 'payments' && isSuperAdmin) {
-      fetchShamCashTransfers();
     } else if (activeSection === 'broadcast' && isSuperAdmin) {
       fetchBroadcastsData();
     } else if (activeSection === 'vouchers' && isSuperAdmin) {
@@ -1886,9 +1886,19 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       fetchSecurityData();
     } else if (activeSection === 'bots_store' && isSuperAdmin) {
       fetchDigitalAdminOverview(digitalProviderFilter, false);
+      fetchDigitalWarmStatus();
+      fetchDigitalWarrantyClaimsAdmin();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSection, isSuperAdmin, authToken]);
+
+  useEffect(() => {
+    if (activeSection !== 'bots_store' || !isSuperAdmin || !digitalWarmStatus?.running) return;
+    const t = setInterval(() => {
+      void fetchDigitalWarmStatus();
+    }, 4000);
+    return () => clearInterval(t);
+  }, [activeSection, isSuperAdmin, digitalWarmStatus?.running, fetchDigitalWarmStatus]);
 
   const handleOpenArchivedReceipt = async (reqItem: TopUpOrderRequest) => {
     const title = `إشعار دفع ${reqItem.userNameAr} — #${reqItem.referenceId}`;
@@ -3035,98 +3045,197 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
   const pendingResellerAppsCount = resellerApps.filter((a) => a.status === 'PENDING').length;
   const pendingKycCount = kycRecords.filter((k) => k.status === 'PENDING').length;
+  const openWarrantyClaimsCount = digitalWarrantyClaims.filter(
+    (c) => c.status === 'pending' || c.status === 'under_review'
+  ).length;
+  const totalAttentionCount =
+    pendingTopUps.length + pendingKycCount + openSupportCount + openWarrantyClaimsCount;
 
-  const allNavSections: {
+  type NavItemDef = {
     id: AdminSectionId;
     label: string;
+    group: 'ops' | 'finance' | 'people' | 'store' | 'system';
+    keywords: string;
     icon: React.ElementType;
     badge?: number;
+    badgeTone?: 'amber' | 'rose' | 'cyan';
     moderatorAllowed?: boolean;
-  }[] = [
-    { id: 'analytics', label: 'المراقبة والأرباح', icon: BarChart3, moderatorAllowed: true },
+  };
+
+  const NAV_GROUPS: Array<{ id: NavItemDef['group']; label: string }> = [
+    { id: 'ops', label: 'العمليات والمتابعة' },
+    { id: 'finance', label: 'المالية والشحن' },
+    { id: 'people', label: 'المستخدمون والموزعون' },
+    { id: 'store', label: 'المتجر والمحتوى' },
+    { id: 'system', label: 'الأمان والنظام' },
+  ];
+
+  const allNavSections: NavItemDef[] = [
     {
-      id: 'support',
-      label: 'الدعم الفني المباشر',
-      icon: Headphones,
-      badge: openSupportCount > 0 ? openSupportCount : undefined,
+      id: 'analytics',
+      label: 'الإحصائيات والأرباح',
+      group: 'ops',
+      keywords: 'ملخص ارباح تقارير dashboard analytics',
+      icon: BarChart3,
       moderatorAllowed: true,
-    },
-    {
-      id: 'broadcast',
-      label: 'الإشعارات الدفعية',
-      icon: Megaphone,
-      moderatorAllowed: false,
-    },
-    {
-      id: 'users',
-      label: 'المستخدمون والمشرفون',
-      icon: Users,
-      badge: managedUsers.length,
-      moderatorAllowed: false,
-    },
-    {
-      id: 'resellers',
-      label: 'البائعون والموزعون',
-      icon: Store,
-      badge: pendingResellerAppsCount > 0 ? pendingResellerAppsCount : activeResellers.length || undefined,
-      moderatorAllowed: false,
-    },
-    {
-      id: 'security',
-      label: 'الأمان ومكافحة الاحتيال',
-      icon: ShieldAlert,
-      badge: riskProfiles.length > 0 ? riskProfiles.length : undefined,
-      moderatorAllowed: false,
     },
     {
       id: 'orders',
       label: 'الطلبات الشاملة',
+      group: 'ops',
+      keywords: 'ارقام esim طلب orders sms',
       icon: ShoppingBag,
-      badge: activeSmsOrders.length + activeESimOrders.length,
+      badge: activeSmsOrders.length + activeESimOrders.length || undefined,
+      badgeTone: 'cyan',
       moderatorAllowed: true,
     },
-    { id: 'pricing', label: 'التسعير والعملات', icon: Sliders, moderatorAllowed: false },
+    {
+      id: 'support',
+      label: 'الدعم الفني المباشر',
+      group: 'ops',
+      keywords: 'محادثات شكاوى تذاكر support chat',
+      icon: Headphones,
+      badge: openSupportCount > 0 ? openSupportCount : undefined,
+      badgeTone: 'amber',
+      moderatorAllowed: true,
+    },
     {
       id: 'payments',
       label: isSuperAdmin ? 'الدفع وطلبات الشحن' : 'مراجعة طلبات الشحن',
+      group: 'finance',
+      keywords: 'شحن رصيد تحويل حوالة دفع payments topup',
       icon: CreditCard,
       badge: pendingTopUps.length > 0 ? pendingTopUps.length : undefined,
-      moderatorAllowed: true,
-    },
-    {
-      id: 'kyc',
-      label: 'توثيق الهويات (KYC)',
-      icon: BadgeCheck,
-      badge: pendingKycCount > 0 ? pendingKycCount : undefined,
+      badgeTone: 'amber',
       moderatorAllowed: true,
     },
     {
       id: 'vouchers',
       label: 'قسائم الشحن',
+      group: 'finance',
+      keywords: 'كود قسيمة كوبون vouchers',
       icon: Ticket,
       badge: vouchers.filter((v) => v.isActive && v.usedCount < v.maxUses).length || undefined,
+      badgeTone: 'cyan',
+      moderatorAllowed: false,
+    },
+    {
+      id: 'pricing',
+      label: 'التسعير والعملات',
+      group: 'finance',
+      keywords: 'اسعار صرف عمولة هامش ربح pricing currency',
+      icon: Sliders,
+      moderatorAllowed: false,
+    },
+    {
+      id: 'users',
+      label: 'المستخدمون والمشرفون',
+      group: 'people',
+      keywords: 'حسابات عملاء صلاحيات مشرف users admins',
+      icon: Users,
+      badge: managedUsers.length || undefined,
+      badgeTone: 'cyan',
+      moderatorAllowed: false,
+    },
+    {
+      id: 'kyc',
+      label: 'توثيق الهويات (KYC)',
+      group: 'people',
+      keywords: 'هوية توثيق تحقق kyc',
+      icon: BadgeCheck,
+      badge: pendingKycCount > 0 ? pendingKycCount : undefined,
+      badgeTone: 'amber',
+      moderatorAllowed: true,
+    },
+    {
+      id: 'resellers',
+      label: 'البائعون والموزعون',
+      group: 'people',
+      keywords: 'موزع تاجر خصم resellers',
+      icon: Store,
+      badge:
+        pendingResellerAppsCount > 0
+          ? pendingResellerAppsCount
+          : activeResellers.length || undefined,
+      badgeTone: pendingResellerAppsCount > 0 ? 'amber' : 'cyan',
+      moderatorAllowed: false,
+    },
+    {
+      id: 'bots_store',
+      label: 'المنتجات الرقمية والضمان',
+      group: 'store',
+      keywords: 'منتجات رقمية بوت ضمان تعويض كتالوج digital bots warranty',
+      icon: Bot,
+      badge: openWarrantyClaimsCount > 0 ? openWarrantyClaimsCount : digitalProviders.length || undefined,
+      badgeTone: openWarrantyClaimsCount > 0 ? 'amber' : 'cyan',
+      moderatorAllowed: false,
+    },
+    {
+      id: 'cms_esim',
+      label: 'الإعلانات والروابط وeSIM',
+      group: 'store',
+      keywords: 'بنر اعلانات روابط شريحة esim cms',
+      icon: Layout,
+      moderatorAllowed: false,
+    },
+    {
+      id: 'broadcast',
+      label: 'الإشعارات الدفعية',
+      group: 'store',
+      keywords: 'اشعار رسالة جماعية push broadcast',
+      icon: Megaphone,
+      moderatorAllowed: false,
+    },
+    {
+      id: 'security',
+      label: 'الأمان ومكافحة الاحتيال',
+      group: 'system',
+      keywords: 'حظر حماية مخاطرة security fraud',
+      icon: ShieldAlert,
+      badge: riskProfiles.length > 0 ? riskProfiles.length : undefined,
+      badgeTone: 'rose',
       moderatorAllowed: false,
     },
     {
       id: 'audit',
       label: 'سجل تدقيق المشرفين',
+      group: 'system',
+      keywords: 'سجل حركات مراقبة audit logs',
       icon: ClipboardList,
       moderatorAllowed: false,
     },
-    { id: 'cms_esim', label: 'الإعلانات والروابط وeSIM', icon: Layout, moderatorAllowed: false },
     {
-      id: 'bots_store',
-      label: 'المنتجات الرقمية والبوتات',
-      icon: Bot,
-      badge: digitalProviders.length > 0 ? digitalProviders.length : undefined,
+      id: 'api_cloud',
+      label: 'الربط السحابي والنسخ',
+      group: 'system',
+      keywords: 'سحابة نسخ احتياطي مفتاح api supabase cloud',
+      icon: Database,
       moderatorAllowed: false,
     },
-    { id: 'api_cloud', label: 'الربط السحابي والنسخ', icon: Database, moderatorAllowed: false },
   ];
 
   const navSections = isSuperAdmin
     ? allNavSections
     : allNavSections.filter((s) => s.moderatorAllowed);
+
+  const normalizedNavQuery = adminNavSearch.trim().toLowerCase();
+  const filteredNavSections = normalizedNavQuery
+    ? navSections.filter((s) =>
+        `${s.label} ${s.keywords}`.toLowerCase().includes(normalizedNavQuery)
+      )
+    : navSections;
+  const activeSectionMeta =
+    navSections.find((s) => s.id === activeSection) || navSections[0];
+  const activeGroupLabel =
+    NAV_GROUPS.find((g) => g.id === activeSectionMeta?.group)?.label || '';
+
+  const selectAdminSection = (id: AdminSectionId, subTab?: typeof botsStoreTab) => {
+    setActiveSection(id);
+    if (subTab && id === 'bots_store') {
+      setBotsStoreTab(subTab);
+    }
+    setMobileNavOpen(false);
+  };
 
   const activeMethodObj =
     OFFICIAL_GRIZZLY_METHODS.find((m) => m.key === selectedMethodKey) || OFFICIAL_GRIZZLY_METHODS[0];
@@ -3255,41 +3364,250 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        <aside className="lg:col-span-3 min-w-0 cyber-glass rounded-2xl p-2 flex lg:flex-col gap-1.5 overflow-x-auto lg:overflow-x-hidden lg:max-h-[calc(100vh-5.5rem)] lg:overflow-y-auto lg:sticky lg:top-20 z-10">
-          {navSections.map((sec) => {
-            const Icon = sec.icon;
-            const isActive = activeSection === sec.id;
+      {/* Mobile Navigation Bar + Quick Shortcuts (Hidden on Desktop) */}
+      <div className="lg:hidden space-y-2">
+        <div className="cyber-glass rounded-2xl px-3 py-2.5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            {activeSectionMeta && (
+              <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-600 to-cyan-500 text-white flex items-center justify-center shrink-0">
+                <activeSectionMeta.icon className="w-4 h-4" />
+              </div>
+            )}
+            <div className="min-w-0">
+              <div className="text-[10px] text-slate-400 truncate">{activeGroupLabel}</div>
+              <div className="text-xs font-black text-white truncate">
+                {activeSectionMeta?.label}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen(true)}
+            className="px-3 py-2 rounded-xl bg-white/8 hover:bg-white/12 border border-white/15 text-xs font-extrabold text-white flex items-center gap-1.5 shrink-0 cursor-pointer"
+          >
+            <Menu className="w-4 h-4 text-cyan-300 shrink-0" />
+            <span>الأقسام</span>
+            {totalAttentionCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-md bg-amber-500/20 text-amber-300 font-mono tabular-nums text-[10px]">
+                {totalAttentionCount}
+              </span>
+            )}
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+          {(
+            [
+              { id: 'analytics', label: 'الإحصائيات' },
+              { id: 'payments', label: 'الشحن', badge: pendingTopUps.length },
+              { id: 'orders', label: 'الطلبات' },
+              { id: 'support', label: 'الدعم', badge: openSupportCount },
+              ...(isSuperAdmin
+                ? [{ id: 'bots_store' as AdminSectionId, label: 'الرقمية', badge: openWarrantyClaimsCount }]
+                : []),
+            ] as Array<{ id: AdminSectionId; label: string; badge?: number }>
+          ).map((q) => {
+            const active = activeSection === q.id;
             return (
               <button
-                key={sec.id}
+                key={q.id}
                 type="button"
-                onClick={() => setActiveSection(sec.id)}
-                className={`flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-xs font-extrabold transition-all whitespace-nowrap shrink-0 lg:w-full cursor-pointer ${
-                  isActive
-                    ? 'bg-gradient-to-l from-indigo-600 to-cyan-600 text-white btn-solid-white'
-                    : 'text-slate-400 hover:text-white hover:bg-white/5'
+                onClick={() => selectAdminSection(q.id)}
+                className={`px-3 py-1.5 rounded-xl text-[11px] font-extrabold whitespace-nowrap shrink-0 flex items-center gap-1.5 border cursor-pointer transition-colors ${
+                  active
+                    ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/50'
+                    : 'bg-[#070A12] text-slate-400 border-white/10'
                 }`}
               >
-                <span className="flex items-center gap-2 min-w-0">
-                  <Icon className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{sec.label}</span>
-                </span>
-                {sec.badge !== undefined && (
-                  <span
-                    className={`px-1.5 py-0.5 rounded-md font-mono text-[10px] shrink-0 ${
-                      isActive ? 'bg-black/25 text-white' : 'bg-white/10 text-cyan-300'
-                    }`}
-                  >
-                    {sec.badge}
+                <span>{q.label}</span>
+                {Boolean(q.badge && q.badge > 0) && (
+                  <span className="font-mono tabular-nums text-[10px] text-amber-300">
+                    {q.badge}
                   </span>
                 )}
               </button>
             );
           })}
+        </div>
+      </div>
+
+      {/* Mobile Grouped Navigation Drawer Modal */}
+      {mobileNavOpen && (
+        <div
+          className="fixed inset-0 z-[90] bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 lg:hidden"
+          onClick={() => setMobileNavOpen(false)}
+        >
+          <div
+            className="w-full sm:max-w-md max-h-[85vh] bg-[#0B0F1A] border border-white/15 rounded-t-3xl sm:rounded-2xl flex flex-col overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between gap-2 bg-[#070A12] shrink-0">
+              <h3 className="text-sm font-black text-white">أقسام لوحة الإدارة</h3>
+              <button
+                type="button"
+                onClick={() => setMobileNavOpen(false)}
+                className="p-1.5 rounded-lg bg-white/5 text-slate-300 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-3 border-b border-white/10 shrink-0">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={adminNavSearch}
+                  onChange={(e) => setAdminNavSearch(e.target.value)}
+                  placeholder="ابحث عن قسم (شحن، ضمان، أسعار...)"
+                  className="w-full pr-9 pl-3 py-2 rounded-xl bg-[#070A12] border border-white/10 text-xs text-white focus:outline-none focus:border-cyan-400"
+                />
+              </div>
+            </div>
+            <div className="p-3 overflow-y-auto space-y-4">
+              {NAV_GROUPS.map((grp) => {
+                const items = filteredNavSections.filter((s) => s.group === grp.id);
+                if (items.length === 0) return null;
+                return (
+                  <div key={grp.id} className="space-y-1.5">
+                    <div className="px-2 text-[11px] font-black text-slate-500">
+                      {grp.label}
+                    </div>
+                    <div className="space-y-1">
+                      {items.map((sec) => {
+                        const Icon = sec.icon;
+                        const isActive = activeSection === sec.id;
+                        return (
+                          <button
+                            key={sec.id}
+                            type="button"
+                            onClick={() => selectAdminSection(sec.id)}
+                            className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-xs font-extrabold cursor-pointer transition-colors ${
+                              isActive
+                                ? 'bg-gradient-to-l from-indigo-600 to-cyan-600 text-white'
+                                : 'bg-[#070A12] text-slate-300 border border-white/5 hover:bg-white/5'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2.5 min-w-0">
+                              <Icon className="w-4 h-4 shrink-0" />
+                              <span className="truncate">{sec.label}</span>
+                            </span>
+                            {sec.badge !== undefined && (
+                              <span
+                                className={`px-1.5 py-0.5 rounded-md font-mono tabular-nums text-[10px] shrink-0 ${
+                                  isActive
+                                    ? 'bg-black/25 text-white'
+                                    : sec.badgeTone === 'amber'
+                                    ? 'bg-amber-500/20 text-amber-300'
+                                    : sec.badgeTone === 'rose'
+                                    ? 'bg-rose-500/20 text-rose-300'
+                                    : 'bg-white/10 text-cyan-300'
+                                }`}
+                              >
+                                {sec.badge}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        {/* Desktop Grouped Sticky Sidebar with Instant Search */}
+        <aside className="hidden lg:flex lg:col-span-3 min-w-0 cyber-glass rounded-2xl p-3 flex-col gap-3 max-h-[calc(100vh-5.5rem)] overflow-y-auto sticky top-20 z-10">
+          <div className="relative shrink-0">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={adminNavSearch}
+              onChange={(e) => setAdminNavSearch(e.target.value)}
+              placeholder="بحث سريع عن قسم..."
+              className="w-full pr-9 pl-3 py-2 rounded-xl bg-[#070A12] border border-white/10 text-xs text-white focus:outline-none focus:border-cyan-400"
+            />
+          </div>
+
+          <div className="space-y-3.5">
+            {NAV_GROUPS.map((grp) => {
+              const items = filteredNavSections.filter((s) => s.group === grp.id);
+              if (items.length === 0) return null;
+              return (
+                <div key={grp.id} className="space-y-1">
+                  <div className="px-2.5 pb-0.5 text-[10px] font-black text-slate-500">
+                    {grp.label}
+                  </div>
+                  {items.map((sec) => {
+                    const Icon = sec.icon;
+                    const isActive = activeSection === sec.id;
+                    return (
+                      <button
+                        key={sec.id}
+                        type="button"
+                        onClick={() => selectAdminSection(sec.id)}
+                        className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-extrabold transition-all whitespace-nowrap w-full cursor-pointer ${
+                          isActive
+                            ? 'bg-gradient-to-l from-indigo-600 to-cyan-600 text-white btn-solid-white'
+                            : 'text-slate-400 hover:text-white hover:bg-white/5'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <Icon className="w-4 h-4 shrink-0" />
+                          <span className="truncate">{sec.label}</span>
+                        </span>
+                        {sec.badge !== undefined && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded-md font-mono tabular-nums text-[10px] shrink-0 ${
+                              isActive
+                                ? 'bg-black/25 text-white'
+                                : sec.badgeTone === 'amber'
+                                ? 'bg-amber-500/20 text-amber-300'
+                                : sec.badgeTone === 'rose'
+                                ? 'bg-rose-500/20 text-rose-300'
+                                : 'bg-white/10 text-cyan-300'
+                            }`}
+                          >
+                            {sec.badge}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })}
+            {filteredNavSections.length === 0 && (
+              <div className="p-3 text-center text-[11px] text-slate-500">
+                لا توجد أقسام مطابقة.
+              </div>
+            )}
+          </div>
         </aside>
 
         <div className="lg:col-span-9 min-w-0 space-y-4">
+          {/* Clean Active Section Breadcrumb Header (Desktop) */}
+          <div className="hidden lg:flex items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-[#0B0F1A]/80 border border-white/10">
+            <div className="flex items-center gap-2.5 min-w-0">
+              {activeSectionMeta && (
+                <activeSectionMeta.icon className="w-4 h-4 text-cyan-400 shrink-0" />
+              )}
+              <span className="text-[11px] text-slate-400">{activeGroupLabel}</span>
+              <ChevronLeft className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+              <span className="text-xs font-black text-white truncate">
+                {activeSectionMeta?.label}
+              </span>
+            </div>
+            {totalAttentionCount > 0 && (
+              <span className="text-[11px] font-bold text-amber-300 tabular-nums shrink-0">
+                {totalAttentionCount} مهمة بانتظار المراجعة
+              </span>
+            )}
+          </div>
+
           {/* 1. ANALYTICS */}
           {activeSection === 'analytics' && (
             <div className="space-y-4">
@@ -3333,6 +3651,78 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     {activeSms.length} رقم · {pendingTopUps.length} شحن · {openSupportCount} دعم
                   </div>
                 </div>
+              </div>
+
+              {/* Actionable Quick-Jump Hub */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+                {[
+                  {
+                    label: 'طلبات الشحن المعلقة',
+                    count: pendingTopUps.length,
+                    icon: CreditCard,
+                    tone: pendingTopUps.length > 0 ? 'amber' : 'slate',
+                    onClick: () => selectAdminSection('payments'),
+                  },
+                  {
+                    label: 'الدعم الفني المفتوح',
+                    count: openSupportCount,
+                    icon: Headphones,
+                    tone: openSupportCount > 0 ? 'cyan' : 'slate',
+                    onClick: () => selectAdminSection('support'),
+                  },
+                  {
+                    label: 'توثيق الهويات (KYC)',
+                    count: pendingKycCount,
+                    icon: BadgeCheck,
+                    tone: pendingKycCount > 0 ? 'amber' : 'slate',
+                    onClick: () => selectAdminSection('kyc'),
+                  },
+                  ...(isSuperAdmin
+                    ? [
+                        {
+                          label: 'طلبات الضمان والتعويض',
+                          count: openWarrantyClaimsCount,
+                          icon: ShieldCheck,
+                          tone: openWarrantyClaimsCount > 0 ? 'amber' : 'slate',
+                          onClick: () => selectAdminSection('bots_store', 'claims'),
+                        },
+                      ]
+                    : []),
+                ].map((card, idx) => {
+                  const Icon = card.icon;
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={card.onClick}
+                      className={`p-3 rounded-2xl border text-right transition-all cursor-pointer flex items-center justify-between gap-2 ${
+                        card.tone === 'amber'
+                          ? 'bg-amber-500/10 border-amber-400/35 hover:bg-amber-500/15'
+                          : card.tone === 'cyan'
+                          ? 'bg-cyan-500/10 border-cyan-400/35 hover:bg-cyan-500/15'
+                          : 'bg-[#070A12] border-white/10 hover:border-white/25'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-bold text-slate-300 truncate">
+                          {card.label}
+                        </div>
+                        <div className="text-lg font-black font-mono tabular-nums text-white mt-0.5">
+                          {card.count}
+                        </div>
+                      </div>
+                      <Icon
+                        className={`w-5 h-5 shrink-0 ${
+                          card.tone === 'amber'
+                            ? 'text-amber-300'
+                            : card.tone === 'cyan'
+                            ? 'text-cyan-300'
+                            : 'text-slate-500'
+                        }`}
+                      />
+                    </button>
+                  );
+                })}
               </div>
 
               <div className="cyber-glass rounded-2xl p-4 space-y-3">
@@ -4538,10 +4928,55 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
             </div>
           )}
 
-          {/* 6. PAYMENTS, RECEIPT REVIEW & ADVANCED GATEWAY BUILDER */}
+          {/* 6. PAYMENTS: CLEANLY SPLIT INTO ORDERS & PAYMENT METHODS */}
           {activeSection === 'payments' && (
             <div className="space-y-4 min-w-0">
+              {/* Sub-tab switcher: Top-Up Orders vs Payment Methods */}
+              {isSuperAdmin && (
+                <div className="cyber-glass rounded-2xl p-1.5 border border-white/10 grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setPaymentsTab('orders')}
+                    className={`px-3 py-2.5 rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                      paymentsTab === 'orders'
+                        ? 'bg-gradient-to-l from-indigo-600/80 to-cyan-600/80 text-white border border-cyan-400/50 shadow-sm'
+                        : 'text-slate-400 hover:text-white hover:bg-white/5'
+                    }`}
+                  >
+                    <Clock className="w-4 h-4 shrink-0" />
+                    <span>طلبات الشحن</span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-black ${
+                        topupQueueSummary.pending > 0
+                          ? 'bg-amber-500/25 text-amber-300 border border-amber-400/40'
+                          : 'bg-white/10 text-slate-300'
+                      }`}
+                    >
+                      {topupQueueSummary.pending > 0
+                        ? topupQueueSummary.pending
+                        : topUpRequests.length}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPaymentsTab('methods')}
+                    className={`px-3 py-2.5 rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                      paymentsTab === 'methods'
+                        ? 'bg-gradient-to-l from-indigo-600/80 to-cyan-600/80 text-white border border-cyan-400/50 shadow-sm'
+                        : 'text-slate-400 hover:text-white hover:bg-white/5'
+                    }`}
+                  >
+                    <CreditCard className="w-4 h-4 shrink-0" />
+                    <span>طرق الدفع</span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-black bg-white/10 text-slate-300">
+                      {paymentGateways.length}
+                    </span>
+                  </button>
+                </div>
+              )}
+
               {/* Top-Up Queue (Accessible to BOTH Admin & Moderators) */}
+              {(paymentsTab === 'orders' || !isSuperAdmin) && (
               <div className="cyber-glass rounded-2xl p-3 sm:p-4 space-y-3.5 sm:space-y-4 min-w-0 overflow-hidden">
                 <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2.5 min-w-0">
                   <h3 className="text-xs sm:text-sm font-black text-white flex items-center gap-2 min-w-0">
@@ -4891,9 +5326,10 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                 </div>
                 )}
               </div>
+              )}
 
-              {/* Advanced Payment Gateway Builder (Strictly ADMIN ONLY) */}
-              {isSuperAdmin && (
+              {/* Advanced Payment Gateway Builder (Strictly ADMIN ONLY — methods tab) */}
+              {isSuperAdmin && paymentsTab === 'methods' && (
                 <div className="cyber-glass rounded-2xl p-3 sm:p-4 space-y-4 border border-cyan-500/25 min-w-0 overflow-hidden">
                   <div className="min-w-0">
                     <h3 className="text-xs sm:text-sm font-black text-white leading-snug">
@@ -5204,8 +5640,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                                   (gw.code === 'binance' ||
                                     gw.code === 'usdt_trc20' ||
                                     gw.code === 'usdt_bep20');
-                                const hasVerify =
-                                  gw.showVerificationBadge ?? gw.code === 'shamcash';
+                                const hasVerify = Boolean(gw.showVerificationBadge);
                                 return (
                                   <>
                                     <button
@@ -5673,285 +6108,6 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   </div>
                 </div>
               )}
-
-              {/* ShamCash MacroDroid Automation Panel (Super Admin Only) */}
-              {isSuperAdmin && (
-                <div className="cyber-glass rounded-2xl p-3 sm:p-4 space-y-3 border border-emerald-500/30 min-w-0 overflow-hidden">
-                  <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2.5 min-w-0">
-                    <div className="min-w-0">
-                      <h3 className="text-xs sm:text-sm font-black text-white flex items-center gap-2">
-                        <BadgeCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-                        <span className="leading-snug">أتمتة شام كاش التلقائية (Webhook إشعارات MacroDroid)</span>
-                      </h3>
-                      <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
-                        يستقبل إشعارات الحوالات الواردة من تطبيق شام كاش عبر MacroDroid (بصيغة JSON أو نص عادي)، ويطابق رقم الحوالة والمبلغ تلقائياً ويشحن الرصيد فوراً.
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <span
-                        className={`px-2.5 py-1 rounded-lg text-[10px] font-black ${
-                          shamCashEnvConfigured || shamCashKvConfigured
-                            ? 'bg-emerald-500/20 text-emerald-300'
-                            : 'bg-amber-500/20 text-amber-300'
-                        }`}
-                      >
-                        {shamCashSecretSource === 'kv'
-                          ? 'مفتاح لوحة التحكم مفعّل ✓'
-                          : shamCashSecretSource === 'env' || shamCashEnvConfigured
-                          ? 'مفتاح الخادم مفعّل ✓'
-                          : 'أضف x-webhook-secret'}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={fetchShamCashTransfers}
-                        disabled={loadingShamCashTransfers}
-                        className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-[11px] font-bold text-cyan-300 flex items-center gap-1 cursor-pointer"
-                      >
-                        <RefreshCw
-                          className={`w-3 h-3 ${loadingShamCashTransfers ? 'animate-spin' : ''}`}
-                        />
-                        <span>تحديث السجل</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-[11px] min-w-0">
-                    <div className="p-2.5 rounded-xl bg-[#070A12] border border-white/10 space-y-1.5 min-w-0 overflow-hidden">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-slate-400 font-bold">رابط Webhook السحابي (الموصى به):</span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            copyWebhookText(
-                              'primary-url',
-                              'https://kfraikkxjixyybvlzuce.supabase.co/functions/v1/shamcash-webhook'
-                            )
-                          }
-                          className="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 text-[10px] font-bold cursor-pointer shrink-0"
-                        >
-                          {copiedWebhookField === 'primary-url' ? 'تم النسخ ✓' : 'نسخ'}
-                        </button>
-                      </div>
-                      <code className="block font-mono text-[10px] sm:text-[11px] text-cyan-300 break-all" dir="ltr">
-                        https://kfraikkxjixyybvlzuce.supabase.co/functions/v1/shamcash-webhook
-                      </code>
-                    </div>
-                    <div className="p-2.5 rounded-xl bg-[#070A12] border border-white/10 space-y-1.5 min-w-0 overflow-hidden">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-slate-400 font-bold">رابط Webhook البديل (API السحابي):</span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            copyWebhookText(
-                              'backup-url',
-                              'https://kfraikkxjixyybvlzuce.supabase.co/functions/v1/api/webhooks/shamcash'
-                            )
-                          }
-                          className="px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-[10px] font-bold cursor-pointer shrink-0"
-                        >
-                          {copiedWebhookField === 'backup-url' ? 'تم النسخ ✓' : 'نسخ'}
-                        </button>
-                      </div>
-                      <code className="block font-mono text-[10px] sm:text-[11px] text-emerald-300 break-all" dir="ltr">
-                        https://kfraikkxjixyybvlzuce.supabase.co/functions/v1/api/webhooks/shamcash
-                      </code>
-                    </div>
-                  </div>
-
-                  {/* Always allow Super Admin to set/update x-webhook-secret so it matches MacroDroid */}
-                  <div className="p-2.5 rounded-xl bg-[#070A12] border border-white/10 space-y-2 min-w-0">
-                    <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-1 text-[11px]">
-                      <span className="text-slate-300 font-bold">
-                        تعيين أو تحديث مفتاح الحماية <code className="font-mono text-cyan-300">x-webhook-secret</code>:
-                      </span>
-                      <span className="text-[10px] text-slate-400">
-                        ضع نفس المفتاح بالضبط في MacroDroid (هيدر x-webhook-secret أو ?secret=المفتاح)
-                      </span>
-                    </div>
-                    <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                      <input
-                        type="text"
-                        value={shamCashSecretInput}
-                        onChange={(e) => setShamCashSecretInput(e.target.value)}
-                        placeholder="أدخل مفتاح أمان قوي (12 محرفاً على الأقل) لمطابقته مع MacroDroid"
-                        dir="ltr"
-                        className="w-full sm:flex-1 min-w-0 px-3 py-2 sm:py-1.5 text-xs font-mono rounded-lg bg-[#0B0F1A] border border-white/10 text-white"
-                      />
-                      <button
-                        type="button"
-                        onClick={handleSaveShamCashSecret}
-                        disabled={savingShamCashSecret}
-                        className="w-full sm:w-auto px-4 py-2 sm:py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 shrink-0"
-                      >
-                        {savingShamCashSecret ? 'جاري الحفظ...' : 'حفظ / تحديث المفتاح'}
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Quick MacroDroid Body Template */}
-                  <div className="p-2.5 rounded-xl bg-[#070A12] border border-cyan-500/20 space-y-1.5 text-[11px] min-w-0">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-bold text-cyan-300 leading-snug">
-                        إعداد HTTP Request الصحيح في MacroDroid (POST — text/plain أو application/json):
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => copyWebhookText('macro-body', '[not_title]\n[notification]')}
-                        className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/15 text-white text-[10px] font-bold cursor-pointer shrink-0"
-                      >
-                        {copiedWebhookField === 'macro-body' ? 'تم النسخ ✓' : 'نسخ نص Body'}
-                      </button>
-                    </div>
-                    <div className="text-[10px] text-slate-400 leading-relaxed break-words">
-                      • <strong className="text-slate-200">Method:</strong> POST ·{' '}
-                      <strong className="text-slate-200">Header:</strong>{' '}
-                      <code className="font-mono text-amber-300" dir="ltr">x-webhook-secret</code> = مفتاحك أعلاه ·{' '}
-                      <strong className="text-slate-200">Content Body (Text):</strong> اضغط زر{' '}
-                      <code className="font-mono text-cyan-300">...</code> (Magic Text) في MacroDroid واختر{' '}
-                      <code className="font-mono text-emerald-300" dir="ltr">Notification Title</code> ثم{' '}
-                      <code className="font-mono text-emerald-300" dir="ltr">Notification Text</code> (تظهر كـ{' '}
-                      <code className="font-mono text-emerald-300" dir="ltr">[not_title]</code> و{' '}
-                      <code className="font-mono text-emerald-300" dir="ltr">[notification]</code>).
-                    </div>
-                  </div>
-
-                  {/* Live Parser Dry-Run Tester */}
-                  <div className="p-2.5 rounded-xl bg-[#070A12] border border-white/10 space-y-2 min-w-0">
-                    <div className="text-[11px] font-bold text-slate-300">
-                      اختبار قراءة نص إشعار شام كاش (تجربة فورية دون تعديل الرصيد):
-                    </div>
-                    <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                      <input
-                        type="text"
-                        value={shamCashTestText}
-                        onChange={(e) => setShamCashTestText(e.target.value)}
-                        placeholder="ألصق نص الإشعار الحقيقي الذي وصلك من شام كاش هنا لاختبار استخراج المبلغ ورقم الحوالة..."
-                        className="w-full sm:flex-1 min-w-0 px-3 py-2 sm:py-1.5 text-xs rounded-lg bg-[#0B0F1A] border border-white/10 text-white"
-                      />
-                      <button
-                        type="button"
-                        onClick={handleTestShamCashParser}
-                        disabled={testingShamCashParser}
-                        className="w-full sm:w-auto px-3.5 py-2 sm:py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 shrink-0"
-                      >
-                        {testingShamCashParser ? 'جاري الفحص...' : 'اختبار الاستخراج'}
-                      </button>
-                    </div>
-                    {shamCashTestResult && (
-                      <div
-                        className={`px-3 py-2 rounded-lg text-[11px] font-bold break-words ${
-                          shamCashTestResult.ok
-                            ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                            : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
-                        }`}
-                      >
-                        {shamCashTestResult.message}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Live Diagnostic Log of MacroDroid HTTP Requests */}
-                  <div className="space-y-1.5 min-w-0">
-                    <div className="text-xs font-bold text-cyan-300">
-                      سجل اتصالات MacroDroid الأخيرة ({shamCashDebugLogs.length}) — يكشف أي خطأ فوراً:
-                    </div>
-                    {shamCashDebugLogs.length === 0 ? (
-                      <div className="py-3.5 px-3 text-center text-[11px] text-amber-300/90 bg-amber-500/10 rounded-xl border border-amber-500/20 leading-relaxed">
-                        لم يصل أي اتصال HTTP من MacroDroid إلى الخادم بعد. إذا وصلك إشعار شام كاش ولم يظهر هنا، فهذا يعني أن MacroDroid لم يُطلق الـ Macro أو أرسل إلى رابط خاطئ (تحقق من صلاحية Notification Access واستثناء البطارية في هاتفك).
-                      </div>
-                    ) : (
-                      <div className="space-y-1.5 max-h-52 overflow-y-auto">
-                        {shamCashDebugLogs.slice(0, 15).map((lg) => (
-                          <div
-                            key={lg.id}
-                            className="p-2.5 rounded-xl bg-[#070A12] border border-white/10 text-[11px] space-y-1 min-w-0 overflow-hidden"
-                          >
-                            <div className="flex flex-wrap items-center justify-between gap-1.5">
-                              <div className="flex items-center gap-1.5 flex-wrap min-w-0">
-                                <span
-                                  className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-black shrink-0 ${
-                                    lg.status >= 200 && lg.status < 300
-                                      ? 'bg-emerald-500/20 text-emerald-300'
-                                      : lg.status === 401
-                                      ? 'bg-rose-500/20 text-rose-300'
-                                      : 'bg-amber-500/20 text-amber-300'
-                                  }`}
-                                >
-                                  HTTP {lg.status}
-                                </span>
-                                <span className="font-mono text-slate-200 font-bold break-all">{lg.outcome}</span>
-                                {lg.parsedTxId && (
-                                  <span className="font-mono text-cyan-300 break-all" dir="ltr">
-                                    #{lg.parsedTxId}
-                                  </span>
-                                )}
-                                {typeof lg.parsedAmount === 'number' && (
-                                  <span className="font-mono text-emerald-300" dir="ltr">
-                                    {lg.parsedAmount} {lg.parsedCurrency || ''}
-                                  </span>
-                                )}
-                              </div>
-                              <span className="text-[10px] text-slate-500 font-mono shrink-0" dir="ltr">
-                                {new Date(lg.at).toLocaleString('ar-SY')}
-                              </span>
-                            </div>
-                            {lg.detail && <div className="text-[10px] text-slate-300 break-words">{lg.detail}</div>}
-                            {lg.rawPreview && (
-                              <div className="text-[10px] text-slate-500 truncate" title={lg.rawPreview}>
-                                النص المستلم: {lg.rawPreview}
-                              </div>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <div className="text-xs font-bold text-slate-300">
-                      آخر الحوالات الواردة والمحفوظة ({shamCashTransfers.length}):
-                    </div>
-                    {shamCashTransfers.length === 0 ? (
-                      <div className="py-4 text-center text-xs text-slate-500 bg-[#070A12] rounded-xl border border-white/5">
-                        لم يتم حفظ حوالات واردة صالحة بعد.
-                      </div>
-                    ) : (
-                      <div className="space-y-1.5 max-h-60 overflow-y-auto">
-                        {shamCashTransfers.slice(0, 15).map((tr) => (
-                          <div
-                            key={tr.id || tr.transactionId}
-                            className="p-2.5 rounded-xl bg-[#070A12] border border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs"
-                          >
-                            <div>
-                              <span className="font-mono font-bold text-cyan-300" dir="ltr">
-                                #{tr.transactionId}
-                              </span>{' '}
-                              <span className="font-mono text-emerald-300 font-bold">
-                                {tr.amount} {tr.currency}
-                              </span>
-                            </div>
-                            <span
-                              className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                                tr.status === 'CLAIMED'
-                                  ? 'bg-emerald-500/20 text-emerald-300'
-                                  : tr.status === 'REJECTED'
-                                  ? 'bg-rose-500/20 text-rose-300'
-                                  : 'bg-amber-500/20 text-amber-300'
-                              }`}
-                            >
-                              {tr.status === 'CLAIMED'
-                                ? 'تمت المطابقة والشحن ✓'
-                                : tr.status === 'REJECTED'
-                                ? 'مرفوضة'
-                                : 'بانتظار طلب العميل'}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
             </div>
           )}
 
@@ -5963,10 +6119,10 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   <div>
                     <h3 className="text-sm sm:text-base font-black text-white flex items-center gap-2">
                       <BadgeCheck className="w-5 h-5 text-cyan-400" />
-                      <span>مراجعة طلبات توثيق الهوية (KYC) لتفعيل شام كاش</span>
+                      <span>مراجعة طلبات توثيق الهوية (KYC)</span>
                     </h3>
                     <p className="text-[11px] text-slate-400 mt-0.5">
-                      تحقق من صور الهوية الأمامية والخلفية والسيلفي مع الهوية قبل اعتماد الدفع عبر شام كاش للمستخدم.
+                      تحقق من صور الهوية الأمامية والخلفية والسيلفي مع الهوية لمراجعة طلبات التوثيق المقدّمة.
                     </p>
                   </div>
 
@@ -6095,7 +6251,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                                   className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 btn-solid-white"
                                 >
                                   <CheckCircle2 className="w-4 h-4" />
-                                  <span>اعتماد الهوية وتفعيل شام كاش</span>
+                                  <span>اعتماد الهوية</span>
                                 </button>
 
                                 <input
@@ -7369,7 +7525,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                       <span>إعدادات وفحص التحقق التلقائي الحقيقي لبوابات الدفع (API)</span>
                     </h3>
                     <p className="text-[11px] text-slate-400 mt-0.5">
-                      ربط مباشر عبر TronScan/TronGrid (TRC20) و BSC RPC/Etherscan V2 (BEP20) و Binance Pay API و MacroDroid Webhooks (شام كاش + سيرياتيل كاش)
+                      ربط مباشر عبر TronScan/TronGrid (TRC20) و BSC RPC/Etherscan V2 (BEP20) و Binance Pay API و MacroDroid Webhook (سيرياتيل كاش) — شام كاش يعمل بالدفع والمراجعة اليدوية.
                     </p>
                   </div>
                   <button
@@ -7403,7 +7559,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                         ['usdt_trc20', 'USDT (TRC20 — TRON)'],
                         ['usdt_bep20', 'USDT (BEP20 — BSC)'],
                         ['binance', 'Binance Pay API'],
-                        ['shamcash', 'شام كاش (MacroDroid Webhook)'],
+                        ['shamcash', 'شام كاش (دفع يدوي)'],
                         ['syriatel', 'سيرياتيل كاش (MacroDroid Webhook)'],
                       ] as const
                     ).map(([key, title]) => {
@@ -8593,7 +8749,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                         الوضع الصارم للدفع التلقائي (Strict Fail-Closed)
                       </div>
                       <div className="text-[10px] text-slate-400 mt-0.5">
-                        يمنع شحن الرصيد تلقائياً أبداً ما لم يرد تأكيد حقيقي من API باينانس أو Webhook موقّع لشام كاش، ويحول الطلب فوراً للمراجعة اليدوية مع الإشعار.
+                        يمنع شحن الرصيد تلقائياً أبداً ما لم يرد تأكيد حقيقي من API باينانس أو Webhook موقّع لسيرياتيل كاش، ويحول الطلب فوراً للمراجعة اليدوية مع الإشعار.
                       </div>
                     </div>
                   </label>
@@ -9229,6 +9385,71 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   </div>
                 </div>
 
+                {/* Clean Sub-Tab Navigation inside Digital Products Admin */}
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 border-b border-white/10">
+                  {(
+                    [
+                      { id: 'overview', label: 'الإعدادات واللغات', icon: Sliders },
+                      {
+                        id: 'claims',
+                        label: 'الضمان والتعويض',
+                        icon: ShieldCheck,
+                        badge: openWarrantyClaimsCount > 0 ? openWarrantyClaimsCount : undefined,
+                      },
+                      {
+                        id: 'providers',
+                        label: 'المصادر والبوتات',
+                        icon: Bot,
+                        badge: digitalProviders.length || undefined,
+                      },
+                      {
+                        id: 'manual',
+                        label: 'الأقسام واليدوي',
+                        icon: FolderPlus,
+                        badge: digitalCustomSections.length || undefined,
+                      },
+                      {
+                        id: 'catalog',
+                        label: 'الكتالوج والطلبات',
+                        icon: Layers,
+                        badge: pendingDigitalCount > 0 ? pendingDigitalCount : undefined,
+                      },
+                    ] as const
+                  ).map((st) => {
+                    const Icon = st.icon;
+                    const active = botsStoreTab === st.id;
+                    return (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => setBotsStoreTab(st.id)}
+                        className={`px-3.5 py-2.5 rounded-t-xl text-xs font-extrabold whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer border-b-2 transition-colors ${
+                          active
+                            ? 'text-cyan-200 border-cyan-400 bg-cyan-500/10'
+                            : 'text-slate-400 border-transparent hover:text-white hover:bg-white/5'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5 shrink-0" />
+                        <span>{st.label}</span>
+                        {'badge' in st && st.badge !== undefined && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded-md font-mono tabular-nums text-[10px] ${
+                              st.id === 'claims' && openWarrantyClaimsCount > 0
+                                ? 'bg-amber-500/20 text-amber-300'
+                                : 'bg-white/10 text-slate-300'
+                            }`}
+                          >
+                            {st.badge}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* SUB-TAB: PROVIDERS (Add/Edit Bot + Connected Providers) */}
+                {botsStoreTab === 'providers' && (
+                  <div className="space-y-4">
                 {/* Add / Edit Bot Form */}
                 <div className="cyber-glass rounded-2xl p-4 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -9480,7 +9701,12 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     </div>
                   )}
                 </div>
+                  </div>
+                )}
 
+                {/* SUB-TAB: OVERVIEW (Store Settings + Multi-Language Readiness) */}
+                {botsStoreTab === 'overview' && (
+                  <div className="space-y-4">
                 {/* Store Routing & Markup Settings */}
                 <div className="cyber-glass rounded-2xl p-4 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -9559,6 +9785,241 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   </div>
                 </div>
 
+                {/* Multi-Language Catalog Pre-Warmer Readiness (Admin Only) */}
+                <div className="cyber-glass rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-black text-white flex items-center gap-2">
+                      <Globe className="w-4 h-4 text-cyan-400 shrink-0" />
+                      <span>جاهزية المنتجات بجميع اللغات</span>
+                    </h3>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      يعمل التجهيز تلقائياً في الخلفية لكل من العربية والتركية والإنجليزية لفتح المتجر فوراً دون أي انتظار للعملاء.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {(['ar', 'tr', 'en'] as const).map((code) => {
+                      const info = digitalWarmStatus?.langs?.[code];
+                      const label = code === 'ar' ? 'العربية' : code === 'tr' ? 'التركية' : 'الإنجليزية';
+                      const isReady = info && info.total > 0 && info.missing === 0;
+                      const isWarming =
+                        info?.state === 'warming' ||
+                        (digitalWarmStatus?.running && digitalWarmStatus?.activeLang === code);
+                      return (
+                        <div
+                          key={code}
+                          className={`px-3 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 whitespace-nowrap ${
+                            isReady
+                              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                              : isWarming
+                              ? 'bg-cyan-500/10 border-cyan-500/30 text-cyan-300'
+                              : 'bg-[#070A12] border-white/10 text-slate-300'
+                          }`}
+                        >
+                          {isReady ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                          ) : isWarming ? (
+                            <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                          ) : (
+                            <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
+                          )}
+                          <span>{label}</span>
+                          <span className="font-mono tabular-nums text-[11px] opacity-90">
+                            {info ? `${info.cached}/${info.total}` : '—'}
+                          </span>
+                        </div>
+                      );
+                    })}
+
+                    <button
+                      type="button"
+                      onClick={handleStartDigitalWarmAll}
+                      disabled={triggeringDigitalWarm || Boolean(digitalWarmStatus?.running)}
+                      className="px-3.5 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-[#070A12] text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          triggeringDigitalWarm || digitalWarmStatus?.running ? 'animate-spin' : ''
+                        }`}
+                      />
+                      <span>{digitalWarmStatus?.running ? 'جارٍ التجهيز...' : 'تجهيز الكل'}</span>
+                    </button>
+                  </div>
+                </div>
+                  </div>
+                )}
+
+                {/* SUB-TAB: WARRANTY CLAIMS */}
+                {botsStoreTab === 'claims' && (
+                /* Self-Service Digital Warranty Claims Management */
+                <div className="cyber-glass rounded-2xl p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-black text-white flex items-center gap-2">
+                        <ShieldCheck className="w-4 h-4 text-amber-300 shrink-0" />
+                        <span>طلبات الضمان والتعويض الذاتي</span>
+                        <span className="text-[11px] font-mono tabular-nums text-amber-300">
+                          (
+                          {
+                            digitalWarrantyClaims.filter(
+                              (x) => x.status === 'pending' || x.status === 'under_review'
+                            ).length
+                          }{' '}
+                          مفتوح)
+                        </span>
+                      </h3>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        تصل هنا جميع طلبات الضمان المرفوعة من العملاء مباشرة للاستبدال أو التعويض الفوري للمحفظة أو الرفض مع رد.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={fetchDigitalWarrantyClaimsAdmin}
+                      disabled={loadingWarrantyClaims}
+                      className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-cyan-300 flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${loadingWarrantyClaims ? 'animate-spin' : ''}`}
+                      />
+                      <span>تحديث الطلبات</span>
+                    </button>
+                  </div>
+
+                  {digitalWarrantyClaims.length === 0 ? (
+                    <div className="p-4 rounded-xl bg-[#070A12] border border-white/10 text-center text-xs text-slate-400">
+                      لا توجد طلبات ضمان أو تعويض حالياً.
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5 max-h-[420px] overflow-y-auto">
+                      {digitalWarrantyClaims.slice(0, 40).map((clm: any) => {
+                        const draft = claimDrafts[clm.id] || {
+                          note: clm.adminNote || '',
+                          replacement: clm.replacementData || '',
+                        };
+                        const isOpen = clm.status === 'pending' || clm.status === 'under_review';
+                        return (
+                          <div
+                            key={clm.id}
+                            className="p-3 rounded-xl bg-[#070A12] border border-white/10 space-y-2 text-xs"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="font-black text-white truncate">
+                                  #{clm.id} — {clm.productName}
+                                </div>
+                                <div className="text-[11px] text-slate-400 tabular-nums">
+                                  {clm.userName} ({clm.userEmail}) · طلب #{clm.orderId} · $
+                                  {Number(clm.priceUsd || 0).toFixed(2)} · {clm.warrantyLabelAr}
+                                </div>
+                              </div>
+                              <span
+                                className={`px-2 py-0.5 rounded-lg border text-[10px] font-extrabold ${
+                                  clm.status === 'replaced' || clm.status === 'refunded'
+                                    ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                                    : clm.status === 'rejected'
+                                    ? 'bg-rose-500/15 border-rose-500/35 text-rose-300'
+                                    : 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                                }`}
+                              >
+                                {clm.status === 'pending'
+                                  ? 'قيد الانتظار'
+                                  : clm.status === 'under_review'
+                                  ? 'قيد المراجعة'
+                                  : clm.status === 'replaced'
+                                  ? 'تم الاستبدال'
+                                  : clm.status === 'refunded'
+                                  ? `تم التعويض $${Number(clm.refundedUsd || clm.priceUsd || 0).toFixed(2)}`
+                                  : 'مرفوض'}
+                              </span>
+                            </div>
+
+                            <p className="text-[11px] text-slate-300 leading-relaxed">
+                              {clm.description}
+                            </p>
+
+                            {clm.evidenceImage && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setReceiptLightbox({
+                                    src: clm.evidenceImage,
+                                    title: `مرفق طلب الضمان #${clm.id}`,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-bold text-cyan-300 cursor-pointer"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>عرض الصورة المرفقة</span>
+                              </button>
+                            )}
+
+                            {isOpen && (
+                              <div className="pt-2 border-t border-white/10 space-y-2">
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                                  <input
+                                    type="text"
+                                    value={draft.replacement}
+                                    onChange={(e) =>
+                                      setClaimDrafts((prev) => ({
+                                        ...prev,
+                                        [clm.id]: { ...draft, replacement: e.target.value },
+                                      }))
+                                    }
+                                    placeholder="بيانات البديل (عند اختيار تسليم بديل)"
+                                    className="px-2.5 py-1.5 rounded-lg bg-[#0B0F1A] border border-white/15 text-[11px] text-white focus:outline-none"
+                                  />
+                                  <input
+                                    type="text"
+                                    value={draft.note}
+                                    onChange={(e) =>
+                                      setClaimDrafts((prev) => ({
+                                        ...prev,
+                                        [clm.id]: { ...draft, note: e.target.value },
+                                      }))
+                                    }
+                                    placeholder="ملاحظة أو رد للعميل (اختياري)"
+                                    className="px-2.5 py-1.5 rounded-lg bg-[#0B0F1A] border border-white/15 text-[11px] text-white focus:outline-none"
+                                  />
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={resolvingClaimId === clm.id}
+                                    onClick={() => handleResolveWarrantyClaim(clm.id, 'replaced')}
+                                    className="px-2.5 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-200 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                                  >
+                                    تسليم بديل
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={resolvingClaimId === clm.id}
+                                    onClick={() => handleResolveWarrantyClaim(clm.id, 'refunded')}
+                                    className="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                                  >
+                                    تعويض للمحفظة
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={resolvingClaimId === clm.id}
+                                    onClick={() => handleResolveWarrantyClaim(clm.id, 'rejected')}
+                                    className="px-2.5 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/40 text-rose-200 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                                  >
+                                    رفض
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+                )}
+
+                {/* SUB-TAB: MANUAL SECTIONS & PRODUCTS */}
+                {botsStoreTab === 'manual' && (
+                  <div className="space-y-4">
                 {/* Custom Manual Sections & Section Icons inside Digital Products */}
                 <div className="cyber-glass rounded-2xl p-4 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -10050,7 +10511,12 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     </div>
                   )}
                 </div>
+                  </div>
+                )}
 
+                {/* SUB-TAB: CATALOG & ORDERS */}
+                {botsStoreTab === 'catalog' && (
+                  <div className="space-y-4">
                 {/* Source Price Comparison & Catalog Explorer (Admin Only) */}
                 <div className="cyber-glass rounded-2xl p-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -10112,6 +10578,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                           <thead>
                             <tr className="border-b border-white/10 text-[11px] text-slate-400">
                               <th className="py-2 px-2 text-start">المنتج</th>
+                              <th className="py-2 px-2 text-start">الضمان والدمج</th>
                               <th className="py-2 px-2 text-start">المصدر الأرخص</th>
                               <th className="py-2 px-2 text-start">مقارنة التكلفة ($)</th>
                               <th className="py-2 px-2 text-start">سعر البيع ($)</th>
@@ -10126,6 +10593,28 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                                   <div className="text-[10px] font-mono text-slate-500">
                                     {item.productType} · {item.productId}
                                   </div>
+                                </td>
+                                <td className="py-2.5 px-2 whitespace-nowrap">
+                                  <div
+                                    className={`text-[11px] font-bold ${
+                                      (item.warrantyHours ?? -1) >= 720
+                                        ? 'text-emerald-300'
+                                        : (item.warrantyHours ?? -1) >= 168
+                                        ? 'text-cyan-300'
+                                        : (item.warrantyHours ?? -1) > 0.1
+                                        ? 'text-amber-300'
+                                        : (item.warrantyHours ?? -1) <= -2
+                                        ? 'text-rose-400'
+                                        : 'text-slate-400'
+                                    }`}
+                                  >
+                                    {item.warrantyLabelAr || 'غير محدد'}
+                                  </div>
+                                  {(item.collapsedCount || 0) > 0 && (
+                                    <div className="text-[10px] text-slate-400 tabular-nums">
+                                      دمج {item.collapsedCount} مكرر
+                                    </div>
+                                  )}
                                 </td>
                                 <td className="py-2.5 px-2">
                                   <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 font-bold text-[11px]">
@@ -10158,8 +10647,12 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                                 <td className="py-2.5 px-2 font-mono font-black text-white tabular-nums" dir="ltr">
                                   ${item.finalPriceUsd.toFixed(2)}
                                 </td>
-                                <td className="py-2.5 px-2 text-end font-mono font-bold text-slate-200 tabular-nums">
-                                  {item.available}
+                                <td
+                                  className={`py-2.5 px-2 text-end font-mono font-bold tabular-nums ${
+                                    item.available > 0 ? 'text-slate-200' : 'text-rose-400'
+                                  }`}
+                                >
+                                  {item.available > 0 ? item.available : 'نفد'}
                                 </td>
                               </tr>
                             ))}
@@ -10312,6 +10805,8 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     </div>
                   )}
                 </div>
+                  </div>
+                )}
               </div>
             );
           })()}

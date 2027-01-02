@@ -33,8 +33,8 @@ const INSTANT_AR_TRANSLATIONS: Record<string, { tr: string; en: string }> = {
     en: 'Browse eSIM Plans',
   },
   'شحن رصيد تلقائي عبر شام كاش وباينانس': {
-    tr: 'ShamCash ve Binance Pay ile Anında Bakiye Yükleme',
-    en: 'Instant Top-Up via ShamCash & Binance Pay',
+    tr: 'Binance Pay ve ShamCash ile Bakiye Yükleme',
+    en: 'Top-Up via Binance Pay & ShamCash',
   },
   'تحديث آلي لأسعار الصرف وعملات متعددة (USD / USDT / SYP / TRY) على مدار الساعة.': {
     tr: '7/24 otomatik döviz kuru güncellemesi ve çoklu para birimi desteği (USD / USDT / SYP / TRY).',
@@ -46,8 +46,8 @@ const INSTANT_AR_TRANSLATIONS: Record<string, { tr: string; en: string }> = {
   },
   // Default Announcement & Maintenance
   'أهلاً بكم في منصة AliSMS — شحن تلقائي فوري عبر Binance Pay وشام كاش، وتحديث لحظي لأسعار العملات وتفعيل مباشر للأرقام وشرائح eSIM.': {
-    tr: 'Hoş geldiniz — Binance Pay ve ShamCash ile anında otomatik bakiye yükleme, canlı döviz kurları ve anlık SMS & eSIM aktivasyonu.',
-    en: 'Welcome — Instant automated top-ups via Binance Pay & ShamCash, live exchange rates, and instant SMS & eSIM activation.',
+    tr: 'Hoş geldiniz — Binance Pay ve ShamCash ile kolay bakiye yükleme, canlı döviz kurları ve anlık SMS & eSIM aktivasyonu.',
+    en: 'Welcome — Easy top-ups via Binance Pay & ShamCash, live exchange rates, and instant SMS & eSIM activation.',
   },
   'نقوم حالياً بإجراء صيانة دورية قصيرة لتحسين الأداء. سنعود للعمل خلال دقائق.': {
     tr: 'Performansı artırmak için kısa bir bakım çalışması yapıyoruz. Birkaç dakika içinde geri döneceğiz.',
@@ -125,8 +125,12 @@ const INSTANT_AR_TRANSLATIONS: Record<string, { tr: string; en: string }> = {
     en: 'Send USDT or USD to the Binance Pay ID shown above with zero fees, then enter your Order ID for instant automated verification.',
   },
   'قم بالتحويل إلى عنوان محفظة شام كاش أو امسح رمز QR ثم أدخل رقم عملية التحويل للتحقق التلقائي الفوري (يمكنك إرفاق إشعار الدفع اختيارياً).': {
-    tr: 'ShamCash cüzdan adresine transfer yapın veya QR kodu tarayın, ardından otomatik onay için işlem numarasını girin (dekont isteğe bağlıdır).',
-    en: 'Transfer to the ShamCash wallet address or scan the QR code, then enter the transaction ID for instant verification (receipt upload optional).',
+    tr: 'ShamCash cüzdan adresine transfer yapın veya QR kodu tarayın, ardından işlem numarasını ve dekontu manuel onay için gönderin.',
+    en: 'Transfer to the ShamCash wallet address or scan the QR code, then submit the transaction ID and receipt for manual review.',
+  },
+  'قم بالتحويل إلى عنوان محفظة شام كاش أو امسح رمز QR، ثم أدخل رقم عملية التحويل والمبلغ وأرفق صورة إشعار الدفع ليتم التحقق والمراجعة من الإدارة.': {
+    tr: 'ShamCash cüzdan adresine transfer yapın veya QR kodu tarayın, ardından işlem numarasını, tutarı ve dekont görselini manuel onay için gönderin.',
+    en: 'Transfer to the ShamCash wallet address or scan the QR code, then enter the transaction ID, amount, and upload your receipt for manual review.',
   },
   'حوّل عبر تطبيق أقرب إليك إلى رمز التاجر، أدخل رقم العملية وارفع صورة إشعار التحويل لتأكيد الشحن.': {
     tr: 'Syriatel Cash üzerinden satıcı koduna transfer yapın, işlem numarasını girin ve onay için dekont görselini yükleyin.',

@@ -767,10 +767,10 @@ export const SmsWorkspace: React.FC<SmsWorkspaceProps> = ({
                                   : 'منخفض';
                               const liveTooltip =
                                 lang === 'tr'
-                                  ? 'GrizzlySMS canlı teslimat başarı oranı'
+                                  ? 'Canlı teslimat başarı oranı'
                                   : lang === 'en'
-                                  ? 'Live delivery rate from GrizzlySMS API'
-                                  : 'نسبة نجاح وصول الكود المباشرة من GrizzlySMS API';
+                                  ? 'Live delivery success rate'
+                                  : 'نسبة نجاح وصول الكود المباشرة';
                               return (
                                 <>
                                   <span>·</span>

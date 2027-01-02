@@ -1972,6 +1972,7 @@ function normalizeDigitalBaseUrl(rawUrl?: string): string {
 const CANONICAL_NOISE_WORDS = new Set([
   "vip",
   "king",
+  "queen",
   "sale",
   "hot",
   "new",
@@ -1979,8 +1980,20 @@ const CANONICAL_NOISE_WORDS = new Set([
   "nxapi",
   "vibi",
   "vibipro",
+  "kvapi",
+  "teamsoclo",
+  "zapi",
+  "loveh",
+  "lovev",
+  "no1",
+  "astra",
   "cover",
+  "covered",
+  "coverage",
+  "fully",
+  "full",
   "limit",
+  "unlimited",
   "with",
   "without",
   "for",
@@ -2006,37 +2019,370 @@ const CANONICAL_NOISE_WORDS = new Set([
   "receive",
   "duration",
   "available",
+  "warranty",
+  "guarantee",
+  "warr",
+  "bh",
+  "kbh",
+  "nobh",
+  "nowarranty",
+  "fullwarranty",
+  "promo",
+  "deal",
+  "best",
+  "seller",
+  "bestseller",
+  "top",
+  "fresh",
+  "ready",
+  "fast",
+  "instant",
+  "auto",
+  "direct",
+  "legit",
+  "stable",
+  "super",
+  "mega",
+  "ultra",
+  "edition",
+  "ver",
+  "version",
+  "mode",
+  "official",
+  "officially",
+  "owned",
+  "owner",
+  "bonus",
+  "via",
+  "package",
+  "tier",
+  "level",
+  "has",
+  "can",
+  "use",
+  "ggpay",
+  "applepay",
+  "gopay",
+  "pay",
+  "apple",
+  "personal",
+  "private",
+  "shared",
 ]);
 
-function normalizeDigitalProductName(name: string): string {
-  const s = String(name || "")
+interface ParsedDigitalWarrantyEdge {
+  warrantyHours: number;
+  warrantyBucket: string;
+  warrantyIsFull: boolean;
+  warrantyLabelAr: string;
+  warrantyLabelEn: string;
+  warrantyLabelTr: string;
+}
+
+function cleanDigitalTextForMatchingEdge(name: string): string {
+  return String(name || "")
     .normalize("NFKD")
     .replace(/\p{M}/gu, "")
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFE00-\uFE0F\u20E3]/gu, "")
+    .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{25A0}-\u{25FF}]/gu, " ")
     .toLowerCase()
-    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, " ")
-    .replace(/\[(vip|king|sale|hot|new|promo|best|top)\s*\d*\]/gi, " ")
-    .replace(/\bvibi\.?pro\b|\bnxapi\b/gi, " ")
-    .replace(/[-–—_/\\()[\]{}|+,.:;!?"'`~*]+/g, " ")
-    .replace(/\bvip\s*\d+\b/gi, " ")
+    .replace(/[–—]/g, "-")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function digitalUnitToHoursEdge(num: number, rawUnit: string): number {
+  const u = rawUnit.toLowerCase();
+  if (u.startsWith("y")) return num * 8760;
+  if (u === "mo" || u === "mos" || u.startsWith("month")) return num === 12 ? 8760 : num * 720;
+  if (u.startsWith("w")) return num * 168;
+  if (u.startsWith("d")) return num * 24;
+  if (u.startsWith("h")) return num;
+  if (u.startsWith("min") || u === "m") return Math.max(0.25, num / 60);
+  return 0;
+}
+
+function formatDigitalWarrantyLabelsEdge(
+  hours: number,
+  isFull: boolean,
+  isUnspecified: boolean,
+  isNone: boolean,
+  isLogin: boolean,
+  isLifetime: boolean
+): { warrantyLabelAr: string; warrantyLabelEn: string; warrantyLabelTr: string } {
+  if (isNone) {
+    return { warrantyLabelAr: "بدون ضمان", warrantyLabelEn: "No Warranty", warrantyLabelTr: "Garantisiz" };
+  }
+  if (isLogin) {
+    return {
+      warrantyLabelAr: "ضمان الدخول فقط",
+      warrantyLabelEn: "Login Warranty",
+      warrantyLabelTr: "Giriş Garantili",
+    };
+  }
+  if (isLifetime) {
+    return {
+      warrantyLabelAr: "ضمان مدى الحياة",
+      warrantyLabelEn: "Lifetime Warranty",
+      warrantyLabelTr: "Ömür Boyu Garanti",
+    };
+  }
+  if (isUnspecified) {
+    return {
+      warrantyLabelAr: "غير محدد الضمان",
+      warrantyLabelEn: "Unspecified",
+      warrantyLabelTr: "Belirtilmemiş",
+    };
+  }
+  if (hours <= 0) {
+    return isFull
+      ? { warrantyLabelAr: "ضمان كامل المدة", warrantyLabelEn: "Full Warranty", warrantyLabelTr: "Tam Garanti" }
+      : { warrantyLabelAr: "غير محدد الضمان", warrantyLabelEn: "Unspecified", warrantyLabelTr: "Belirtilmemiş" };
+  }
+
+  let durAr = "";
+  let durEn = "";
+  let durTr = "";
+  if (hours >= 8760) {
+    const yrs = Math.round((hours / 8760) * 10) / 10;
+    durAr = yrs === 1 ? "سنة" : yrs === 2 ? "سنتين" : `${yrs} سنوات`;
+    durEn = yrs === 1 ? "1 Year" : `${yrs} Years`;
+    durTr = `${yrs} Yıl`;
+  } else if (hours >= 720 && hours % 720 === 0) {
+    const mo = hours / 720;
+    durAr = mo === 1 ? "شهر" : mo === 2 ? "شهرين" : `${mo} أشهر`;
+    durEn = mo === 1 ? "1 Month" : `${mo} Months`;
+    durTr = `${mo} Ay`;
+  } else if (hours >= 24) {
+    const days = Math.round((hours / 24) * 10) / 10;
+    durAr =
+      days === 1
+        ? "يوم"
+        : days === 2
+        ? "يومين"
+        : days >= 3 && days <= 10
+        ? `${days} أيام`
+        : `${days} يوم`;
+    durEn = days === 1 ? "1 Day" : `${days} Days`;
+    durTr = `${days} Gün`;
+  } else {
+    const hrs = Math.round(hours * 10) / 10;
+    durAr =
+      hrs === 1
+        ? "ساعة"
+        : hrs === 2
+        ? "ساعتين"
+        : hrs >= 3 && hrs <= 10
+        ? `${hrs} ساعات`
+        : `${hrs} ساعة`;
+    durEn = hrs === 1 ? "1 Hour" : `${hrs} Hours`;
+    durTr = `${hrs} Saat`;
+  }
+
+  if (isFull) {
+    return {
+      warrantyLabelAr: `ضمان كامل (${durAr})`,
+      warrantyLabelEn: `Full (${durEn})`,
+      warrantyLabelTr: `Tam (${durTr})`,
+    };
+  }
+  return {
+    warrantyLabelAr: `ضمان ${durAr}`,
+    warrantyLabelEn: `${durEn} Warranty`,
+    warrantyLabelTr: `${durTr} Garanti`,
+  };
+}
+
+function extractProductDurationHoursEdge(s: string): number {
+  if (/\b(?:lifetime|permanent|forever)\b/.test(s)) return 87600;
+  const rangeM = s.match(
+    /(\d+(?:\.\d+)?)\s*-\s*\d+(?:\.\d+)?\s*(years?|yrs?|months?|mos?|weeks?|wks?|days?|d|hours?|hrs?|h)\b/
+  );
+  if (rangeM) return digitalUnitToHoursEdge(Number(rangeM[1]), rangeM[2]);
+  const units = Array.from(
+    s.matchAll(/\b(\d+(?:\.\d+)?)\s*(years?|yrs?|y|months?|mos?|mo|weeks?|wks?|w|days?|d|hours?|hrs?|h)\b/g)
+  );
+  let maxH = 0;
+  for (const m of units) {
+    const h = digitalUnitToHoursEdge(Number(m[1]), m[2]);
+    if (h > 0 && h <= 87600 && h > maxH) maxH = h;
+  }
+  return maxH;
+}
+
+function parseDigitalWarrantyEdge(name: string): ParsedDigitalWarrantyEdge {
+  const s = cleanDigitalTextForMatchingEdge(name);
+
+  if (
+    /(?:does\s+not\s+(?:come\s+with\s+(?:a\s+)?)?(?:warranty|guarantee)|\bno[\s-]*(?:warranty|guarantee|bh)\b|\bwithout\s+(?:a\s+)?(?:warranty|guarantee)\b|\bkbh\b|\bnot\s+covered\b|\bnon[\s-]*warranty\b|بدون\s*ضمان)/.test(
+      s
+    )
+  ) {
+    return {
+      warrantyHours: -2,
+      warrantyBucket: "none",
+      warrantyIsFull: false,
+      ...formatDigitalWarrantyLabelsEdge(-2, false, false, true, false, false),
+    };
+  }
+
+  if (
+    /(?:\blogin\s*(?:only\s*)?(?:warranty|guarantee|cover|covered|bh)\b|\bwarranty\s*[:-]?\s*login\b|ضمان\s*الدخول)/.test(
+      s
+    )
+  ) {
+    return {
+      warrantyHours: 0.1,
+      warrantyBucket: "login",
+      warrantyIsFull: false,
+      ...formatDigitalWarrantyLabelsEdge(0.1, false, false, false, true, false),
+    };
+  }
+
+  if (
+    /(?:\b(?:lifetime|permanent|forever)\s*(?:full\s*)?(?:warranty|guarantee|covered|coverage|bh)\b|\b(?:warranty|guarantee|bh)\s*[:-]?\s*(?:lifetime|permanent|forever)\b|ضمان\s*مدى\s*الحياة)/.test(
+      s
+    )
+  ) {
+    return {
+      warrantyHours: 87600,
+      warrantyBucket: "lifetime",
+      warrantyIsFull: true,
+      ...formatDigitalWarrantyLabelsEdge(87600, true, false, false, false, true),
+    };
+  }
+
+  // POST-keyword warranty MUST run before PRE-keyword so "3 Years warranty 1 Year" -> 1 Year
+  const postMatch = s.match(
+    /(?:\b(?:warranty|guarantee|bh|covered)\s*[:-]?\s*(?:for\s+)?(\d+(?:\.\d+)?)\s*(years?|yrs?|y|months?|mos?|mo|weeks?|wks?|w|days?|d|hours?|hrs?|h|mins?|minutes?)\b|\bbh\s*(\d+)\s*(h|d|mo|y)\b)/
+  );
+  if (postMatch) {
+    const num = Number(postMatch[1] || postMatch[3]);
+    const unit = postMatch[2] || postMatch[4];
+    const h = digitalUnitToHoursEdge(num, unit);
+    if (h > 0) {
+      return {
+        warrantyHours: h,
+        warrantyBucket: `h_${Math.round(h)}`,
+        warrantyIsFull: false,
+        ...formatDigitalWarrantyLabelsEdge(h, false, false, false, false, false),
+      };
+    }
+  }
+
+  if (
+    /(?:\b(?:full|all[\s-]*time|fully)\s*-?\s*(?:duration\s*|time\s*)?(?:warranty|guarantee|covered|coverage)\b|\bis\s+fully\s+covered\b|\bwith\s+full\s+coverage\b|ضمان\s*كامل)/.test(
+      s
+    )
+  ) {
+    const stripped = s.replace(
+      /\b(?:full|all[\s-]*time|fully)\s*-?\s*(?:duration\s*|time\s*)?(?:warranty|guarantee|covered|coverage)\b/g,
+      " "
+    );
+    const durH = extractProductDurationHoursEdge(stripped);
+    if (durH >= 87600) {
+      return {
+        warrantyHours: 87600,
+        warrantyBucket: "lifetime",
+        warrantyIsFull: true,
+        ...formatDigitalWarrantyLabelsEdge(87600, true, false, false, false, true),
+      };
+    }
+    if (durH > 0) {
+      return {
+        warrantyHours: durH,
+        warrantyBucket: `h_${Math.round(durH)}`,
+        warrantyIsFull: true,
+        ...formatDigitalWarrantyLabelsEdge(durH, true, false, false, false, false),
+      };
+    }
+    return {
+      warrantyHours: 720,
+      warrantyBucket: "full",
+      warrantyIsFull: true,
+      ...formatDigitalWarrantyLabelsEdge(0, true, false, false, false, false),
+    };
+  }
+
+  const preRangeMatch = s.match(
+    /(\d+(?:\.\d+)?)\s*-\s*\d+(?:\.\d+)?\s*(years?|yrs?|y|months?|mos?|mo|weeks?|wks?|w|days?|d|hours?|hrs?|h)\s*-?\s*(?:full\s*)?(?:warranty|guarantee|coverage|covered|bh)\b/
+  );
+  if (preRangeMatch) {
+    const h = digitalUnitToHoursEdge(Number(preRangeMatch[1]), preRangeMatch[2]);
+    if (h > 0) {
+      return {
+        warrantyHours: h,
+        warrantyBucket: `h_${Math.round(h)}`,
+        warrantyIsFull: false,
+        ...formatDigitalWarrantyLabelsEdge(h, false, false, false, false, false),
+      };
+    }
+  }
+
+  const preMatch = s.match(
+    /\b(\d+(?:\.\d+)?)\s*-?\s*(years?|yrs?|y|months?|mos?|mo|weeks?|wks?|w|days?|d|hours?|hrs?|h|mins?|minutes?)\s*-?\s*(?:full\s*)?(?:warranty|guarantee|coverage|covered|bh)\b/
+  );
+  if (preMatch) {
+    const h = digitalUnitToHoursEdge(Number(preMatch[1]), preMatch[2]);
+    if (h > 0) {
+      return {
+        warrantyHours: h,
+        warrantyBucket: `h_${Math.round(h)}`,
+        warrantyIsFull: false,
+        ...formatDigitalWarrantyLabelsEdge(h, false, false, false, false, false),
+      };
+    }
+  }
+
+  return {
+    warrantyHours: -1,
+    warrantyBucket: "unspecified",
+    warrantyIsFull: false,
+    ...formatDigitalWarrantyLabelsEdge(-1, false, true, false, false, false),
+  };
+}
+
+function normalizeDigitalProductName(name: string): string {
+  const s = cleanDigitalTextForMatchingEdge(name)
+    .replace(/\[\s*(?:vip|king|queen|sale|hot|new|promo|best|top|loveh|lovev|no1|astra)\s*(?:pro)?\s*\d*\s*\]/gi, " ")
+    .replace(/\(\s*(?:vip|king|queen|sale|hot|new|promo|best\s*seller|top|loveh|lovev|no1|astra)\s*(?:pro)?\s*\d*\s*\)/gi, " ")
+    .replace(/\bvip\s+pro\b/gi, " ")
+    .replace(/\bvibi\.?pro\b|\bnxapi\b|\bkvapi\b|\bteamsoclo\b|\bzapi\b/gi, " ")
+    .replace(/\bdoes\s+not\s+(?:come\s+with\s+(?:a\s+)?)?(?:warranty|guarantee)\b/gi, " ")
+    .replace(/\b(?:no|without|not)\s+(?:a\s+)?(?:warranty|guarantee|bh|covered)\b/gi, " ")
+    .replace(/\bis\s+fully\s+covered\b/gi, " ")
+    .replace(/\bwith\s+full\s+coverage\b/gi, " ")
+    .replace(/\b(?:lifetime|permanent|forever)\s*(?:full\s*)?(?:warranty|guarantee|covered|coverage|bh)\b/gi, " ")
+    .replace(/\b(?:full|all[\s-]*time|fully)\s*-?\s*(?:duration\s*|time\s*)?(?:warranty|guarantee|covered|coverage)\b/gi, " ")
+    .replace(/\blogin\s*(?:only\s*)?(?:warranty|guarantee|cover|covered|bh)\b/gi, " ")
+    .replace(/\b(?:warranty|guarantee|bh|covered)\s*[:-]?\s*(?:for\s+)?\d+(?:\.\d+)?\s*(?:years?|yrs?|y|months?|mos?|mo|weeks?|wks?|w|days?|d|hours?|hrs?|h|mins?|minutes?)\b/gi, " ")
+    .replace(/\bbh\s*\d+\s*(?:h|d|mo|y)\b/gi, " ")
+    .replace(/\b\d+(?:\.\d+)?\s*-\s*\d+(?:\.\d+)?\s*(?:years?|yrs?|y|months?|mos?|mo|weeks?|wks?|w|days?|d|hours?|hrs?|h)\s*-?\s*(?:warranty|guarantee|coverage|covered|bh)\b/gi, " ")
+    .replace(/\b\d+(?:\.\d+)?\s*-?\s*(?:years?|yrs?|y|months?|mos?|mo|weeks?|wks?|w|days?|d|hours?|hrs?|h|mins?|minutes?)\s*-?\s*(?:warranty|guarantee|coverage|covered|bh)\b/gi, " ")
+    .replace(/\(\s*\d+\s*d\s*package\s*\)/gi, " ")
+    .replace(/[-_/\\()[\]{}|+,.:;!?"'`~*·•…]+/g, " ")
+    // Never eat duration numbers like "VIP 12 Months" or "VIP 30 Days"
+    .replace(/\bvip\s*\d+(?!\s*(?:m|mo|mos|month|months|d|day|days|y|yr|yrs|year|years|h|hr|hrs|hour|hours|k|b|credit|credits|token|tokens|device|devices)\b)\b/gi, " ")
+    .replace(/\bapple\s+pay\b/gi, "applepay")
+    .replace(/\bgg\s+pay\b/gi, "ggpay")
+    .replace(/\bgoogle\s+pay\b/gi, "ggpay")
     .replace(/(\d+(?:\.\d+)?)\s*billion\b/gi, "$1b")
     .replace(/(\d+(?:\.\d+)?)\s*million\b/gi, "$1m")
     .replace(/\b(?:1\s*months?|1\s*mo|30\s*days?|30\s*d)\b/gi, "30d")
-    .replace(/\b(\d+)\s*(?:months?|mos?)\b/gi, "$1mo")
+    .replace(/\b(?:12\s*months?|12\s*mo|1\s*years?|1\s*yr|1\s*y|365\s*d(?:ays?)?)\b/gi, "1y")
+    .replace(/\b(\d+)\s*(?:months?|mos?|mo)\b/gi, "$1mo")
     .replace(/\b(\d+)\s*(?:days?|d)\b/gi, "$1d")
     .replace(/\b(?:24\s*hours?|24\s*h|1\s*days?|1\s*d)\b/gi, "24h")
-    .replace(/\bbh\s*(\d+\s*[hd])\b/gi, "$1 warranty")
     .replace(/\b(\d+)\s*(?:hours?|hrs?|h)\b/gi, "$1h")
     .replace(/\b(\d+)\s*(?:years?|yrs?|y)\b/gi, "$1y")
     .replace(/(\d+)\s*credits?\b/gi, "$1credit")
     .replace(/\bcredits?\b/gi, "credit")
     .replace(/(\d+)\s*tokens?\b/gi, "$1token")
     .replace(/\btokens?\b/gi, "token")
+    .replace(/(\d+)\s*videos?\b/gi, "$1video")
+    .replace(/\bvideos?\b/gi, "video")
     .replace(/(\d+)\s*devices?\b/gi, "$1device")
     .replace(/\bdevices?\b/gi, "device")
-    .replace(/\bdoes\s+not\s+(?:come\s+with\s+(?:a\s+)?)?(?:warranty|guarantee)\b/gi, "nowarranty")
-    .replace(/\b(?:no|without|not)\s+(?:a\s+)?(?:warranty|guarantee)\b/gi, "nowarranty")
-    .replace(/\b(?:full\s*(?:duration\s*)?|all\s*time\s*)(?:warranty|guarantee)\b/gi, "fullwarranty")
-    .replace(/\b(?:warranty|guarantee)\b/gi, "warranty")
     .replace(/\s+/g, " ")
     .trim();
 
@@ -2050,14 +2396,6 @@ function normalizeDigitalProductName(name: string): string {
   ).sort();
 
   return tokens.join(" ");
-}
-
-function digitalWarrantyRank(name: string): number {
-  const s = name.toLowerCase();
-  if (/full\s*(?:duration\s*)?warrant|full\s*guarant/.test(s)) return 3;
-  if (/(no|without)\s*warrant/.test(s)) return 1;
-  if (/warrant|guarant/.test(s)) return 2;
-  return 2;
 }
 
 function categorizeDigitalProduct(name: string, productType: string): string {
@@ -2261,6 +2599,7 @@ function buildManualCatalogItemsEdge(
     if (!sec) continue;
     const finalPriceUsd = Number(Math.max(0.01, prod.priceUsd * factor).toFixed(2));
     const finalPriceSyp = Math.ceil((finalPriceUsd * usdToSypRate) / 500) * 500;
+    const wMeta = parseDigitalWarrantyEdge(`${prod.nameAr} ${prod.nameEn || ""} ${prod.descriptionAr}`);
     out.push({
       key: `manual::${prod.id}`,
       productId: prod.id,
@@ -2288,6 +2627,8 @@ function buildManualCatalogItemsEdge(
       purchaseRequirements: prod.requireCustomerInput ? { customerEmail: true } : undefined,
       providerId: "manual_store",
       offersCount: 1,
+      collapsedCount: 0,
+      ...wMeta,
     });
   }
   return out;
@@ -2507,12 +2848,19 @@ async function buildMergedDigitalCatalogEdge(
   providers: StoredDigitalBotProvider[],
   storeCfg: StoredDigitalStoreConfig,
   usdToSypRate: number,
-  options: { isStaff?: boolean; resellerDiscountPct?: number; forceRefresh?: boolean; providerIdFilter?: string } = {}
+  options: {
+    isStaff?: boolean;
+    resellerDiscountPct?: number;
+    forceRefresh?: boolean;
+    providerIdFilter?: string;
+    includeOutOfStock?: boolean;
+  } = {}
 ) {
   const isStaff = Boolean(options.isStaff);
   const resellerPct = Number(options.resellerDiscountPct || 0);
   const forceRefresh = Boolean(options.forceRefresh);
   const filterPid = String(options.providerIdFilter || "").trim();
+  const includeOutOfStock = Boolean(options.includeOutOfStock || isStaff);
 
   const targetProviders = providers.filter((p) => {
     if (!p.apiKey) return false;
@@ -2547,19 +2895,25 @@ async function buildMergedDigitalCatalogEdge(
   const useGrouping = storeCfg.smartCheapestRouting && (!filterPid || filterPid === "all");
 
   if (!useGrouping) {
-    const sorted = rawOffers.sort((a, b) => {
-      if ((a.available > 0) !== (b.available > 0)) return a.available > 0 ? -1 : 1;
-      if (a.finalPriceUsd !== b.finalPriceUsd) return a.finalPriceUsd - b.finalPriceUsd;
-      return b.sold - a.sold;
+    const filteredRaw = includeOutOfStock ? rawOffers : rawOffers.filter((o) => o.available > 0);
+    const enriched = filteredRaw.map((o) => ({
+      offer: o,
+      wMeta: parseDigitalWarrantyEdge(o.name),
+    }));
+    enriched.sort((a, b) => {
+      if ((a.offer.available > 0) !== (b.offer.available > 0)) return a.offer.available > 0 ? -1 : 1;
+      if (b.wMeta.warrantyHours !== a.wMeta.warrantyHours) return b.wMeta.warrantyHours - a.wMeta.warrantyHours;
+      if (b.offer.sold !== a.offer.sold) return b.offer.sold - a.offer.sold;
+      return a.offer.finalPriceUsd - b.offer.finalPriceUsd;
     });
-    return sorted.map((o) => ({
+    return enriched.map(({ offer: o, wMeta }) => ({
       key: `${o.providerId}::${o.productId}`,
       productId: o.productId,
       name: o.name,
       description: o.description,
       productType: o.productType,
       category: o.category,
-      baseCostUsd: isStaff ? o.baseCostUsd : o.baseCostUsd,
+      baseCostUsd: o.baseCostUsd,
       finalPriceUsd: o.finalPriceUsd,
       finalPriceSyp: o.finalPriceSyp,
       rawPriceAmount: isStaff ? o.rawPriceAmount : undefined,
@@ -2570,32 +2924,46 @@ async function buildMergedDigitalCatalogEdge(
       purchaseRequirements: o.purchaseRequirements,
       providerId: o.providerId,
       offersCount: 1,
+      collapsedCount: 0,
+      ...wMeta,
       ...(isStaff ? { cheapestProviderName: o.providerName } : {}),
     }));
   }
 
-  const groups = new Map<string, ReturnType<typeof normalizeDigitalProductOffer>[]>();
+  // Group strictly by (productType, canonical core product name, warranty duration bucket)
+  // so every core product keeps ONE cheapest in-stock offer per warranty duration.
+  const groups = new Map<
+    string,
+    Array<{
+      offer: ReturnType<typeof normalizeDigitalProductOffer>;
+      wMeta: ParsedDigitalWarrantyEdge;
+    }>
+  >();
   for (const o of rawOffers) {
-    const gKey = `${o.productType}::${normalizeDigitalProductName(o.name)}`;
+    if (!includeOutOfStock && o.available <= 0) continue;
+    const wMeta = parseDigitalWarrantyEdge(o.name);
+    const coreKey = normalizeDigitalProductName(o.name);
+    const gKey = `${o.productType}::${coreKey}::${wMeta.warrantyBucket}`;
     const arr = groups.get(gKey) || [];
-    arr.push(o);
+    arr.push({ offer: o, wMeta });
     groups.set(gKey, arr);
   }
 
   const merged: any[] = [];
-  for (const [gKey, offers] of groups.entries()) {
-    const sortedOffers = [...offers].sort((a, b) => {
-      const aAvail = a.available > 0 ? 1 : 0;
-      const bAvail = b.available > 0 ? 1 : 0;
+  for (const [gKey, entries] of groups.entries()) {
+    const sortedEntries = [...entries].sort((a, b) => {
+      const aAvail = a.offer.available > 0 ? 1 : 0;
+      const bAvail = b.offer.available > 0 ? 1 : 0;
       if (aAvail !== bAvail) return bAvail - aAvail;
-      if (a.baseCostUsd !== b.baseCostUsd) return a.baseCostUsd - b.baseCostUsd;
-      if (a.finalPriceUsd !== b.finalPriceUsd) return a.finalPriceUsd - b.finalPriceUsd;
-      const wDiff = digitalWarrantyRank(b.name) - digitalWarrantyRank(a.name);
-      if (wDiff !== 0) return wDiff;
-      return a.providerPriority - b.providerPriority;
+      if (a.offer.baseCostUsd !== b.offer.baseCostUsd) return a.offer.baseCostUsd - b.offer.baseCostUsd;
+      if (a.offer.finalPriceUsd !== b.offer.finalPriceUsd) return a.offer.finalPriceUsd - b.offer.finalPriceUsd;
+      if (b.offer.sold !== a.offer.sold) return b.offer.sold - a.offer.sold;
+      return a.offer.providerPriority - b.offer.providerPriority;
     });
-    const best = sortedOffers[0];
-    if (!best) continue;
+    const winner = sortedEntries[0];
+    if (!winner) continue;
+    const best = winner.offer;
+    const wMeta = winner.wMeta;
     merged.push({
       key: gKey,
       productId: best.productId,
@@ -2609,23 +2977,25 @@ async function buildMergedDigitalCatalogEdge(
       rawPriceAmount: isStaff ? best.rawPriceAmount : undefined,
       rawPriceCurrency: isStaff ? best.rawPriceCurrency : undefined,
       available: best.available,
-      sold: offers.reduce((maxS, item) => Math.max(maxS, item.sold), 0),
+      sold: sortedEntries.reduce((maxS, item) => Math.max(maxS, item.offer.sold), 0),
       promotions: best.promotions,
       purchaseRequirements: best.purchaseRequirements,
       providerId: best.providerId,
-      offersCount: sortedOffers.length,
+      offersCount: sortedEntries.length,
+      collapsedCount: Math.max(0, sortedEntries.length - 1),
+      ...wMeta,
       ...(isStaff
         ? {
             cheapestProviderName: best.providerName,
-            allOffers: sortedOffers.map((item) => ({
-              providerId: item.providerId,
-              providerName: item.providerName,
-              productId: item.productId,
-              baseCostUsd: item.baseCostUsd,
-              finalPriceUsd: item.finalPriceUsd,
-              available: item.available,
-              rawPriceAmount: item.rawPriceAmount,
-              rawPriceCurrency: item.rawPriceCurrency,
+            allOffers: sortedEntries.map((item) => ({
+              providerId: item.offer.providerId,
+              providerName: item.offer.providerName,
+              productId: item.offer.productId,
+              baseCostUsd: item.offer.baseCostUsd,
+              finalPriceUsd: item.offer.finalPriceUsd,
+              available: item.offer.available,
+              rawPriceAmount: item.offer.rawPriceAmount,
+              rawPriceCurrency: item.offer.rawPriceCurrency,
             })),
           }
         : {}),
@@ -2634,6 +3004,9 @@ async function buildMergedDigitalCatalogEdge(
 
   return merged.sort((a, b) => {
     if ((a.available > 0) !== (b.available > 0)) return a.available > 0 ? -1 : 1;
+    const wa = typeof a.warrantyHours === "number" ? a.warrantyHours : -1;
+    const wb = typeof b.warrantyHours === "number" ? b.warrantyHours : -1;
+    if (wb !== wa) return wb - wa;
     if (b.sold !== a.sold) return b.sold - a.sold;
     return a.finalPriceUsd - b.finalPriceUsd;
   });
@@ -2829,7 +3202,7 @@ async function syncPendingDigitalOrdersEdge(
             String(order.userId),
             "wallet",
             `تم إلغاء طلب الحساب (${order.productName}) واسترداد الرصيد`,
-            `تعذر إكمال الطلب من المزود، وتمت إعادة مبلغ $${refundUsd.toFixed(2)} إلى محفظتك فوراً.`,
+            `تعذر إكمال الطلب حالياً، وتمت إعادة مبلغ $${refundUsd.toFixed(2)} إلى محفظتك فوراً.`,
             { tag: `digital-refund-${order.id}` }
           ),
           supabase.from("activity_logs").insert({
@@ -3323,13 +3696,6 @@ async function pushAccountNotificationToDb(
   return item;
 }
 
-async function getEffectiveShamCashWebhookSecret(supabase: any): Promise<string> {
-  const kvSec = await getKvValue<string>(supabase, "shamcash_webhook_secret_cfg", "");
-  if (typeof kvSec === "string" && kvSec.trim()) return kvSec.trim();
-  const envSec = (Deno.env.get("SHAMCASH_WEBHOOK_SECRET") || "").trim();
-  return envSec;
-}
-
 function isSafeExternalHttpsUrlEdge(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
@@ -3506,7 +3872,7 @@ async function appendWebhookDebugLogEdge(
   }
 ): Promise<void> {
   try {
-    const existing = await getKvValue<any[]>(supabase, "shamcash_webhook_debug_log", []);
+    const existing = await getKvValue<any[]>(supabase, "webhook_debug_log", []);
     const list = Array.isArray(existing) ? existing : [];
     const nextEntry = {
       id: `wh-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
@@ -3521,13 +3887,13 @@ async function appendWebhookDebugLogEdge(
       parsedCurrency: entry.parsedCurrency || undefined,
       detail: (entry.detail || "").slice(0, 200),
     };
-    await setKvValue(supabase, "shamcash_webhook_debug_log", [nextEntry, ...list].slice(0, 25));
+    await setKvValue(supabase, "webhook_debug_log", [nextEntry, ...list].slice(0, 25));
   } catch {
     // non-fatal
   }
 }
 
-function parseShamCashPayloadEdge(payload: Record<string, unknown>) {
+function parseTransferPayloadEdge(payload: Record<string, unknown>) {
   const title = firstNonEmptyStringEdge(payload, ["title", "not_title", "subject", "header"]);
   const rawInput = firstNonEmptyStringEdge(payload, [
     "raw_text",
@@ -3821,7 +4187,7 @@ Deno.serve(async (req: Request) => {
   if (["POST", "PATCH", "PUT"].includes(method)) {
     try {
       rawBodyText = await req.text();
-      if (path === "/api/webhooks/shamcash" || path === "/api/webhooks/syriatel") {
+      if (path === "/api/webhooks/syriatel") {
         body = parseMacroDroidBodyEdge(rawBodyText, reqContentType);
       } else if (rawBodyText.trim()) {
         body = JSON.parse(rawBodyText);
@@ -4075,7 +4441,6 @@ Deno.serve(async (req: Request) => {
         authUsersRes,
         kycMap,
         userNotifications,
-        shamcashSecretVal,
         gatewayMetaMap,
         smsOrderOwnersMap,
         esimOrderOwnersMap,
@@ -4119,7 +4484,6 @@ Deno.serve(async (req: Request) => {
           : Promise.resolve({ data: [] }),
         isStaff ? loadKycMap(supabase) : Promise.resolve({}),
         authUser ? loadUserNotifications(supabase, String(authUser.id), String(authUser.role || "USER")) : Promise.resolve([]),
-        isStaff ? getEffectiveShamCashWebhookSecret(supabase) : Promise.resolve(""),
         cachedGatewayMeta && Date.now() - cachedGatewayMeta.timestamp < 5 * 60_000
           ? Promise.resolve(cachedGatewayMeta.data)
           : getKvValue<Record<string, any>>(supabase, "payment_gateways_meta", {}).then((m) => {
@@ -4194,9 +4558,7 @@ Deno.serve(async (req: Request) => {
           isAutomated: typeof meta.isAutomated === "boolean" ? meta.isAutomated : isAuto,
           showInstantBadge: typeof meta.showInstantBadge === "boolean" ? meta.showInstantBadge : isAuto,
           showVerificationBadge:
-            typeof meta.showVerificationBadge === "boolean"
-              ? meta.showVerificationBadge
-              : code === "shamcash",
+            typeof meta.showVerificationBadge === "boolean" ? meta.showVerificationBadge : false,
           allowReceiptUpload:
             typeof meta.allowReceiptUpload === "boolean" ? meta.allowReceiptUpload : !isAuto,
           requireReceiptUpload:
@@ -4528,7 +4890,6 @@ Deno.serve(async (req: Request) => {
           binanceUsdtBep20,
           hasBinanceApiKeys: Boolean(Deno.env.get("BINANCE_API_KEY") && Deno.env.get("BINANCE_API_SECRET")),
           hasGoogleOAuth: Boolean(Deno.env.get("GOOGLE_CLIENT_ID") && Deno.env.get("GOOGLE_CLIENT_SECRET")),
-          hasShamCashWebhookSecret: Boolean(shamcashSecretVal),
           hasSupabaseConfig: true,
           supabaseTablesReady: true,
           supabaseStatusMessage: "متصل بقاعدة البيانات السحابية وجميع الجداول جاهزة ✓",
@@ -5046,13 +5407,13 @@ Deno.serve(async (req: Request) => {
       } else if (apiResp === "NO_NUMBERS" || apiResp.startsWith("NO_NUMBERS")) {
         return jsonResponse({ error: "لم يتم العثور على رقم متاح بهذا السعر حالياً. اختر فئة سعرية أعلى وحاول مجدداً.", code: "NO_NUMBERS" }, 400);
       } else if (apiResp === "NO_BALANCE" || apiResp.startsWith("NO_BALANCE")) {
-        return jsonResponse({ error: "رصيد المزود غير كافٍ مؤقتاً لتنفيذ الطلب، يرجى المحاولة بعد قليل أو التواصل مع الدعم.", code: "NO_BALANCE" }, 400);
+        return jsonResponse({ error: "الخدمة غير متاحة مؤقتاً لتنفيذ الطلب، يرجى المحاولة بعد قليل أو التواصل مع الدعم.", code: "NO_BALANCE" }, 400);
       } else if (apiResp === "BAD_SERVICE" || apiResp === "BAD_COUNTRY") {
         return jsonResponse({ error: "هذا التطبيق أو الدولة غير مدعومين حالياً على الخادم الأساسي. يرجى اختيار دولة أخرى.", code: apiResp }, 400);
       } else if (apiResp === "BAD_KEY") {
-        return jsonResponse({ error: "تعذر إتمام الطلب مؤقتاً بسبب إعدادات التفعيل، يرجى التواصل مع الإدارة.", code: "BAD_KEY" }, 400);
+        return jsonResponse({ error: "تعذر إتمام الطلب مؤقتاً، يرجى التواصل مع الدعم.", code: "BAD_KEY" }, 400);
       } else if (apiResp) {
-        return jsonResponse({ error: `تعذر إصدار الرقم من المزود (${apiResp.slice(0, 60)}).`, code: "UPSTREAM_ERROR" }, 400);
+        return jsonResponse({ error: "تعذر إصدار الرقم حالياً. يرجى اختيار فئة سعرية أخرى أو دولة أخرى.", code: "UPSTREAM_ERROR" }, 400);
       }
 
       if (!activationId || !phoneNumber) {
@@ -5495,7 +5856,7 @@ Deno.serve(async (req: Request) => {
             {
               code: "UPSTREAM_UNREACHABLE",
               serverNowMs: Date.now(),
-              error: "تعذر الاتصال بخادم غرزلي لتنفيذ الإلغاء حالياً، يرجى المحاولة بعد لحظات.",
+              error: "تعذر تنفيذ الإلغاء حالياً، يرجى المحاولة بعد لحظات.",
             },
             502
           );
@@ -5525,7 +5886,7 @@ Deno.serve(async (req: Request) => {
               cancelAvailableAt: denial.lockedUntil,
               remainingSec: denial.remainingSec,
               serverNowMs: Date.now(),
-              error: `اللوحة الأم (غرزلي) تتطلب انتظار ${denial.remainingSec} ثانية إضافية قبل إتاحة إلغاء هذا الرقم. تم ضبط العداد ليطابقها.`,
+              error: `يتطلب النظام انتظار ${denial.remainingSec} ثانية إضافية قبل إتاحة إلغاء هذا الرقم. تم ضبط العداد ليطابقها.`,
             },
             400
           );
@@ -5611,7 +5972,7 @@ Deno.serve(async (req: Request) => {
                   cancelAvailableAt: denial.lockedUntil,
                   remainingSec: denial.remainingSec,
                   serverNowMs: Date.now(),
-                  error: `اللوحة الأم (غرزلي) تتطلب انتظار ${denial.remainingSec} ثانية إضافية قبل إتاحة إلغاء هذا الرقم.`,
+                  error: `يتطلب النظام انتظار ${denial.remainingSec} ثانية إضافية قبل إتاحة إلغاء هذا الرقم.`,
                 },
                 400
               );
@@ -5627,7 +5988,7 @@ Deno.serve(async (req: Request) => {
                 code: "CANT_CANCEL",
                 serverNowMs: Date.now(),
                 error:
-                  "اللوحة الأم (غرزلي) لا تتيح إلغاء هذا الرقم من المزود حالياً. في حال عدم وصول كود التفعيل، سيُسترد الرصيد تلقائياً عند انتهاء مدة الجلسة.",
+                  "لا يمكن إلغاء هذا الرقم في الوقت الحالي. في حال عدم وصول كود التفعيل، سيُسترد الرصيد تلقائياً عند انتهاء مدة الجلسة.",
               },
               400
             );
@@ -6075,8 +6436,7 @@ Deno.serve(async (req: Request) => {
         if (!grizzlySession || (!grizzlySession.accessToken && !grizzlySession.refreshToken)) {
           return jsonResponse(
             {
-              error:
-                "التسليم التلقائي لـ eSIM يتطلب ربط جلسة حساب غرزلي من لوحة الإدارة -> إعدادات الـ API.",
+              error: "التسليم التلقائي لباقات eSIM غير متاح حالياً، يرجى المحاولة لاحقاً.",
               code: "GRIZZLY_ESIM_SESSION_REQUIRED",
             },
             400
@@ -6084,7 +6444,7 @@ Deno.serve(async (req: Request) => {
         }
         if (!rawPlanId || !Number.isFinite(rawPlanId)) {
           return jsonResponse(
-            { error: "هذه الباقة لا تدعم الإصدار التلقائي من غرزلي ولا تتوفر لها شريحة في المخزون." },
+            { error: "هذه الباقة غير متوفرة حالياً للتفعيل الفوري." },
             400
           );
         }
@@ -6098,7 +6458,7 @@ Deno.serve(async (req: Request) => {
         }
         if (!planVersion) {
           return jsonResponse(
-            { error: "تعذر جلب نسخة الباقة المحدثة من غرزلي. يرجى تحديث القائمة والمحاولة مجدداً." },
+            { error: "تعذر تحديث بيانات الباقة حالياً. يرجى تحديث القائمة والمحاولة مجدداً." },
             400
           );
         }
@@ -6119,24 +6479,24 @@ Deno.serve(async (req: Request) => {
           const upMsg = String(createOrderResp.data?.message || createOrderResp.data?.error || createOrderResp.error || "");
           if (upMsg === "ESIM_PRICE_CHANGED") {
             return jsonResponse(
-              { error: "تغيّر سعر الباقة للتو لدى غرزلي — يرجى تحديث الباقات والمحاولة مجدداً.", code: "ESIM_PRICE_CHANGED" },
+              { error: "تم تحديث سعر الباقة للتو — يرجى تحديث الباقات والمحاولة مجدداً.", code: "ESIM_PRICE_CHANGED" },
               409
             );
           }
           if (createOrderResp.status === 401 || createOrderResp.status === 403) {
             return jsonResponse(
-              { error: "انتهت صلاحية جلسة حساب غرزلي على الخادم — يرجى تحديث ربط الجلسة من لوحة الإدارة.", code: "GRIZZLY_SESSION_EXPIRED" },
+              { error: "الخدمة غير متاحة مؤقتاً، يرجى المحاولة بعد قليل.", code: "GRIZZLY_SESSION_EXPIRED" },
               503
             );
           }
           if (upMsg.toLowerCase().includes("balance") || createOrderResp.status === 402) {
             return jsonResponse(
-              { error: "تعذر إتمام الطلب لدى المزود الرئيسي حالياً (الرصيد). لم يتم خصم أي مبلغ من محفظتك.", code: "PROVIDER_BALANCE_LOW" },
+              { error: "هذه الباقة غير متاحة مؤقتاً، يرجى المحاولة بعد قليل. لم يتم خصم أي مبلغ من محفظتك.", code: "PROVIDER_BALANCE_LOW" },
               503
             );
           }
           return jsonResponse(
-            { error: `تعذر إصدار الشريحة تلقائياً من غرزلي (${upMsg || `HTTP_${createOrderResp.status}`}). لم يتم خصم أي مبلغ.` },
+            { error: "تعذر إصدار الشريحة حالياً. لم يتم خصم أي مبلغ من محفظتك." },
             502
           );
         }
@@ -6145,7 +6505,7 @@ Deno.serve(async (req: Request) => {
         upstreamOrderId = String(createdOrder?.id || "").trim();
         if (!upstreamOrderId) {
           return jsonResponse(
-            { error: "لم يُرجع مزود غرزلي رقم طلب صالح. لم يتم خصم أي مبلغ من محفظتك." },
+            { error: "تعذر تأكيد إصدار الشريحة حالياً. لم يتم خصم أي مبلغ من محفظتك." },
             502
           );
         }
@@ -6297,7 +6657,7 @@ Deno.serve(async (req: Request) => {
           String(buyer.id),
           "order",
           `تم إرسال طلب eSIM للتفعيل التلقائي (${newESim.countryNameAr})`,
-          `باقة ${newESim.dataLabelAr} قيد التجهيز الآلي من المزود الآن، وستصلك بيانات التثبيت ورمز QR تلقائياً فور جهوزيتها.`,
+          `باقة ${newESim.dataLabelAr} قيد التجهيز الآلي الآن، وستصلك بيانات التثبيت ورمز QR تلقائياً فور جهوزيتها.`,
           { tag: `esim-pending-${newESim.id}` }
         );
         runInEdgeBackground(runEdgeBackgroundEsimWatchLoop(supabase, supabaseUrl, serviceRoleKey));
@@ -7597,27 +7957,6 @@ Deno.serve(async (req: Request) => {
         }
       }
 
-      const isShamCash = /sham|شام/i.test(String(gatewayId)) || /sham|شام/i.test(String(gatewayNameAr || "")) || String(matchedGw?.code || "").toLowerCase() === "shamcash";
-      if (isShamCash) {
-        if (!authUser) {
-          return jsonResponse({ code: "AUTH_REQUIRED", error: "يرجى تسجيل الدخول أولاً لاستخدام الشحن عبر شام كاش." }, 401);
-        }
-        const kycMap = await loadKycMap(supabase);
-        const kycMeta = getKycForUser(kycMap, String(authUser.id));
-        if (kycMeta.kycStatus !== "APPROVED") {
-          return jsonResponse({
-            code: "KYC_REQUIRED",
-            kycStatus: kycMeta.kycStatus,
-            error:
-              kycMeta.kycStatus === "PENDING"
-                ? "طلب توثيق هويتك قيد المراجعة حالياً. يتفعّل الشحن عبر شام كاش فور اعتماد الهوية."
-                : kycMeta.kycStatus === "REJECTED"
-                ? `تم رفض توثيق الهوية (${kycMeta.kycRejectionReason || "بيانات غير مطابقة"}). يرجى إعادة إرسال الوثائق الصحيحة.`
-                : "الشحن عبر شام كاش غير متاح قبل توثيق الهوية (صورة الهوية أمام/خلف + سيلفي مع الهوية).",
-          }, 403);
-        }
-      }
-
       const { data: dup } = await supabase
         .from("topup_requests")
         .select("id")
@@ -7645,20 +7984,8 @@ Deno.serve(async (req: Request) => {
         created_at: nowIso,
       });
 
-      // Check PostgreSQL ShamCash trigger or call claim_shamcash_topup RPC with all 4 required parameters
+      // Fetch newly inserted row (ShamCash remains PENDING for manual admin verification)
       let { data: checkRow } = await supabase.from("topup_requests").select("*").eq("id", topUpId).maybeSingle();
-      if (checkRow && checkRow.status === "PENDING" && isShamCash) {
-        try {
-          await supabase.rpc("claim_shamcash_topup", {
-            p_topup_id: topUpId,
-            p_user_id: String(authUser?.id || "guest"),
-            p_reference_id: cleanRef,
-            p_requested_usd: Number(eqUsd.toFixed(4)),
-          });
-          const refreshed = await supabase.from("topup_requests").select("*").eq("id", topUpId).maybeSingle();
-          if (refreshed.data) checkRow = refreshed.data;
-        } catch {}
-      }
 
       const isSyriatel = /syriatel|سيرياتيل/i.test(String(gatewayId)) || /syriatel|سيرياتيل/i.test(String(gatewayNameAr || ""));
       if (checkRow && checkRow.status === "PENDING" && isSyriatel && authUser) {
@@ -7694,7 +8021,7 @@ Deno.serve(async (req: Request) => {
               supabase,
               String(authUser.id),
               "wallet",
-              `تم شحن رصيدك فوراً عبر ${isSyriatel ? "سيرياتيل كاش" : "شام كاش"} (+$${Number(checkRow?.equivalent_usd ?? eqUsd).toFixed(2)})`,
+              `تم شحن رصيدك فوراً عبر سيرياتيل كاش (+$${Number(checkRow?.equivalent_usd ?? eqUsd).toFixed(2)})`,
               `تمت مطابقة الحوالة #${cleanRef} تلقائياً وإضافة الرصيد لمحفظتك فوراً.`
             ),
           ]);
@@ -7729,19 +8056,6 @@ Deno.serve(async (req: Request) => {
       if (!row) return jsonResponse({ error: "طلب الشحن غير موجود." }, 404);
       if (String(row.user_id) !== String(authUser.id) && authUser.role !== "ADMIN" && authUser.role !== "MODERATOR") {
         return jsonResponse({ error: "غير مصرح." }, 403);
-      }
-
-      if (row.status === "PENDING" && /sham|شام/i.test(`${row.gateway_id} ${row.gateway_name_ar}`)) {
-        try {
-          await supabase.rpc("claim_shamcash_topup", {
-            p_topup_id: topUpId,
-            p_user_id: String(row.user_id),
-            p_reference_id: String(row.reference_id || ""),
-            p_requested_usd: Number(row.equivalent_usd || 0),
-          });
-          const refreshed = await supabase.from("topup_requests").select("*").eq("id", topUpId).maybeSingle();
-          if (refreshed.data) row = refreshed.data;
-        } catch {}
       }
 
       if (row.status === "PENDING" && /syriatel|سيرياتيل/i.test(`${row.gateway_id} ${row.gateway_name_ar}`)) {
@@ -7893,195 +8207,6 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    if (method === "POST" && path === "/api/webhooks/shamcash") {
-      const secret = await getEffectiveShamCashWebhookSecret(supabase);
-      if (!secret) {
-        await appendWebhookDebugLogEdge(supabase, {
-          endpoint: "api/webhooks/shamcash",
-          status: 503,
-          outcome: "SECRET_NOT_CONFIGURED",
-          contentType: reqContentType,
-          detail: "SHAMCASH_WEBHOOK_SECRET is not configured on the server.",
-        });
-        return jsonResponse({ ok: false, error: "SHAMCASH_WEBHOOK_SECRET is not configured on the server." }, 503);
-      }
-      const provided = String(req.headers.get("x-webhook-secret") || url.searchParams.get("secret") || "").trim();
-      if (!provided || !timingSafeEqualString(provided, secret)) {
-        await appendWebhookDebugLogEdge(supabase, {
-          endpoint: "api/webhooks/shamcash",
-          status: 401,
-          outcome: "UNAUTHORIZED",
-          contentType: reqContentType,
-          detail: provided
-            ? "مفتاح x-webhook-secret المرسل من MacroDroid لا يطابق المفتاح المحفوظ على الخادم."
-            : "لم يتم إرسال هيدر x-webhook-secret أو معامل ?secret=.",
-        });
-        return jsonResponse({ ok: false, error: "Unauthorized: invalid x-webhook-secret." }, 401);
-      }
-
-      const parsed = parseShamCashPayloadEdge((body || {}) as Record<string, unknown>);
-      if (!parsed.ok) {
-        const statusCode = parsed.code === "IGNORED_NON_CREDIT_NOTIFICATION" ? 202 : 422;
-        await appendWebhookDebugLogEdge(supabase, {
-          endpoint: "api/webhooks/shamcash",
-          status: statusCode,
-          outcome: parsed.code,
-          contentType: reqContentType,
-          rawPreview: parsed.rawText || rawBodyText,
-          detail: parsed.error,
-        });
-        return jsonResponse({ ok: false, code: parsed.code, error: parsed.error }, statusCode);
-      }
-
-      const { data: rpcData, error: rpcErr } = await supabase.rpc("process_shamcash_webhook", {
-        p_transaction_id: parsed.data.normalizedTxId,
-        p_amount: parsed.data.amount,
-        p_currency: parsed.data.currency,
-        p_raw_text: parsed.data.rawText,
-        p_source_app: parsed.data.sourceApp,
-      });
-      if (rpcErr) {
-        await appendWebhookDebugLogEdge(supabase, {
-          endpoint: "api/webhooks/shamcash",
-          status: 500,
-          outcome: "RPC_ERROR",
-          contentType: reqContentType,
-          rawPreview: parsed.data.rawText,
-          parsedTxId: parsed.data.normalizedTxId,
-          parsedAmount: parsed.data.amount,
-          parsedCurrency: parsed.data.currency,
-          detail: rpcErr.message,
-        });
-        return jsonResponse({ ok: false, error: "Database error while processing transfer." }, 500);
-      }
-      const resObj = (rpcData ?? {}) as Record<string, any>;
-      if (resObj.outcome === "DUPLICATE") {
-        await appendWebhookDebugLogEdge(supabase, {
-          endpoint: "api/webhooks/shamcash",
-          status: 409,
-          outcome: "DUPLICATE",
-          contentType: reqContentType,
-          rawPreview: parsed.data.rawText,
-          parsedTxId: parsed.data.normalizedTxId,
-          parsedAmount: parsed.data.amount,
-          parsedCurrency: parsed.data.currency,
-          detail: "رقم العملية مسجل مسبقاً.",
-        });
-        return jsonResponse({ ok: false, outcome: "DUPLICATE", transaction_id: parsed.data.normalizedTxId, error: "رقم العملية مسجل مسبقاً." }, 409);
-      }
-      if (resObj.outcome === "MATCHED_AND_CREDITED" && resObj.user_id) {
-        const uid = String(resObj.user_id);
-        const newBal = Number(Number(resObj.new_balance_usd || 0).toFixed(2));
-        const eqUsd = Number(Number(resObj.equivalent_usd || 0).toFixed(2));
-        await Promise.all([
-          supabase.from("auth_users").update({ balance_usd: newBal }).eq("id", uid),
-          pushAccountNotificationToDb(
-            supabase,
-            uid,
-            "wallet",
-            `تم شحن رصيدك تلقائياً عبر شام كاش (+$${eqUsd.toFixed(2)})`,
-            `تمت مطابقة الحوالة #${parsed.data.normalizedTxId} تلقائياً وإضافة الرصيد لمحفظتك بنجاح.`
-          ),
-        ]);
-      }
-      await appendWebhookDebugLogEdge(supabase, {
-        endpoint: "api/webhooks/shamcash",
-        status: 200,
-        outcome: String(resObj.outcome || "OK"),
-        contentType: reqContentType,
-        rawPreview: parsed.data.rawText,
-        parsedTxId: String(resObj.transaction_id || parsed.data.normalizedTxId),
-        parsedAmount: parsed.data.amount,
-        parsedCurrency: parsed.data.currency,
-        detail:
-          resObj.outcome === "MATCHED_AND_CREDITED"
-            ? `تمت المطابقة والشحن تلقائياً (${parsed.data.matchMode === "AMOUNT_ONLY" ? "مطابقة المبلغ الدقيق" : "رقم العملية"}) للطلب ${String(resObj.topup_id || "")}`
-            : resObj.outcome === "SAVED_UNCLAIMED_AMBIGUOUS"
-            ? `وُجد أكثر من طلب معلّق بنفس المبلغ تماماً (${String(resObj.pending_matches || 2)}) — تُركت الحوالة للمراجعة اليدوية الآمنة.`
-            : resObj.outcome === "SAVED_UNCLAIMED_AMOUNT_MISMATCH"
-            ? `رقم الحوالة مطابق لكن المبلغ مختلف (الوارد $${String(resObj.incoming_usd || "")} مقابل المطلوب $${String(resObj.requested_usd || "")})`
-            : parsed.data.matchMode === "AMOUNT_ONLY"
-            ? "تم حفظ إشعار المبلغ بانتظار تقديم طلب الشحن بنفس المبلغ خلال 15 دقيقة."
-            : "تم حفظ الحوالة بانتظار إدخال العميل لرقم العملية.",
-      });
-      return jsonResponse({ ok: true, ...resObj });
-    }
-
-    if (method === "GET" && path === "/api/admin/shamcash-transfers") {
-      const staff = await getAuthUser(req, supabase);
-      if (!staff || (staff.role !== "ADMIN" && staff.role !== "MODERATOR")) {
-        return jsonResponse({ error: "صلاحيات الإدارة مطلوبة." }, 403);
-      }
-      const [kvSecVal, debugLogs, { data: rows }] = await Promise.all([
-        getKvValue<string>(supabase, "shamcash_webhook_secret_cfg", ""),
-        getKvValue<any[]>(supabase, "shamcash_webhook_debug_log", []),
-        supabase.from("shamcash_incoming_transfers").select("*").order("received_at", { ascending: false }).limit(50),
-      ]);
-      const kvConfigured = typeof kvSecVal === "string" && kvSecVal.trim().length > 0;
-      const envConfigured = Boolean((Deno.env.get("SHAMCASH_WEBHOOK_SECRET") || "").trim());
-      const transfers = (rows || []).map((r: any) => ({
-        id: String(r.id),
-        transactionId: String(r.transaction_id),
-        normalizedTxId: String(r.normalized_tx_id),
-        amount: Number(r.amount || 0),
-        currency: r.currency || "USD",
-        equivalentUsd: Number(r.equivalent_usd || 0),
-        rawText: r.raw_text || undefined,
-        sourceApp: r.source_app || "AutoRelay",
-        status: r.status || "UNCLAIMED",
-        matchedTopUpId: r.matched_topup_id || undefined,
-        claimedByUserId: r.claimed_by_user_id || undefined,
-        receivedAt: r.received_at ? new Date(r.received_at).getTime() : Date.now(),
-        claimedAt: r.claimed_at ? new Date(r.claimed_at).getTime() : undefined,
-      }));
-      return jsonResponse({
-        transfers,
-        debugLogs: Array.isArray(debugLogs) ? debugLogs.slice(0, 25) : [],
-        hasSecret: kvConfigured || envConfigured,
-        envSecretConfigured: envConfigured,
-        kvSecretConfigured: kvConfigured,
-        secretSource: kvConfigured ? "kv" : envConfigured ? "env" : "none",
-      });
-    }
-
-    if (method === "POST" && path === "/api/admin/shamcash-webhook-secret") {
-      const admin = await getAuthUser(req, supabase);
-      if (!admin || admin.role !== "ADMIN") return jsonResponse({ error: "صلاحيات المدير العام مطلوبة." }, 403);
-      const secret = String(body?.secret || "").trim();
-      if (secret.length < 12) return jsonResponse({ error: "يرجى إدخال مفتاح أمان قوي بطول 12 محرفاً على الأقل." }, 400);
-      if (secret.length > 128) return jsonResponse({ error: "طول المفتاح يجب ألا يتجاوز 128 محرفاً." }, 400);
-      await setKvValue(supabase, "shamcash_webhook_secret_cfg", secret);
-      return jsonResponse({
-        ok: true,
-        hasSecret: true,
-        kvSecretConfigured: true,
-        secretSource: "kv",
-        message: "تم تحديث مفتاح أمان Webhook بنجاح — ضع نفس المفتاح تماماً في هيدر x-webhook-secret داخل MacroDroid.",
-      });
-    }
-
-    if (method === "POST" && path === "/api/admin/shamcash-webhook-test") {
-      const admin = await getAuthUser(req, supabase);
-      if (!admin || admin.role !== "ADMIN") return jsonResponse({ error: "صلاحيات المدير العام مطلوبة." }, 403);
-      const sampleText = String(body?.raw_text || body?.text || "").trim();
-      const sampleTitle = String(body?.title || "").trim();
-      if (!sampleText && !sampleTitle) {
-        return jsonResponse({ ok: false, error: "أدخل نص الإشعار لاختبار الاستخراج." }, 400);
-      }
-      const parsed = parseShamCashPayloadEdge({ title: sampleTitle, raw_text: sampleText });
-      if (!parsed.ok) {
-        return jsonResponse({ ok: false, code: parsed.code, error: parsed.error });
-      }
-      return jsonResponse({
-        ok: true,
-        parsed: {
-          transactionId: parsed.data.normalizedTxId,
-          amount: parsed.data.amount,
-          currency: parsed.data.currency,
-        },
-      });
-    }
-
     if (method === "POST" && path === "/api/webhooks/syriatel") {
       const creds = await getEffectivePaymentApiCredentialsEdge(supabase);
       const secret = creds.syriatelWebhookSecret;
@@ -8106,7 +8231,7 @@ Deno.serve(async (req: Request) => {
         });
         return jsonResponse({ ok: false, error: "Unauthorized: invalid x-webhook-secret." }, 401);
       }
-      const parsed = parseShamCashPayloadEdge({
+      const parsed = parseTransferPayloadEdge({
         ...(body || {}),
         currency: body?.currency || "SYP",
         sourceApp: body?.sourceApp || "SyriatelCash",
@@ -8200,10 +8325,7 @@ Deno.serve(async (req: Request) => {
     if (method === "GET" && path === "/api/admin/payment-api-credentials") {
       const admin = await getAuthUser(req, supabase);
       if (!admin || admin.role !== "ADMIN") return jsonResponse({ error: "صلاحيات المدير العام مطلوبة." }, 403);
-      const [creds, shamSecret] = await Promise.all([
-        getEffectivePaymentApiCredentialsEdge(supabase),
-        getEffectiveShamCashWebhookSecret(supabase),
-      ]);
+      const creds = await getEffectivePaymentApiCredentialsEdge(supabase);
       return jsonResponse({
         hasBinanceKey: Boolean(creds.binanceApiKey),
         maskedBinanceKey: creds.binanceApiKey ? maskKey(creds.binanceApiKey) : "",
@@ -8214,7 +8336,6 @@ Deno.serve(async (req: Request) => {
         hasBscscanKey: Boolean(creds.bscscanApiKey),
         maskedBscscanKey: creds.bscscanApiKey ? maskKey(creds.bscscanApiKey) : "",
         hasSyriatelSecret: Boolean(creds.syriatelWebhookSecret),
-        hasShamCashSecret: Boolean(shamSecret),
       });
     }
 
@@ -8260,9 +8381,8 @@ Deno.serve(async (req: Request) => {
     if (method === "POST" && path === "/api/admin/payments/test-connections") {
       const admin = await getAuthUser(req, supabase);
       if (!admin || admin.role !== "ADMIN") return jsonResponse({ error: "صلاحيات المدير العام مطلوبة." }, 403);
-      const [creds, shamSecret, { data: gwRows }] = await Promise.all([
+      const [creds, { data: gwRows }] = await Promise.all([
         getEffectivePaymentApiCredentialsEdge(supabase),
-        getEffectiveShamCashWebhookSecret(supabase),
         supabase.from("payment_gateways").select("code,account_address,is_enabled"),
       ]);
       const gwMap = new Map<string, any>();
@@ -8420,9 +8540,9 @@ Deno.serve(async (req: Request) => {
       }
 
       results.shamcash = {
-        ok: Boolean(shamSecret && gwMap.get("shamcash")?.account_address),
-        status: shamSecret ? "جاهز للمطابقة التلقائية ✓" : "بانتظار مفتاح Webhook",
-        details: shamSecret ? "Webhook شام كاش مفعل وجاهز لاستقبال إشعارات MacroDroid." : "اضبط مفتاح SHAMCASH_WEBHOOK_SECRET.",
+        ok: Boolean(gwMap.get("shamcash")?.account_address),
+        status: gwMap.get("shamcash")?.account_address ? "دفع يدوي جاهز ✓" : "أضف عنوان المحفظة",
+        details: "التحقق وقبول طلبات الشحن يتم يدوياً من لوحة الإدارة بعد مراجعة إشعار التحويل.",
       };
       results.syriatel = {
         ok: Boolean(creds.syriatelWebhookSecret && gwMap.get("syriatel")?.account_address),
@@ -10941,6 +11061,601 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ targetLang, translations });
     }
 
+    if (method === "POST" && path === "/api/digital/ai-guide") {
+      try {
+        const rawTarget = String(body?.targetLang || "").toLowerCase();
+        const targetLang: "ar" | "en" | "tr" | null =
+          rawTarget === "ar" || rawTarget === "en" || rawTarget === "tr" ? rawTarget : null;
+        if (!targetLang) {
+          return jsonResponse({ ok: false, error: "Invalid targetLang." }, 400);
+        }
+
+        const kind: "product" | "instructions" = body?.kind === "instructions" ? "instructions" : "product";
+        const normalizeSrc = (v: string) =>
+          String(v || "")
+            .replace(/\r\n/g, "\n")
+            .replace(/[ \t]+/g, " ")
+            .replace(/\n{3,}/g, "\n\n")
+            .trim();
+        const title = normalizeSrc(String(body?.title || "")).slice(0, 400);
+        const text = normalizeSrc(String(body?.text || "")).slice(0, 6000);
+        const force = Boolean(body?.force);
+
+        if (!title && !text) {
+          return jsonResponse({ ok: false, error: "Missing source text or title." }, 400);
+        }
+
+        const rawKeyBuf = new TextEncoder().encode(`${targetLang}::${kind}::${title.toLowerCase()}::${text}`);
+        const digestBuf = await crypto.subtle.digest("SHA-256", rawKeyBuf);
+        const cacheKey = Array.from(new Uint8Array(digestBuf))
+          .map((b) => b.toString(16).padStart(2, "0"))
+          .join("")
+          .slice(0, 32);
+
+        const guidesStore = (await getKvValue<Record<string, any>>(supabase, "digital_ai_guides", {})) || {};
+        if (!force && guidesStore[cacheKey] && Array.isArray(guidesStore[cacheKey].steps)) {
+          return jsonResponse({ ok: true, guide: { ...guidesStore[cacheKey], cached: true } });
+        }
+
+        const geminiKey = (Deno.env.get("GEMINI_API_KEY") || "").trim();
+        if (!geminiKey) {
+          return jsonResponse(
+            { ok: false, code: "AI_NOT_CONFIGURED", error: "GEMINI_API_KEY is not configured." },
+            503
+          );
+        }
+
+        const targetLangName =
+          targetLang === "ar"
+            ? "Arabic (Modern, clear, natural customer-friendly Arabic)"
+            : targetLang === "tr"
+            ? "Turkish (Natural, clear, customer-friendly Turkish)"
+            : "English (Natural, clear, customer-friendly English)";
+
+        const systemInstruction = [
+          "You are an expert e-commerce localization editor for a digital products & subscriptions store.",
+          `Read the raw source product ${
+            kind === "instructions" ? "post-purchase usage instructions and description" : "details and description"
+          } in its ORIGINAL native language (English, Vietnamese, Arabic, Turkish, Russian, or mixed supplier slang).`,
+          `Rewrite and clarify everything cleanly into ${targetLangName}.`,
+          "Rules:",
+          "1. Do NOT produce awkward literal translation. Understand the meaning and write natural, crisp, easy-to-understand sentences.",
+          "2. Decode supplier abbreviations accurately (BH/Bảo hành=warranty, KBH=no warranty, BHF=full warranty, acc riêng=private account, dùng chung=shared account, slot=invited seat, fake IP/proxy=VPN/proxy required).",
+          "3. NEVER alter URLs, emails, delivery credential formats (like email|pass|2fa), codes, or exact numbers/durations. For spec key 'format', keep the raw exact pattern verbatim and set isLtr=true.",
+          "4. Never invent promises or remove restrictions/warnings. Preserve every real condition, duration, device limit, region requirement, and warranty limit faithfully.",
+          "5. Deduplicate repeated lines and keep bullets short and scannable.",
+          "6. Output valid JSON strictly matching the schema.",
+        ].join("\n");
+
+        const prompt = [
+          title ? `Product Title (original): ${title}` : "",
+          `Source Text (original):\n${text || title}`,
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+
+        const specLabels: Record<"ar" | "en" | "tr", Record<string, string>> = {
+          ar: {
+            format: "صيغة التسليم",
+            duration: "مدة الاشتراك",
+            warranty: "الضمان",
+            devices: "الأجهزة المدعومة",
+            type: "النوع / الفئة",
+            region: "الدولة / النطاق",
+          },
+          tr: {
+            format: "Teslimat Formatı",
+            duration: "Paket Süresi",
+            warranty: "Garanti",
+            devices: "Cihaz Desteği",
+            type: "Hesap Türü",
+            region: "Bölge / IP",
+          },
+          en: {
+            format: "Delivery Format",
+            duration: "Package Duration",
+            warranty: "Warranty",
+            devices: "Devices",
+            type: "Account Type",
+            region: "Region / IP",
+          },
+        };
+
+        const aiResp = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": geminiKey,
+            "User-Agent": "aistudio-build",
+          },
+          body: JSON.stringify({
+            model: "gemini-3.5-flash-lite",
+            input: prompt,
+            system_instruction: systemInstruction,
+            generation_config: { thinking_level: "minimal" },
+            store: false,
+            response_format: {
+              type: "text",
+              mime_type: "application/json",
+              schema: {
+                type: "object",
+                properties: {
+                  detectedSourceLang: { type: "string" },
+                  title: { type: "string" },
+                  summary: { type: "string" },
+                  specs: {
+                    type: "array",
+                    items: {
+                      type: "object",
+                      properties: {
+                        key: { type: "string", enum: ["format", "duration", "warranty", "devices", "type", "region"] },
+                        value: { type: "string" },
+                        isLtr: { type: "boolean" },
+                      },
+                      required: ["key", "value"],
+                    },
+                  },
+                  steps: { type: "array", items: { type: "string" } },
+                  warnings: { type: "array", items: { type: "string" } },
+                },
+                required: ["summary", "specs", "steps", "warnings"],
+              },
+            },
+          }),
+          signal: AbortSignal.timeout(18000),
+        });
+
+        if (!aiResp.ok) {
+          const errText = await aiResp.text().catch(() => "");
+          return jsonResponse(
+            { ok: false, code: "AI_REWRITE_FAILED", error: errText.slice(0, 220) || "AI rewrite failed." },
+            aiResp.status >= 400 && aiResp.status <= 599 ? aiResp.status : 502
+          );
+        }
+
+        const aiData: any = await aiResp.json();
+        let rawJson = String(aiData?.output_text || "").trim();
+        if (!rawJson && Array.isArray(aiData?.steps)) {
+          for (let i = aiData.steps.length - 1; i >= 0; i--) {
+            const st = aiData.steps[i];
+            if (st?.type === "model_output" && Array.isArray(st?.content)) {
+              const joined = st.content
+                .filter((c: any) => c?.type === "text" && c?.text)
+                .map((c: any) => String(c.text))
+                .join("")
+                .trim();
+              if (joined) {
+                rawJson = joined;
+                break;
+              }
+            }
+          }
+        }
+        if (!rawJson) {
+          return jsonResponse({ ok: false, code: "AI_EMPTY", error: "Empty AI response." }, 502);
+        }
+
+        let parsed: any;
+        try {
+          parsed = JSON.parse(rawJson);
+        } catch {
+          parsed = JSON.parse(rawJson.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim());
+        }
+
+        const allowedKeys = new Set(["format", "duration", "warranty", "devices", "type", "region"]);
+        const seenKeys = new Set<string>();
+        const labels = specLabels[targetLang];
+        const specs: any[] = [];
+        for (const s of Array.isArray(parsed?.specs) ? parsed.specs : []) {
+          const k = String(s?.key || "").trim();
+          const val = String(s?.value || "").trim();
+          if (!allowedKeys.has(k) || !val || seenKeys.has(k)) continue;
+          seenKeys.add(k);
+          specs.push({
+            key: k,
+            label: labels[k],
+            value: val,
+            isLtr: k === "format" ? true : Boolean(s?.isLtr),
+          });
+        }
+
+        const steps = Array.from(
+          new Set(
+            (Array.isArray(parsed?.steps) ? parsed.steps : [])
+              .map((x: any) => String(x || "").trim())
+              .filter((x: string) => x.length >= 2)
+          )
+        ).slice(0, 20);
+        const warnings = Array.from(
+          new Set(
+            (Array.isArray(parsed?.warnings) ? parsed.warnings : [])
+              .map((x: any) => String(x || "").trim())
+              .filter((x: string) => x.length >= 2)
+          )
+        ).slice(0, 15);
+
+        const guide = {
+          cacheKey,
+          targetLang,
+          detectedSourceLang: String(parsed?.detectedSourceLang || "").trim() || undefined,
+          title: String(parsed?.title || "").trim() || undefined,
+          summary: String(parsed?.summary || "").trim() || undefined,
+          specs,
+          steps,
+          warnings,
+          updatedAt: Date.now(),
+        };
+
+        guidesStore[cacheKey] = guide;
+        const allKeys = Object.keys(guidesStore);
+        if (allKeys.length > 6000) {
+          allKeys
+            .sort((a, b) => Number(guidesStore[a]?.updatedAt || 0) - Number(guidesStore[b]?.updatedAt || 0))
+            .slice(0, allKeys.length - 6000)
+            .forEach((oldK) => delete guidesStore[oldK]);
+        }
+        await setKvValue(supabase, "digital_ai_guides", guidesStore);
+
+        return jsonResponse({ ok: true, guide: { ...guide, cached: false } });
+      } catch (err: any) {
+        return jsonResponse(
+          { ok: false, code: "AI_REWRITE_FAILED", error: err?.message || "Failed to rewrite digital guide." },
+          502
+        );
+      }
+    }
+
+    if (method === "POST" && path === "/api/digital/ai-catalog/status") {
+      try {
+        const rawTarget = String(body?.targetLang || "").toLowerCase();
+        const targetLang: "ar" | "en" | "tr" | null =
+          rawTarget === "ar" || rawTarget === "en" || rawTarget === "tr" ? rawTarget : null;
+        const items: any[] = Array.isArray(body?.items) ? body.items : [];
+        if (!targetLang || !Array.isArray(body?.items)) {
+          return jsonResponse({ ok: false, error: "Invalid status request." }, 400);
+        }
+
+        const normalizeSrc = (v: string) =>
+          String(v || "")
+            .replace(/\r\n/g, "\n")
+            .replace(/[ \t]+/g, " ")
+            .replace(/\n{3,}/g, "\n\n")
+            .trim();
+        const guidesStore = (await getKvValue<Record<string, any>>(supabase, "digital_ai_guides", {})) || {};
+        const cachedMap: Record<string, any> = {};
+        const missingIds: string[] = [];
+        let count = 0;
+
+        for (const raw of items.slice(0, 2000)) {
+          const productId = String(raw?.productId || "").trim();
+          if (!productId) continue;
+          const title = normalizeSrc(String(raw?.title || "")).slice(0, 400);
+          const text = normalizeSrc(String(raw?.text || "")).slice(0, 6000);
+          const rawKeyBuf = new TextEncoder().encode(`${targetLang}::product::${title.toLowerCase()}::${text}`);
+          const digestBuf = await crypto.subtle.digest("SHA-256", rawKeyBuf);
+          const cacheKey = Array.from(new Uint8Array(digestBuf))
+            .map((b) => b.toString(16).padStart(2, "0"))
+            .join("")
+            .slice(0, 32);
+          count += 1;
+
+          const hit = guidesStore[cacheKey];
+          if (hit && hit.title) {
+            cachedMap[productId] = hit;
+          } else {
+            missingIds.push(productId);
+          }
+        }
+
+        return jsonResponse({
+          ok: true,
+          targetLang,
+          total: count,
+          cachedCount: Object.keys(cachedMap).length,
+          missingCount: missingIds.length,
+          cachedMap,
+          missingIds,
+        });
+      } catch (err: any) {
+        return jsonResponse({ ok: false, error: err?.message || "Failed to check catalog status." }, 500);
+      }
+    }
+
+    if (method === "POST" && path === "/api/digital/ai-catalog/prepare") {
+      try {
+        const rawTarget = String(body?.targetLang || "").toLowerCase();
+        const targetLang: "ar" | "en" | "tr" | null =
+          rawTarget === "ar" || rawTarget === "en" || rawTarget === "tr" ? rawTarget : null;
+        const rawItems: any[] = Array.isArray(body?.items) ? body.items : [];
+        const force = Boolean(body?.force);
+
+        if (!targetLang || !Array.isArray(body?.items)) {
+          return jsonResponse({ ok: false, error: "Invalid prepare request." }, 400);
+        }
+
+        const normalizeSrc = (v: string) =>
+          String(v || "")
+            .replace(/\r\n/g, "\n")
+            .replace(/[ \t]+/g, " ")
+            .replace(/\n{3,}/g, "\n\n")
+            .trim();
+
+        const hashKey = async (title: string, text: string) => {
+          const buf = new TextEncoder().encode(`${targetLang}::product::${title.toLowerCase()}::${text}`);
+          const d = await crypto.subtle.digest("SHA-256", buf);
+          return Array.from(new Uint8Array(d))
+            .map((b) => b.toString(16).padStart(2, "0"))
+            .join("")
+            .slice(0, 32);
+        };
+
+        const guidesStore = (await getKvValue<Record<string, any>>(supabase, "digital_ai_guides", {})) || {};
+        const results: Record<string, any> = {};
+        const toProcess: Array<{ idx: number; productId: string; cacheKey: string; title: string; text: string }> = [];
+        const seenKeys = new Set<string>();
+
+        for (const raw of rawItems.slice(0, 24)) {
+          const productId = String(raw?.productId || "").trim();
+          if (!productId) continue;
+          const title = normalizeSrc(String(raw?.title || "")).slice(0, 400);
+          const text = normalizeSrc(String(raw?.text || "")).slice(0, 6000);
+          if (!title && !text) continue;
+
+          const cacheKey = await hashKey(title, text);
+          if (!force && guidesStore[cacheKey]?.title) {
+            results[productId] = guidesStore[cacheKey];
+            continue;
+          }
+          if (seenKeys.has(cacheKey)) continue;
+          seenKeys.add(cacheKey);
+          toProcess.push({ idx: toProcess.length, productId, cacheKey, title, text });
+        }
+
+        if (toProcess.length > 0) {
+          const geminiKey = (Deno.env.get("GEMINI_API_KEY") || "").trim();
+          if (!geminiKey) {
+            return jsonResponse(
+              { ok: false, code: "AI_NOT_CONFIGURED", error: "AI service is not configured." },
+              503
+            );
+          }
+
+          const targetLangName =
+            targetLang === "ar"
+              ? "Arabic (Modern, crisp, natural customer-friendly Arabic)"
+              : targetLang === "tr"
+              ? "Turkish (Natural, crisp, customer-friendly Turkish)"
+              : "English (Natural, crisp, customer-friendly English)";
+
+          const systemInstruction = [
+            "You are an expert e-commerce catalog editor for a digital products & subscriptions store.",
+            "For EVERY item in the input array, read its ORIGINAL raw title and description (may contain English, Vietnamese, Arabic, Turkish, emojis, or supplier slang).",
+            `Rewrite both its TITLE and DETAILS cleanly into ${targetLangName}.`,
+            "Rules:",
+            "1. Give every item a crystal-clear, attractive, self-explanatory title (no spam emojis, no [VIP]/[KING] tags, keep brand name + plan/duration/account type).",
+            "2. Decode supplier jargon accurately (BH/Bảo hành=warranty, KBH=no warranty, BHF=full warranty, acc riêng=private account, dùng chung=shared account, slot=invited seat, fake IP/proxy=VPN/proxy required).",
+            "3. Keep summary concise (1 sentence). NEVER alter URLs, emails, credential formats (like email|pass|2fa), codes, or numbers. Keep spec key 'format' verbatim with isLtr=true.",
+            "4. Never invent promises or drop restrictions/warnings. Deduplicate lines.",
+            "5. Return a JSON array with one entry per item, keeping exact integer 'idx'.",
+          ].join("\n");
+
+          const specLabels: Record<"ar" | "en" | "tr", Record<string, string>> = {
+            ar: {
+              format: "صيغة التسليم",
+              duration: "مدة الاشتراك",
+              warranty: "الضمان",
+              devices: "الأجهزة المدعومة",
+              type: "النوع / الفئة",
+              region: "الدولة / النطاق",
+            },
+            tr: {
+              format: "Teslimat Formatı",
+              duration: "Paket Süresi",
+              warranty: "Garanti",
+              devices: "Cihaz Desteği",
+              type: "Hesap Türü",
+              region: "Bölge / IP",
+            },
+            en: {
+              format: "Delivery Format",
+              duration: "Package Duration",
+              warranty: "Warranty",
+              devices: "Devices",
+              type: "Account Type",
+              region: "Region / IP",
+            },
+          };
+
+          const aiResp = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-goog-api-key": geminiKey,
+              "User-Agent": "aistudio-build",
+            },
+            body: JSON.stringify({
+              model: "gemini-3.5-flash-lite",
+              input: JSON.stringify(
+                toProcess.map((it) => ({
+                  idx: it.idx,
+                  title: it.title.slice(0, 260),
+                  desc: it.text.slice(0, 900),
+                }))
+              ),
+              system_instruction: systemInstruction,
+              generation_config: { thinking_level: "minimal" },
+              store: false,
+              response_format: {
+                type: "text",
+                mime_type: "application/json",
+                schema: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      idx: { type: "integer" },
+                      title: { type: "string" },
+                      summary: { type: "string" },
+                      specs: {
+                        type: "array",
+                        items: {
+                          type: "object",
+                          properties: {
+                            key: {
+                              type: "string",
+                              enum: ["format", "duration", "warranty", "devices", "type", "region"],
+                            },
+                            value: { type: "string" },
+                            isLtr: { type: "boolean" },
+                          },
+                          required: ["key", "value"],
+                        },
+                      },
+                      steps: { type: "array", items: { type: "string" } },
+                      warnings: { type: "array", items: { type: "string" } },
+                    },
+                    required: ["idx", "title", "summary", "specs", "steps", "warnings"],
+                  },
+                },
+              },
+            }),
+            signal: AbortSignal.timeout(25000),
+          });
+
+          if (!aiResp.ok) {
+            const errText = await aiResp.text().catch(() => "");
+            return jsonResponse(
+              { ok: false, code: "AI_BATCH_FAILED", error: errText.slice(0, 220) || "Unable to load products right now." },
+              aiResp.status >= 400 && aiResp.status <= 599 ? aiResp.status : 502
+            );
+          }
+
+          const aiData: any = await aiResp.json();
+          let rawJson = String(aiData?.output_text || "").trim();
+          if (!rawJson && Array.isArray(aiData?.steps)) {
+            for (let i = aiData.steps.length - 1; i >= 0; i--) {
+              const st = aiData.steps[i];
+              if (st?.type === "model_output" && Array.isArray(st?.content)) {
+                const joined = st.content
+                  .filter((c: any) => c?.type === "text" && c?.text)
+                  .map((c: any) => String(c.text))
+                  .join("")
+                  .trim();
+                if (joined) {
+                  rawJson = joined;
+                  break;
+                }
+              }
+            }
+          }
+          if (!rawJson) {
+            return jsonResponse({ ok: false, code: "AI_EMPTY", error: "Empty batch AI response." }, 502);
+          }
+
+          let parsed: any;
+          try {
+            parsed = JSON.parse(rawJson);
+          } catch {
+            parsed = JSON.parse(rawJson.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim());
+          }
+          if (!Array.isArray(parsed)) {
+            return jsonResponse({ ok: false, code: "AI_INVALID", error: "Invalid batch response." }, 502);
+          }
+
+          const byIdx = new Map(toProcess.map((it) => [it.idx, it]));
+          const allowedKeys = new Set(["format", "duration", "warranty", "devices", "type", "region"]);
+          const labels = specLabels[targetLang];
+          const nowMs = Date.now();
+          let savedAny = false;
+
+          for (const row of parsed) {
+            const orig = byIdx.get(Number(row?.idx));
+            if (!orig) continue;
+            const seenSpecKeys = new Set<string>();
+            const specs: any[] = [];
+            for (const s of Array.isArray(row?.specs) ? row.specs : []) {
+              const k = String(s?.key || "").trim();
+              const val = String(s?.value || "").trim();
+              if (!allowedKeys.has(k) || !val || seenSpecKeys.has(k)) continue;
+              seenSpecKeys.add(k);
+              specs.push({
+                key: k,
+                label: labels[k],
+                value: val,
+                isLtr: k === "format" ? true : Boolean(s?.isLtr),
+              });
+            }
+            const entry = {
+              cacheKey: orig.cacheKey,
+              targetLang,
+              title: String(row?.title || "").trim() || orig.title,
+              summary: String(row?.summary || "").trim() || "",
+              specs,
+              steps: Array.from(
+                new Set(
+                  (Array.isArray(row?.steps) ? row.steps : [])
+                    .map((x: any) => String(x || "").trim())
+                    .filter((x: string) => x.length >= 2)
+                )
+              ).slice(0, 12),
+              warnings: Array.from(
+                new Set(
+                  (Array.isArray(row?.warnings) ? row.warnings : [])
+                    .map((x: any) => String(x || "").trim())
+                    .filter((x: string) => x.length >= 2)
+                )
+              ).slice(0, 10),
+              updatedAt: nowMs,
+            };
+            guidesStore[orig.cacheKey] = entry;
+            results[orig.productId] = entry;
+            savedAny = true;
+          }
+
+          if (savedAny) {
+            const latestStore =
+              (await getKvValue<Record<string, any>>(supabase, "digital_ai_guides", {})) || {};
+            const mergedStore: Record<string, any> = { ...latestStore };
+            for (const orig of toProcess) {
+              if (results[orig.productId]) {
+                mergedStore[orig.cacheKey] = results[orig.productId];
+              }
+            }
+            const allKeys = Object.keys(mergedStore);
+            if (allKeys.length > 6000) {
+              allKeys
+                .sort((a, b) => Number(mergedStore[a]?.updatedAt || 0) - Number(mergedStore[b]?.updatedAt || 0))
+                .slice(0, allKeys.length - 6000)
+                .forEach((oldK) => delete mergedStore[oldK]);
+            }
+            await setKvValue(supabase, "digital_ai_guides", mergedStore);
+            Object.assign(guidesStore, mergedStore);
+          }
+        }
+
+        const missingIds: string[] = [];
+        for (const raw of rawItems.slice(0, 24)) {
+          const productId = String(raw?.productId || "").trim();
+          if (!productId || results[productId]) continue;
+          const title = normalizeSrc(String(raw?.title || "")).slice(0, 400);
+          const text = normalizeSrc(String(raw?.text || "")).slice(0, 6000);
+          const cacheKey = await hashKey(title, text);
+          if (guidesStore[cacheKey]?.title) {
+            results[productId] = guidesStore[cacheKey];
+          } else {
+            missingIds.push(productId);
+          }
+        }
+
+        return jsonResponse({ ok: true, targetLang, results, missingIds });
+      } catch (err: any) {
+        return jsonResponse(
+          { ok: false, code: "AI_BATCH_FAILED", error: err?.message || "Unable to load products right now." },
+          502
+        );
+      }
+    }
+
     // ------------------------------------------------------------------------
     // 9. DIGITAL ACCOUNTS & SUBSCRIPTIONS STORE (CANBOSO MULTI-BOT API + MANUAL)
     // ------------------------------------------------------------------------
@@ -10968,6 +11683,7 @@ Deno.serve(async (req: Request) => {
         return jsonResponse({ products: [], customSections: [], storeConfig: storeCfg, disabled: true });
       }
       const forceRefresh = url.searchParams.get("force") === "1";
+      const includeOutOfStock = url.searchParams.get("includeOutOfStock") === "1";
       const providerIdFilter = isStaff ? String(url.searchParams.get("providerId") || "").trim() : "";
       const resellerPct =
         authUser && authUser.role === "RESELLER"
@@ -10981,13 +11697,22 @@ Deno.serve(async (req: Request) => {
               resellerDiscountPct: resellerPct,
               forceRefresh,
               providerIdFilter,
+              includeOutOfStock,
             }),
       ]);
       const manualItems =
         !providerIdFilter || providerIdFilter === "all" || providerIdFilter === "manual_store"
           ? buildManualCatalogItemsEdge(customSections, manualProducts, resellerPct, cfg.usdToSypRate)
           : [];
-      const products = [...manualItems, ...apiProducts];
+      const visibleManual = includeOutOfStock || isStaff ? manualItems : manualItems.filter((m) => m.available > 0);
+      const products = [...visibleManual, ...apiProducts].sort((a, b) => {
+        if ((a.available > 0) !== (b.available > 0)) return a.available > 0 ? -1 : 1;
+        const wa = typeof a.warrantyHours === "number" ? a.warrantyHours : -1;
+        const wb = typeof b.warrantyHours === "number" ? b.warrantyHours : -1;
+        if (wb !== wa) return wb - wa;
+        if (b.sold !== a.sold) return b.sold - a.sold;
+        return a.finalPriceUsd - b.finalPriceUsd;
+      });
       const enabledSections = customSections.filter((s) => s.isEnabled !== false);
       return jsonResponse({
         products,
@@ -11095,6 +11820,8 @@ Deno.serve(async (req: Request) => {
           productName: matchedManual.nameAr,
           productType: "manual" as const,
           deliveryMode: "manual" as const,
+          productDescription: matchedManual.descriptionAr || undefined,
+          usageInstructions: matchedManual.descriptionAr || undefined,
           customerInput: manualInputVal || undefined,
           customerEmail: manualInputVal || undefined,
           quantity: rawQty,
@@ -11203,7 +11930,7 @@ Deno.serve(async (req: Request) => {
       }
 
       if (!chosenOffer) {
-        return jsonResponse({ error: "المنتج غير متوفر حالياً لدى المزودين. يرجى تحديث القائمة." }, 404);
+        return jsonResponse({ error: "هذا المنتج غير متوفر حالياً. يرجى تحديث القائمة والمحاولة مجدداً." }, 404);
       }
 
       const effectiveQty =
@@ -11263,7 +11990,7 @@ Deno.serve(async (req: Request) => {
 
       const chosenProvider = providers.find((p) => p.id === chosenOffer!.providerId);
       if (!chosenProvider || !chosenProvider.apiKey) {
-        return jsonResponse({ error: "تعذر الوصول إلى مزود المنتج المحدد حالياً." }, 503);
+        return jsonResponse({ error: "هذه الخدمة غير متاحة مؤقتاً، يرجى المحاولة بعد لحظات." }, 503);
       }
 
       // Atomic optimistic debit BEFORE upstream purchase to prevent concurrent double-spend
@@ -11327,12 +12054,12 @@ Deno.serve(async (req: Request) => {
         const lowerErr = upErrMsg.toLowerCase();
         if (lowerErr.includes("balance") || lowerErr.includes("wallet") || upResp.status === 402) {
           return jsonResponse(
-            { error: "تعذر إتمام الطلب من المزود الرئيسي حالياً (رصيد البوت غير كافٍ). لم يتم خصم أي مبلغ من محفظتك.", code: "UPSTREAM_LOW_BALANCE" },
+            { error: "هذه الخدمة غير متاحة مؤقتاً، يرجى المحاولة بعد قليل أو اختيار منتج آخر. لم يتم خصم أي مبلغ من محفظتك.", code: "UPSTREAM_LOW_BALANCE" },
             503
           );
         }
         return jsonResponse(
-          { error: `تعذر إتمام الشراء من المصدر (${upErrMsg || `HTTP_${upResp.status}`}). لم يتم خصم أي مبلغ من محفظتك.` },
+          { error: "تعذر إتمام الطلب حالياً، يرجى المحاولة بعد لحظات أو التواصل مع الدعم. لم يتم خصم أي مبلغ من محفظتك." },
           502
         );
       }
@@ -11349,6 +12076,21 @@ Deno.serve(async (req: Request) => {
         upFulfill === "completed" ||
         upFulfill === "delivered";
 
+      const upUsageText = String(
+        upResp.data?.delivery?.instructions ||
+          upResp.data?.delivery?.guide ||
+          upResp.data?.delivery?.note ||
+          upResp.data?.delivery?.message ||
+          upResp.data?.instructions ||
+          upOrd.instructions ||
+          upOrd.note ||
+          ""
+      ).trim();
+      const combinedUsage =
+        upUsageText && chosenOffer.description && !chosenOffer.description.includes(upUsageText)
+          ? `${upUsageText}\n${chosenOffer.description}`
+          : upUsageText || chosenOffer.description || "";
+
       const nowMs = Date.now();
       const newOrder = {
         id: `DIG-${nowMs.toString(36).toUpperCase()}-${randomHex(2).toUpperCase()}`,
@@ -11359,6 +12101,8 @@ Deno.serve(async (req: Request) => {
         productId: String(upOrd.productId || chosenOffer.productId),
         productName: String(upOrd.productName || chosenOffer.name),
         productType: chosenOffer.productType,
+        productDescription: chosenOffer.description || undefined,
+        usageInstructions: combinedUsage || undefined,
         quantity: Number(upOrd.quantity || effectiveQty),
         bonusQuantity: Number(upOrd.bonusQuantity || 0),
         finalQuantity: Number(upOrd.finalQuantity || effectiveQty),
@@ -11412,7 +12156,7 @@ Deno.serve(async (req: Request) => {
             : `تم إرسال طلبك (${newOrder.productName}) للتجهيز الآلي`,
           isDeliveredNow
             ? `بيانات الحساب جاهزة الآن للنسخ الفوري داخل سجل الطلبات.`
-            : `الطلب قيد التنفيذ لدى المزود، وسيتم إشعارك تلقائياً فور تسليمه.`,
+            : `الطلب قيد التجهيز الآن، وسيتم إشعارك تلقائياً فور تسليمه.`,
           { tag: `digital-buy-${newOrder.id}` }
         ),
       ]);

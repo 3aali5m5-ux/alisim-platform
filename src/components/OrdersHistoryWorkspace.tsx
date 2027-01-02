@@ -18,6 +18,12 @@ import {
   Filter,
   ShoppingBag,
   KeyRound,
+  BookOpen,
+  Sparkles,
+  RefreshCw,
+  AlertTriangle,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import {
   ActiveSmsOrder,
@@ -34,8 +40,9 @@ import {
 } from '../services/hybridSyncEngine';
 import { CountryFlagSvg, ServiceBrandIcon } from './BrandVisuals';
 import { DigitalBrandIcon } from './DigitalBrandIcon';
-import { cleanDigitalProductTitle } from '../utils/digitalFormatters';
+import { cleanDigitalProductTitle, parseDigitalDescription } from '../utils/digitalFormatters';
 import { useDigitalTranslations } from '../services/digitalTranslator';
+import { useDigitalAiGuide } from '../services/digitalAiGuide';
 import { getAllCodesForOrder, getSyncedNowMs } from './LiveOtpPanel';
 import { AdminPagination } from './AdminPagination';
 import { getLocalizedServiceName } from '../i18n';
@@ -60,6 +67,8 @@ interface OrdersHistoryWorkspaceProps {
   ) => Promise<void>;
   onBuyAgain?: (order: ActiveSmsOrder) => void;
   buyingAgainOrderId?: string | null;
+  initialCategory?: OrdersMainCategory;
+  initialCategoryNonce?: number;
 }
 
 type OrdersMainCategory = 'sms' | 'esim' | 'digital' | 'payments';
@@ -157,7 +166,7 @@ const ORDERS_COPY: Record<
     emptyDigital: 'لا توجد طلبات منتجات رقمية ضمن البحث الحالي.',
     digDelivered: 'تم التسليم بنجاح',
     digPending: 'قيد التنفيذ الآلي',
-    digPendingNote: 'جاري تجهيز الحساب أو تفعيل الترقية تلقائياً من المزود، وسيتم إشعارك فور التسليم.',
+    digPendingNote: 'جاري تجهيز الحساب أو تفعيل الترقية تلقائياً الآن، وسيتم إشعارك فور التسليم.',
     digManualPending: 'قيد التنفيذ والتسليم اليدوي',
     digManualPendingNote: 'تم استلام طلبك بنجاح وسيقوم فريق المتجر بتجهيزه وتسليمه لك في أقرب وقت.',
     digManualNoteLabel: 'ملاحظة الإدارة:',
@@ -199,7 +208,7 @@ const ORDERS_COPY: Record<
     days: 'يوم',
     esimCancelledLabel: 'ملغاة ومستردة',
     esimPendingLabel: 'قيد التجهيز والتفعيل',
-    esimPendingNote: 'جاري استلام كود التفعيل ورمز QR تلقائياً من المزود، سيظهر هنا فور جهوزيته.',
+    esimPendingNote: 'جاري تجهيز كود التفعيل ورمز QR تلقائياً الآن، سيظهر هنا فور جهوزيته.',
     esimReadyLabel: 'فعالة وجاهزة للتثبيت',
     hideInstallData: 'إخفاء بيانات التثبيت',
     showInstallData: 'عرض SM-DP+ وكود التفعيل',
@@ -232,7 +241,7 @@ const ORDERS_COPY: Record<
     emptyDigital: 'Henüz dijital ürün siparişiniz yok.',
     digDelivered: 'Teslim Edildi',
     digPending: 'Otomatik İşleniyor',
-    digPendingNote: 'Hesap bilgileri sağlayıcıdan otomatik alınıyor, hazır olduğunda burada görünecektir.',
+    digPendingNote: 'Hesap bilgileri otomatik olarak hazırlanıyor, hazır olduğunda burada görünecektir.',
     digManualPending: 'Manuel Teslimat Bekliyor',
     digManualPendingNote: 'Siparişiniz alındı; ekibimiz en kısa sürede manuel olarak teslim edecektir.',
     digManualNoteLabel: 'Yönetici Notu:',
@@ -274,7 +283,7 @@ const ORDERS_COPY: Record<
     days: 'gün',
     esimCancelledLabel: 'İptal & İade Edildi',
     esimPendingLabel: 'Hazırlanıyor',
-    esimPendingNote: 'QR kodu ve kurulum bilgileri sağlayıcıdan otomatik olarak alınıyor, hazır olduğunda burada görünecektir.',
+    esimPendingNote: 'QR kodu ve kurulum bilgileri otomatik olarak hazırlanıyor, hazır olduğunda burada görünecektir.',
     esimReadyLabel: 'Aktif ve Kuruluma Hazır',
     hideInstallData: 'Kurulum Bilgilerini Gizle',
     showInstallData: 'SM-DP+ ve Aktivasyon Kodunu Göster',
@@ -349,7 +358,7 @@ const ORDERS_COPY: Record<
     days: 'days',
     esimCancelledLabel: 'Cancelled & Refunded',
     esimPendingLabel: 'Provisioning',
-    esimPendingNote: 'Your QR code and installation credentials are being fetched automatically from the provider and will appear here shortly.',
+    esimPendingNote: 'Your QR code and installation credentials are being prepared automatically and will appear here shortly.',
     esimReadyLabel: 'Active & Ready to Install',
     hideInstallData: 'Hide Installation Details',
     showInstallData: 'Show SM-DP+ & Activation Code',
@@ -386,12 +395,18 @@ export const OrdersHistoryWorkspace: React.FC<OrdersHistoryWorkspaceProps> = ({
   onSmsOrderAction,
   onBuyAgain,
   buyingAgainOrderId = null,
+  initialCategory = 'sms',
+  initialCategoryNonce = 0,
 }) => {
   const c = ORDERS_COPY[lang];
   const isRtl = lang === 'ar';
   const locale = lang === 'ar' ? 'ar-SY' : lang === 'tr' ? 'tr-TR' : 'en-US';
 
-  const [category, setCategory] = useState<OrdersMainCategory>('sms');
+  const [category, setCategory] = useState<OrdersMainCategory>(initialCategory);
+
+  useEffect(() => {
+    setCategory(initialCategory);
+  }, [initialCategory, initialCategoryNonce]);
   const [smsFilter, setSmsFilter] = useState<SmsFilterStatus>('all');
   const [esimFilter, setEsimFilter] = useState<ESimFilterStatus>('all');
   const [topUpStatusFilter, setTopUpStatusFilter] = useState<TopUpFilterStatus>('all');
@@ -1379,6 +1394,15 @@ export const OrdersHistoryWorkspace: React.FC<OrdersHistoryWorkspaceProps> = ({
                           )}
                         </div>
                       )}
+
+                      {(d.usageInstructions?.trim() || d.productDescription?.trim()) && (
+                        <DigitalOrderUsageGuideBlock
+                          lang={lang}
+                          productTitle={d.productName}
+                          sourceText={(d.usageInstructions || d.productDescription || '').trim()}
+                          translateFallback={translateDigital}
+                        />
+                      )}
                     </div>
                   );
                 })}
@@ -1611,3 +1635,184 @@ export const OrdersHistoryWorkspace: React.FC<OrdersHistoryWorkspaceProps> = ({
     </div>
   );
 };
+
+interface DigitalOrderUsageGuideBlockProps {
+  lang: AppLanguage;
+  productTitle: string;
+  sourceText: string;
+  translateFallback: (raw?: string) => string;
+}
+
+const GUIDE_LABELS: Record<
+  AppLanguage,
+  {
+    toggle: string;
+    rewriting: string;
+    saved: string;
+    retry: string;
+    errorHint: string;
+    warningsTitle: string;
+  }
+> = {
+  ar: {
+    toggle: 'إرشادات الاستخدام والتفعيل',
+    rewriting: 'جارٍ تحميل التفاصيل...',
+    saved: 'دليل الاستخدام جاهز',
+    retry: 'تحديث التفاصيل',
+    errorHint: 'تعذّر تحديث التفاصيل الآن.',
+    warningsTitle: 'تنبيهات هامة',
+  },
+  tr: {
+    toggle: 'Kullanım ve Aktivasyon Talimatları',
+    rewriting: 'Detaylar yükleniyor...',
+    saved: 'Kullanım rehberi hazır',
+    retry: 'Detayları yenile',
+    errorHint: 'Detaylar şu an yenilenemedi.',
+    warningsTitle: 'Önemli Uyarılar',
+  },
+  en: {
+    toggle: 'Usage & Activation Instructions',
+    rewriting: 'Loading details...',
+    saved: 'Usage guide ready',
+    retry: 'Refresh details',
+    errorHint: 'Could not refresh details right now.',
+    warningsTitle: 'Important Warnings',
+  },
+};
+
+const DigitalOrderUsageGuideBlock: React.FC<DigitalOrderUsageGuideBlockProps> = ({
+  lang,
+  productTitle,
+  sourceText,
+  translateFallback,
+}) => {
+  const [expanded, setExpanded] = useState(false);
+  const t = GUIDE_LABELS[lang];
+
+  const ai = useDigitalAiGuide({
+    enabled: expanded && Boolean(sourceText.trim()),
+    targetLang: lang,
+    kind: 'instructions',
+    sourceTitle: productTitle,
+    sourceText,
+  });
+
+  const fallbackParsed = useMemo(
+    () => (expanded ? parseDigitalDescription(sourceText, lang) : { specs: [], notes: [], warnings: [] }),
+    [expanded, sourceText, lang]
+  );
+
+  const specs = ai.guide?.specs ?? fallbackParsed.specs;
+  const steps = ai.guide?.steps ?? fallbackParsed.notes;
+  const warnings = ai.guide?.warnings ?? fallbackParsed.warnings;
+  const isAi = Boolean(ai.guide);
+
+  return (
+    <div className="rounded-lg bg-[#0B0F1A] border border-white/10 overflow-hidden">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        className="w-full px-3 py-2 flex items-center justify-between gap-2 text-xs font-bold text-cyan-300 hover:bg-white/[0.03] cursor-pointer"
+      >
+        <span className="flex items-center gap-1.5 min-w-0">
+          <BookOpen className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">{t.toggle}</span>
+        </span>
+        {expanded ? <ChevronUp className="w-4 h-4 shrink-0 text-slate-400" /> : <ChevronDown className="w-4 h-4 shrink-0 text-slate-400" />}
+      </button>
+
+      {expanded && (
+        <div className="border-t border-white/10 divide-y divide-white/10">
+          <div className="px-3 py-1.5 flex items-center justify-between gap-2 text-[10px] bg-white/[0.02]">
+            <div className="flex items-center gap-1.5 min-w-0 text-slate-400">
+              {ai.loading ? (
+                <>
+                  <Loader2 className="w-3 h-3 animate-spin text-cyan-400 shrink-0" />
+                  <span className="text-cyan-300 font-bold truncate">{t.rewriting}</span>
+                </>
+              ) : isAi ? (
+                <>
+                  <Sparkles className="w-3 h-3 text-emerald-400 shrink-0" />
+                  <span className="text-emerald-300/90 font-bold truncate">{t.saved}</span>
+                </>
+              ) : (
+                <span className="truncate">{t.toggle}</span>
+              )}
+            </div>
+            <button
+              type="button"
+              disabled={ai.loading}
+              onClick={ai.refresh}
+              title={t.retry}
+              className="p-1 rounded text-slate-400 hover:text-cyan-300 cursor-pointer disabled:opacity-40"
+            >
+              <RefreshCw className={`w-3 h-3 ${ai.loading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
+
+          {ai.error && !isAi && (
+            <div className="px-3 py-2 text-[11px] text-amber-200/90 bg-amber-500/[0.06]">{t.errorHint}</div>
+          )}
+
+          {ai.guide?.summary && (
+            <div className="px-3 py-2 text-xs text-slate-200 leading-relaxed" dir="auto">
+              {ai.guide.summary}
+            </div>
+          )}
+
+          {specs.length > 0 && (
+            <div className="p-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {specs.map((spec) => (
+                <div key={spec.key} className="p-2 rounded bg-[#070A12] border border-white/5 space-y-0.5">
+                  <div className="text-[10px] font-bold text-slate-400">{spec.label}</div>
+                  <div
+                    dir={spec.isLtr ? 'ltr' : 'auto'}
+                    className={`text-xs font-bold text-white break-words ${
+                      spec.isLtr ? 'font-mono text-cyan-200 text-start' : ''
+                    }`}
+                  >
+                    {isAi || spec.isLtr ? spec.value : translateFallback(spec.value)}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {steps.length > 0 && (
+            <ul className="p-3 space-y-1.5">
+              {steps.map((line, i) => (
+                <li
+                  key={i}
+                  dir="auto"
+                  className="text-xs text-slate-300 leading-relaxed py-0.5 border-b border-white/5 last:border-b-0 flex items-start gap-2"
+                >
+                  <span className="text-cyan-400 font-mono text-[10px] mt-0.5 shrink-0 tabular-nums">
+                    {String(i + 1).padStart(2, '0')}
+                  </span>
+                  <span className="flex-1 break-words">{isAi ? line : translateFallback(line)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {warnings.length > 0 && (
+            <div className="p-3 bg-amber-500/[0.06] space-y-1.5">
+              <div className="text-[11px] font-extrabold text-amber-300 flex items-center gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span>{t.warningsTitle}</span>
+              </div>
+              <ul className="space-y-1">
+                {warnings.map((w, i) => (
+                  <li key={i} dir="auto" className="text-xs text-amber-100/90 leading-relaxed break-words">
+                    {isAi ? w : translateFallback(w)}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+

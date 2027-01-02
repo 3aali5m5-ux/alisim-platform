@@ -901,7 +901,7 @@ export const LiveOtpPanel: React.FC<LiveOtpPanelProps> = ({
                         isCancelLocked
                           ? c.cancelLockTooltip
                           : order.cancelLockedByParent
-                          ? 'اللوحة الأم لم تفعّل الإلغاء بعد — اضغط لإعادة الفحص أو انتظار استرداد الجلسة'
+                          ? 'الإلغاء غير متاح حالياً — اضغط لإعادة الفحص أو انتظار الاسترداد التلقائي'
                           : c.cancelRefundBtn
                       }
                       className={`px-2.5 py-2 rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1 transition-colors ${

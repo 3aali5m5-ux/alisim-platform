@@ -217,6 +217,8 @@ export default function App() {
   const [otpModalOpen, setOtpModalOpen] = useState<boolean>(false);
   const [guidesModalOpen, setGuidesModalOpen] = useState<boolean>(false);
   const [guidesInitialTab, setGuidesInitialTab] = useState<'sms' | 'esim' | 'disclaimer'>('sms');
+  const [historyInitialTab, setHistoryInitialTab] = useState<'sms' | 'esim' | 'digital' | 'payments'>('sms');
+  const [historyTabNonce, setHistoryTabNonce] = useState(0);
 
   // Core Platform State (Instant Stale-While-Revalidate public cache + live Supabase sync via /api/bootstrap)
   const [walletUsd, setWalletUsd] = useState<number>(0);
@@ -1737,7 +1739,7 @@ export default function App() {
             pushNotification(
               'order',
               `تعذر إصدار eSIM (${ord.countryNameAr}) وتم استرداد الرصيد`,
-              `تم إعادة مبلغ $${Number(ord.priceUsd || 0).toFixed(2)} إلى محفظتك تلقائياً لعدم توفر التفعيل من المزود.`,
+              `تم إعادة مبلغ $${Number(ord.priceUsd || 0).toFixed(2)} إلى محفظتك تلقائياً لعدم توفر التفعيل حالياً.`,
               'alert',
               {
                 tag: `alisim-esim-refund-${ord.id}`,
@@ -1746,7 +1748,7 @@ export default function App() {
             );
             showToast(
               'error',
-              `تعذر إصدار باقة ${ord.countryNameAr} من المزود وتم استرداد المبلغ لمحفظتك تلقائياً.`
+              `تعذر إصدار باقة ${ord.countryNameAr} حالياً وتم استرداد المبلغ لمحفظتك تلقائياً.`
             );
           }
         }
@@ -1837,7 +1839,7 @@ export default function App() {
             pushNotification(
               'order',
               `تم إلغاء طلب (${ord.productName}) واسترداد الرصيد`,
-              `تعذر إتمام الطلب من المزود، وتمت إعادة $${Number(ord.priceUsd || 0).toFixed(2)} لمحفظتك تلقائياً.`,
+              `تعذر إتمام الطلب حالياً، وتمت إعادة $${Number(ord.priceUsd || 0).toFixed(2)} لمحفظتك تلقائياً.`,
               'alert',
               {
                 tag: `alisim-digital-refund-${ord.id}`,
@@ -1846,7 +1848,7 @@ export default function App() {
             );
             showToast(
               'error',
-              `تعذر إتمام طلب (${ord.productName}) من المزود وتم استرداد المبلغ لمحفظتك تلقائياً.`
+              `تعذر إتمام طلب (${ord.productName}) حالياً وتم استرداد المبلغ لمحفظتك تلقائياً.`
             );
           }
         }
@@ -2312,12 +2314,12 @@ export default function App() {
         pushNotification(
           'order',
           `جاري إصدار eSIM تلقائياً (${esimOrder.countryNameAr})`,
-          `تم إرسال طلب باقة ${esimOrder.dataLabelAr} للمزود تلقائياً، وستصلك بيانات QR خلال لحظات.`,
+          `تم تأكيد طلب باقة ${esimOrder.dataLabelAr} للتجهيز التلقائي، وستصلك بيانات QR خلال لحظات.`,
           'success'
         );
         showToast(
           'success',
-          `تم تأكيد طلب ${esimOrder.countryNameAr} لدى المزود! جاري استلام بيانات QR تلقائياً...`
+          `تم تأكيد طلب ${esimOrder.countryNameAr}! جاري تجهيز بيانات QR تلقائياً...`
         );
       } else {
         pushNotification(
@@ -2393,7 +2395,7 @@ export default function App() {
         pushNotification(
           'order',
           `جاري تجهيز طلبك (${order.productName}) آلياً`,
-          `تم إرسال الطلب للمزود بنجاح، وستصلك بيانات التفعيل فور انتهاء المعالجة.`,
+          `تم تأكيد الطلب بنجاح، وستصلك بيانات التفعيل فور انتهاء المعالجة.`,
           'success'
         );
         showToast('success', `تم تأكيد الطلب (${order.productName}) وجاري التسليم التلقائي...`);
@@ -2616,7 +2618,7 @@ export default function App() {
       message: routedFromStrictAuto
         ? `تم تحويل عملية #${cleanRef} بقيمة $${equivalentUsd.toFixed(2)} USD للمراجعة من الإدارة واعتماد الرصيد بأمان.`
         : gateway.code === 'shamcash'
-        ? `تم استلام طلب الشحن (#${cleanRef}) بقيمة $${equivalentUsd.toFixed(2)} USD — جاري المراقبة والمطابقة التلقائية الفورية عبر شام كاش.`
+        ? `تم استلام طلب الشحن (#${cleanRef}) بقيمة $${equivalentUsd.toFixed(2)} USD — سيتم التحقق ومراجعة الطلب يدوياً من الإدارة وإضافة الرصيد فور التأكيد.`
         : `تم تسجيل طلب الشحن (#${cleanRef}) بقيمة $${equivalentUsd.toFixed(2)} USD بنجاح.`,
     };
   };
@@ -4184,11 +4186,16 @@ export default function App() {
                 currency={currency}
                 rates={exchangeRates}
                 isAuthenticated={Boolean(authUser && authToken)}
+                authToken={authToken}
                 onRefreshCatalog={fetchDigitalCatalog}
                 onBuyProduct={handleBuyDigitalProduct}
                 onRequireAuth={() => setAuthModalOpen(true)}
                 onOpenWallet={() => setActiveSection('wallet')}
-                onOpenHistory={() => setActiveSection('history')}
+                onOpenHistory={() => {
+                  setHistoryInitialTab('digital');
+                  setHistoryTabNonce((n) => n + 1);
+                  setActiveSection('history');
+                }}
               />
             )}
 
@@ -4205,29 +4212,6 @@ export default function App() {
                 topUpRequests={topUpRequests}
                 paymentHistory={paymentHistory}
                 onSubmitTopUpRequest={handleSubmitTopUpRequest}
-                onKycUpdated={(status: KycStatus, rejectionReason?: string | null) => {
-                  setAuthUser((prev) =>
-                    prev
-                      ? { ...prev, kycStatus: status, kycRejectionReason: rejectionReason ?? null }
-                      : prev
-                  );
-                }}
-                onShamCashAutoCredited={(matchedReq: TopUpOrderRequest, newBal: number) => {
-                  updateCurrentUserWallet(newBal);
-                  setTopUpRequests((prev) =>
-                    prev.map((r) => (r.id === matchedReq.id ? matchedReq : r))
-                  );
-                  pushNotification(
-                    'wallet',
-                    `تم شحن رصيدك عبر شام كاش (+$${matchedReq.equivalentUsd.toFixed(2)})`,
-                    `تمت مطابقة حوالتك #${matchedReq.referenceId} تلقائياً وإضافة الرصيد لمحفظتك فوراً.`,
-                    'otp'
-                  );
-                  showToast(
-                    'success',
-                    `تم التحقق التلقائي من حوالة شام كاش وإضافة $${matchedReq.equivalentUsd.toFixed(2)} إلى محفظتك!`
-                  );
-                }}
                 onInvoicePaid={({ transaction, walletUsd: newBal, message, pendingReview }) => {
                   if (!pendingReview) {
                     updateCurrentUserWallet(newBal);
@@ -4275,6 +4259,8 @@ export default function App() {
                 onSmsOrderAction={handleSmsOrderAction}
                 onBuyAgain={handleBuyAgainFromOrder}
                 buyingAgainOrderId={buyAgainModal.isOpen ? buyAgainModal.sourceOrderId : null}
+                initialCategory={historyInitialTab}
+                initialCategoryNonce={historyTabNonce}
               />
             )}
 
